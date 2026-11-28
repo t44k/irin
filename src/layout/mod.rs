@@ -1,7 +1,9 @@
 //! Layouts turn a workspace's tiled windows into placements. Rendering, hit-testing and the
 //! protocols only look at placements, so new layouts slot in without touching them.
 
+pub mod set;
 pub mod stage;
+pub mod tiling;
 pub mod tilt;
 
 use smithay::utils::{Logical, Rectangle, Size};

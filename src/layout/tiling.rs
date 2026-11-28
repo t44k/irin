@@ -1,0 +1,463 @@
+//! Tiling algorithms for the windows of a set. Dwindle is the default; others implement the
+//! same trait and can be chosen per set.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use smithay::utils::{Logical, Rectangle};
+
+use crate::config::action::Direction;
+
+pub type Rect = Rectangle<f64, Logical>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TileId(pub u64);
+
+impl TileId {
+    pub fn new() -> TileId {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        TileId(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+pub trait Tiling: std::fmt::Debug {
+    fn name(&self) -> &'static str;
+    /// Tiles in a stable order (used for cycling).
+    fn tiles(&self) -> Vec<TileId>;
+    /// Adds `tile`, splitting `near` (usually the focused tile) when given.
+    fn insert(&mut self, tile: TileId, near: Option<TileId>, area: Rect);
+    fn remove(&mut self, tile: TileId);
+    fn arrange(&self, area: Rect, gap: f64) -> Vec<(TileId, Rect)>;
+    /// Where a tile inserted next to `near` would go.
+    fn predict(&self, near: Option<TileId>, area: Rect, gap: f64) -> Rect;
+    fn swap(&mut self, a: TileId, b: TileId);
+    /// Moves the edge of `tile` facing `dir` by `delta` logical px (positive grows the tile).
+    fn resize(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool;
+    fn toggle_split(&mut self, tile: TileId) -> bool;
+}
+
+pub fn new_tiling(name: &str) -> Box<dyn Tiling> {
+    match name {
+        "dwindle" => Box::new(Dwindle::default()),
+        other => {
+            tracing::warn!("unknown tiling `{other}`, using dwindle");
+            Box::new(Dwindle::default())
+        }
+    }
+}
+
+pub fn known_tiling(name: &str) -> bool {
+    matches!(name, "dwindle")
+}
+
+#[derive(Debug, Clone)]
+enum Node {
+    Leaf(TileId),
+    /// `horizontal`: children side by side (a vertical split line).
+    Split { horizontal: bool, ratio: f64, a: Box<Node>, b: Box<Node> },
+}
+
+/// Binary space partitioning: each new tile halves the focused one along its longer side.
+#[derive(Debug, Default)]
+pub struct Dwindle {
+    root: Option<Node>,
+}
+
+fn split_rect(area: Rect, horizontal: bool, ratio: f64, gap: f64) -> (Rect, Rect) {
+    if horizontal {
+        let usable = (area.size.w - gap).max(0.0);
+        let wa = (usable * ratio).round();
+        let a = Rectangle::new(area.loc, (wa, area.size.h).into());
+        let b = Rectangle::new((area.loc.x + wa + gap, area.loc.y).into(), (usable - wa, area.size.h).into());
+        (a, b)
+    } else {
+        let usable = (area.size.h - gap).max(0.0);
+        let ha = (usable * ratio).round();
+        let a = Rectangle::new(area.loc, (area.size.w, ha).into());
+        let b = Rectangle::new((area.loc.x, area.loc.y + ha + gap).into(), (area.size.w, usable - ha).into());
+        (a, b)
+    }
+}
+
+impl Node {
+    fn leaves(&self, out: &mut Vec<TileId>) {
+        match self {
+            Node::Leaf(id) => out.push(*id),
+            Node::Split { a, b, .. } => {
+                a.leaves(out);
+                b.leaves(out);
+            }
+        }
+    }
+
+    fn arrange(&self, area: Rect, gap: f64, out: &mut Vec<(TileId, Rect)>) {
+        match self {
+            Node::Leaf(id) => out.push((*id, area)),
+            Node::Split { horizontal, ratio, a, b } => {
+                let (ra, rb) = split_rect(area, *horizontal, *ratio, gap);
+                a.arrange(ra, gap, out);
+                b.arrange(rb, gap, out);
+            }
+        }
+    }
+
+    /// Replaces the leaf `target` with the result of `f`.
+    fn replace_leaf(&mut self, target: TileId, f: &mut dyn FnMut(TileId) -> Node) -> bool {
+        match self {
+            Node::Leaf(id) if *id == target => {
+                *self = f(*id);
+                true
+            }
+            Node::Leaf(_) => false,
+            Node::Split { a, b, .. } => a.replace_leaf(target, f) || b.replace_leaf(target, f),
+        }
+    }
+
+    /// Removes a leaf, promoting its sibling. Returns the new subtree (None if this was it).
+    fn remove(self, target: TileId) -> Option<Node> {
+        match self {
+            Node::Leaf(id) if id == target => None,
+            Node::Leaf(id) => Some(Node::Leaf(id)),
+            Node::Split { horizontal, ratio, a, b } => match (a.remove(target), b.remove(target)) {
+                (Some(a), Some(b)) => Some(Node::Split { horizontal, ratio, a: Box::new(a), b: Box::new(b) }),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            },
+        }
+    }
+
+    fn map_leaves(&mut self, f: &mut dyn FnMut(TileId) -> TileId) {
+        match self {
+            Node::Leaf(id) => *id = f(*id),
+            Node::Split { a, b, .. } => {
+                a.map_leaves(f);
+                b.map_leaves(f);
+            }
+        }
+    }
+
+    fn contains(&self, target: TileId) -> bool {
+        match self {
+            Node::Leaf(id) => *id == target,
+            Node::Split { a, b, .. } => a.contains(target) || b.contains(target),
+        }
+    }
+
+    /// Walks from the leaf up, offering each enclosing split (innermost first) to `f` together
+    /// with the split's own rect and whether the leaf is in its first child. Stops when `f`
+    /// returns true.
+    fn with_ancestors(
+        &mut self,
+        target: TileId,
+        area: Rect,
+        f: &mut dyn FnMut(&mut bool, &mut f64, Rect, bool) -> bool,
+    ) -> Option<bool> {
+        match self {
+            Node::Leaf(id) => (*id == target).then_some(false),
+            Node::Split { horizontal, ratio, a, b } => {
+                let (ra, rb) = split_rect(area, *horizontal, *ratio, 0.0);
+                let in_a = if a.contains(target) {
+                    true
+                } else if b.contains(target) {
+                    false
+                } else {
+                    return None;
+                };
+                let child = if in_a { a.as_mut() } else { b.as_mut() };
+                let done = child.with_ancestors(target, if in_a { ra } else { rb }, f)?;
+                if done {
+                    return Some(true);
+                }
+                Some(f(horizontal, ratio, area, in_a))
+            }
+        }
+    }
+}
+
+impl Dwindle {
+    fn last_leaf(&self) -> Option<TileId> {
+        self.tiles().last().copied()
+    }
+}
+
+impl Tiling for Dwindle {
+    fn name(&self) -> &'static str {
+        "dwindle"
+    }
+
+    fn tiles(&self) -> Vec<TileId> {
+        let mut out = Vec::new();
+        if let Some(root) = &self.root {
+            root.leaves(&mut out);
+        }
+        out
+    }
+
+    fn insert(&mut self, tile: TileId, near: Option<TileId>, area: Rect) {
+        let Some(root) = &mut self.root else {
+            self.root = Some(Node::Leaf(tile));
+            return;
+        };
+        let target = near.filter(|n| root.contains(*n)).or_else(|| {
+            let mut leaves = Vec::new();
+            root.leaves(&mut leaves);
+            leaves.last().copied()
+        });
+        let Some(target) = target else { return };
+        let mut rects = Vec::new();
+        root.arrange(area, 0.0, &mut rects);
+        let rect = rects.iter().find(|(id, _)| *id == target).map(|(_, r)| *r).unwrap_or(area);
+        let horizontal = rect.size.w >= rect.size.h;
+        root.replace_leaf(target, &mut |old| Node::Split {
+            horizontal,
+            ratio: 0.5,
+            a: Box::new(Node::Leaf(old)),
+            b: Box::new(Node::Leaf(tile)),
+        });
+    }
+
+    fn remove(&mut self, tile: TileId) {
+        if let Some(root) = self.root.take() {
+            self.root = root.remove(tile);
+        }
+    }
+
+    fn arrange(&self, area: Rect, gap: f64) -> Vec<(TileId, Rect)> {
+        let mut out = Vec::new();
+        if let Some(root) = &self.root {
+            root.arrange(area, gap, &mut out);
+        }
+        out
+    }
+
+    fn predict(&self, near: Option<TileId>, area: Rect, gap: f64) -> Rect {
+        let rects = self.arrange(area, gap);
+        let target = near.filter(|n| rects.iter().any(|(id, _)| id == n)).or_else(|| self.last_leaf());
+        match target.and_then(|t| rects.iter().find(|(id, _)| *id == t)) {
+            Some((_, rect)) => split_rect(*rect, rect.size.w >= rect.size.h, 0.5, gap).1,
+            None => area,
+        }
+    }
+
+    fn swap(&mut self, a: TileId, b: TileId) {
+        if let Some(root) = &mut self.root {
+            root.map_leaves(&mut |id| {
+                if id == a {
+                    b
+                } else if id == b {
+                    a
+                } else {
+                    id
+                }
+            });
+        }
+    }
+
+    fn resize(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool {
+        let Some(root) = &mut self.root else { return false };
+        let want_horizontal = matches!(dir, Direction::Left | Direction::Right);
+        // The tile's edge toward `dir` belongs to the innermost split on that axis where the
+        // tile sits on the opposite side of the split line.
+        let grows_from_a = matches!(dir, Direction::Right | Direction::Down);
+        let mut changed = false;
+        root.with_ancestors(tile, area, &mut |horizontal, ratio, rect, in_a| {
+            if *horizontal != want_horizontal || in_a != grows_from_a {
+                return false;
+            }
+            let extent = if *horizontal { rect.size.w } else { rect.size.h };
+            if extent <= 0.0 {
+                return true;
+            }
+            let step = delta / extent;
+            let new = if in_a { *ratio + step } else { *ratio - step };
+            *ratio = new.clamp(0.1, 0.9);
+            changed = true;
+            true
+        });
+        changed
+    }
+
+    fn toggle_split(&mut self, tile: TileId) -> bool {
+        let Some(root) = &mut self.root else { return false };
+        let mut changed = false;
+        root.with_ancestors(tile, Rectangle::from_size((1.0, 1.0).into()), &mut |horizontal, _, _, _| {
+            *horizontal = !*horizontal;
+            changed = true;
+            true
+        });
+        changed
+    }
+}
+
+/// The tile in direction `dir` from `from`: the nearest one past that edge, preferring tiles
+/// that overlap on the other axis.
+pub fn neighbor(rects: &[(TileId, Rect)], from: TileId, dir: Direction) -> Option<TileId> {
+    let (_, f) = rects.iter().find(|(id, _)| *id == from)?;
+    let eps = 1.0;
+    let center = |r: &Rect| (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
+    let (fx, fy) = center(f);
+    rects
+        .iter()
+        .filter(|(id, _)| *id != from)
+        .filter_map(|(id, r)| {
+            let (cx, cy) = center(r);
+            let (past, gap, overlap) = match dir {
+                Direction::Left => (
+                    r.loc.x + r.size.w <= f.loc.x + eps,
+                    f.loc.x - (r.loc.x + r.size.w),
+                    (r.loc.y + r.size.h).min(f.loc.y + f.size.h) - r.loc.y.max(f.loc.y),
+                ),
+                Direction::Right => (
+                    r.loc.x >= f.loc.x + f.size.w - eps,
+                    r.loc.x - (f.loc.x + f.size.w),
+                    (r.loc.y + r.size.h).min(f.loc.y + f.size.h) - r.loc.y.max(f.loc.y),
+                ),
+                Direction::Up => (
+                    r.loc.y + r.size.h <= f.loc.y + eps,
+                    f.loc.y - (r.loc.y + r.size.h),
+                    (r.loc.x + r.size.w).min(f.loc.x + f.size.w) - r.loc.x.max(f.loc.x),
+                ),
+                Direction::Down => (
+                    r.loc.y >= f.loc.y + f.size.h - eps,
+                    r.loc.y - (f.loc.y + f.size.h),
+                    (r.loc.x + r.size.w).min(f.loc.x + f.size.w) - r.loc.x.max(f.loc.x),
+                ),
+            };
+            if !past {
+                return None;
+            }
+            let off_axis = match dir {
+                Direction::Left | Direction::Right => (cy - fy).abs(),
+                Direction::Up | Direction::Down => (cx - fx).abs(),
+            };
+            // Overlapping tiles always beat non-overlapping ones.
+            let penalty = if overlap > 0.0 { 0.0 } else { 1e6 };
+            Some((*id, penalty + gap.max(0.0) * 4.0 + off_axis))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> Rect {
+        Rectangle::new((0.0, 0.0).into(), (1600.0, 1000.0).into())
+    }
+
+    fn rect_of(rects: &[(TileId, Rect)], id: TileId) -> Rect {
+        rects.iter().find(|(t, _)| *t == id).unwrap().1
+    }
+
+    #[test]
+    fn first_tile_fills_the_area() {
+        let mut d = Dwindle::default();
+        let a = TileId(1);
+        d.insert(a, None, area());
+        assert_eq!(d.arrange(area(), 8.0), vec![(a, area())]);
+    }
+
+    #[test]
+    fn splits_along_the_longer_side() {
+        let mut d = Dwindle::default();
+        let (a, b, c) = (TileId(1), TileId(2), TileId(3));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        let rects = d.arrange(area(), 0.0);
+        // Wide area: side by side.
+        assert_eq!(rect_of(&rects, a).size.w, 800.0);
+        assert_eq!(rect_of(&rects, b).loc.x, 800.0);
+        // b is 800x1000 (tall): the next split stacks vertically.
+        d.insert(c, Some(b), area());
+        let rects = d.arrange(area(), 0.0);
+        assert_eq!(rect_of(&rects, b).size.h, 500.0);
+        assert_eq!(rect_of(&rects, c).loc.y, 500.0);
+        assert_eq!(rect_of(&rects, c).loc.x, 800.0);
+        assert_eq!(d.tiles(), vec![a, b, c]);
+    }
+
+    #[test]
+    fn gaps_go_between_tiles() {
+        let mut d = Dwindle::default();
+        let (a, b) = (TileId(1), TileId(2));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        let rects = d.arrange(area(), 10.0);
+        let (ra, rb) = (rect_of(&rects, a), rect_of(&rects, b));
+        assert_eq!(ra.size.w + 10.0 + rb.size.w, 1600.0);
+        assert_eq!(rb.loc.x, ra.loc.x + ra.size.w + 10.0);
+    }
+
+    #[test]
+    fn removal_promotes_the_sibling() {
+        let mut d = Dwindle::default();
+        let (a, b, c) = (TileId(1), TileId(2), TileId(3));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        d.insert(c, Some(b), area());
+        d.remove(b);
+        let rects = d.arrange(area(), 0.0);
+        assert_eq!(rect_of(&rects, c), Rectangle::new((800.0, 0.0).into(), (800.0, 1000.0).into()));
+        d.remove(a);
+        assert_eq!(d.arrange(area(), 0.0), vec![(c, area())]);
+        d.remove(c);
+        assert!(d.tiles().is_empty());
+    }
+
+    #[test]
+    fn predict_matches_insert() {
+        let mut d = Dwindle::default();
+        let (a, b) = (TileId(1), TileId(2));
+        d.insert(a, None, area());
+        let predicted = d.predict(Some(a), area(), 8.0);
+        d.insert(b, Some(a), area());
+        assert_eq!(rect_of(&d.arrange(area(), 8.0), b), predicted);
+    }
+
+    #[test]
+    fn swap_and_toggle() {
+        let mut d = Dwindle::default();
+        let (a, b) = (TileId(1), TileId(2));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        d.swap(a, b);
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), b).loc.x, 0.0);
+        assert!(d.toggle_split(a));
+        let rects = d.arrange(area(), 0.0);
+        assert_eq!(rect_of(&rects, a).loc.y, 500.0);
+        assert_eq!(rect_of(&rects, b).size.w, 1600.0);
+    }
+
+    #[test]
+    fn resize_moves_the_shared_edge() {
+        let mut d = Dwindle::default();
+        let (a, b) = (TileId(1), TileId(2));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        assert!(d.resize(a, Direction::Right, 160.0, area()));
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 960.0);
+        // b grows to the left: the same edge moves back.
+        assert!(d.resize(b, Direction::Left, 160.0, area()));
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 800.0);
+        // No edge to the left of a.
+        assert!(!d.resize(a, Direction::Left, 50.0, area()));
+        // Clamped.
+        d.resize(a, Direction::Right, 10_000.0, area());
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 1440.0);
+    }
+
+    #[test]
+    fn neighbors_follow_geometry() {
+        let mut d = Dwindle::default();
+        let (a, b, c) = (TileId(1), TileId(2), TileId(3));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        d.insert(c, Some(b), area());
+        let rects = d.arrange(area(), 8.0);
+        assert_eq!(neighbor(&rects, a, Direction::Right), Some(b));
+        assert_eq!(neighbor(&rects, c, Direction::Up), Some(b));
+        assert_eq!(neighbor(&rects, b, Direction::Down), Some(c));
+        assert_eq!(neighbor(&rects, c, Direction::Left), Some(a));
+        assert_eq!(neighbor(&rects, a, Direction::Left), None);
+    }
+}
