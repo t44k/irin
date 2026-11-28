@@ -6,7 +6,6 @@ pub mod shaders;
 pub mod thumbnail;
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::time::Duration;
 
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
@@ -30,8 +29,11 @@ use smithay::wayland::shell::wlr_layer::Layer;
 use self::anim::{VisualFrame, frame_of};
 use self::clipped::ClippedSurfaceElement;
 use self::shaders::Shaders;
-use self::thumbnail::{Thumbnail, ThumbnailElement, ThumbnailParams, render_window};
-use crate::layout::Visual;
+use self::thumbnail::{Fill, PlaneParams, Thumbnail, ThumbnailElement, render_window};
+use crate::layout::set::SetId;
+use crate::layout::stage::thumbnail_box;
+use crate::layout::tiling::TileId;
+use crate::layout::{Placement, TitlebarView, Visual};
 use crate::state::Lebedia;
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -52,9 +54,32 @@ render_elements! {
 pub struct Renderables {
     borders: HashMap<WindowId, CachedBorder>,
     thumbnail_timers: HashSet<String>,
-    copy_ids: HashMap<WindowId, Id>,
+    planes: HashMap<PlaneKey, CachedPlane>,
+    solids: HashMap<(TileId, u8), CachedSolid>,
     dim_ids: HashMap<String, Id>,
     lock_ids: HashMap<String, Id>,
+}
+
+/// Plane-shader elements keep a stable id per key and a commit counter that moves whenever
+/// what they draw changes, so damage tracking stays exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum PlaneKey {
+    Morph(WindowId),
+    Preview(WindowId),
+    Plate(SetId),
+    Outline(SetId),
+}
+
+struct CachedPlane {
+    id: Id,
+    commit: CommitCounter,
+    signature: [f64; 24],
+}
+
+struct CachedSolid {
+    id: Id,
+    commit: CommitCounter,
+    color: [f32; 4],
 }
 
 struct CachedBorder {
@@ -105,7 +130,7 @@ impl Lebedia {
 
         // A fullscreen window covers the top layer and everything below.
         let top_ws = special.unwrap_or(regular);
-        if let Some(id) = self.workspace(top_ws).and_then(|w| w.fullscreen)
+        if let Some(id) = self.workspace(top_ws).and_then(|w| w.set().fullscreen)
             && special_slide.is_none()
             && workspace_slide.is_none()
         {
@@ -222,6 +247,7 @@ impl Lebedia {
     }
 
     /// Elements of one workspace shifted by `offset` (for slides).
+    #[allow(clippy::too_many_arguments)]
     fn workspace_elements(
         &mut self,
         renderer: &mut GlesRenderer,
@@ -233,43 +259,177 @@ impl Lebedia {
         out: &mut Vec<OutputElements>,
     ) {
         let Some(workspace) = self.workspace(ws) else { return };
-        let floating: Vec<WindowId> = workspace.floating.iter().rev().copied().collect();
-        let maximized = workspace.maximized;
-        let fullscreen = workspace.fullscreen;
+        let set = workspace.set();
+        let floating: Vec<WindowId> = set.floating.iter().rev().copied().collect();
+        let cover = set.fullscreen.or(set.maximized);
         let placements = workspace.placements.clone();
+        let slots = workspace.slots.clone();
+        let titlebars = workspace.titlebars.clone();
+        let stage = workspace.stage;
 
-        for id in floating {
-            self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
+        for &id in &floating {
+            if cover != Some(id) {
+                self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
+            }
         }
-        if let Some(id) = fullscreen.or(maximized) {
+        if let Some(id) = cover {
             self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
             return;
         }
 
-        // Windows in motion are drawn above the rest.
-        let tiled: Vec<_> = placements
+        // Windows morphing between stage and strip are drawn above the rest.
+        let morphing: HashSet<WindowId> = placements
             .iter()
-            .filter(|p| self.window(p.id).is_some_and(|w| !w.floating))
-            .copied()
+            .filter(|p| self.animations.is_moving(p.id) && self.animations.window_frame(p.id, frame_of(p)).thumbnail)
+            .map(|p| p.id)
             .collect();
-        let (moving, resting): (Vec<&crate::layout::Placement>, Vec<&crate::layout::Placement>) =
-            tiled.iter().partition(|p| self.animations.is_moving(p.id));
-        for p in moving.iter().chain(resting.iter()) {
+        let tiled: Vec<Placement> = placements.iter().filter(|p| !floating.contains(&p.id)).copied().collect();
+        for p in tiled.iter().filter(|p| morphing.contains(&p.id)) {
             match p.visual {
-                Visual::Normal => self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out),
-                Visual::StagedWithCopy { slot } => {
-                    if let Some(shaders) = shaders {
-                        self.staged_copy_element(shaders, p.id, slot, output, offset, scale, out);
-                    }
-                    self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out);
-                }
-                Visual::Thumbnail { .. } => {
+                Visual::Live { .. } => self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out),
+                Visual::Strip(_) => {
                     if let Some(shaders) = shaders {
                         let frame = self.animations.window_frame(p.id, frame_of(p));
-                        self.thumbnail_element(shaders, p.id, frame, output, offset, scale, out);
+                        self.morph_element(shaders, p.id, frame, output, offset, scale, out);
                     }
                 }
+                Visual::Hidden => (),
             }
+        }
+        for titlebar in &titlebars {
+            self.titlebar_elements(titlebar, output, offset, scale, out);
+        }
+        for p in tiled.iter().filter(|p| p.is_live() && !morphing.contains(&p.id)) {
+            self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out);
+        }
+
+        // The strip: each slot shows its set's windows over a plate.
+        let Some(shaders) = shaders else { return };
+        let output_loc = output_geometry(output).loc.to_f64();
+        let deco = &self.config.decoration;
+        let stage_cfg = &self.config.layout.stage;
+        let focal = stage_cfg.perspective;
+        for slot in &slots {
+            let target = VisualFrame { rect: slot.slot, tilt: slot.tilt, thumbnail: true };
+            let frame = self.animations.slot_frame(slot.set, target);
+            let rect = Rectangle::new(frame.rect.loc + offset, frame.rect.size);
+            let plane = thumbnail_box(rect, frame.tilt, stage.size);
+            let preview_radius = (deco.corner_radius * plane.size.w / stage.size.w.max(1.0)).max(1.5);
+            let plate = PlaneParams {
+                plane,
+                tilt: frame.tilt,
+                focal,
+                sub: Rectangle::from_size((1.0, 1.0).into()),
+                radius: stage_cfg.thumb_rounding,
+                border_width: 0.0,
+                border_color: [0.0; 4],
+                alpha: 1.0,
+            };
+            // The staged set's outline goes over its preview.
+            if slot.current && !slot.empty {
+                let outline = PlaneParams {
+                    border_width: deco.border_width.max(1.5),
+                    border_color: deco.active_border.premultiplied(),
+                    ..plate
+                };
+                out.push(OutputElements::Thumbnail(plane_element(
+                    &mut self.renderables,
+                    shaders,
+                    PlaneKey::Outline(slot.set),
+                    Fill::Plate { color: [0.0; 4], plus: false },
+                    &outline,
+                    output_loc,
+                    scale,
+                )));
+            }
+            for p in placements.iter().rev() {
+                let Some(view) = p.strip() else { continue };
+                if view.set != slot.set || morphing.contains(&p.id) {
+                    continue;
+                }
+                let Some(mapped) = self.windows.iter().find(|w| w.id == p.id) else { continue };
+                let Some(thumbnail) = &mapped.thumbnail else { continue };
+                let params = PlaneParams {
+                    plane,
+                    tilt: frame.tilt,
+                    focal,
+                    sub: view.sub,
+                    radius: preview_radius,
+                    border_width: 0.0,
+                    border_color: [0.0; 4],
+                    alpha: self.animations.open_progress(p.id) as f32,
+                };
+                out.push(OutputElements::Thumbnail(plane_element(
+                    &mut self.renderables,
+                    shaders,
+                    PlaneKey::Preview(p.id),
+                    Fill::Texture(thumbnail),
+                    &params,
+                    output_loc,
+                    scale,
+                )));
+            }
+            let (border_width, border_color) = match (slot.empty, slot.current) {
+                (true, true) => (deco.border_width.max(1.5), deco.active_border.premultiplied()),
+                (true, false) => (1.5, deco.inactive_border.premultiplied()),
+                (false, _) => (0.0, [0.0; 4]),
+            };
+            let fill = if slot.empty { [0.03; 4] } else { [0.06; 4] };
+            let params = PlaneParams { border_width, border_color, ..plate };
+            out.push(OutputElements::Thumbnail(plane_element(
+                &mut self.renderables,
+                shaders,
+                PlaneKey::Plate(slot.set),
+                Fill::Plate { color: fill, plus: slot.empty },
+                &params,
+                output_loc,
+                scale,
+            )));
+        }
+    }
+
+    /// A plain tab bar until the UI toolkit draws real ones: the bar and the active tab.
+    fn titlebar_elements(
+        &mut self,
+        titlebar: &TitlebarView,
+        output: &Output,
+        offset: Point<f64, Logical>,
+        scale: f64,
+        out: &mut Vec<OutputElements>,
+    ) {
+        let output_loc = output_geometry(output).loc.to_f64();
+        let deco = &self.config.decoration;
+        let focused = self.focused_window().is_some_and(|f| titlebar.tabs.contains(&f));
+        let active_color = if focused { deco.active_border } else { deco.inactive_border };
+        let bar = Rectangle::new(titlebar.rect.loc + offset - output_loc, titlebar.rect.size);
+        let n = titlebar.tabs.len().max(1) as f64;
+        let tab_w = bar.size.w / n;
+        let tab = Rectangle::new(
+            (bar.loc.x + tab_w * titlebar.active as f64, bar.loc.y).into(),
+            (tab_w, bar.size.h).into(),
+        );
+        let parts = [
+            (1u8, tab, active_color.premultiplied()),
+            (0u8, bar, [0.12, 0.12, 0.15, 1.0]),
+        ];
+        for (part, rect, color) in parts {
+            let geometry: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
+            let state = self.renderables.solids.entry((titlebar.tile, part)).or_insert_with(|| CachedSolid {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                color,
+            });
+            if state.color != color {
+                state.color = color;
+                state.commit.increment();
+            }
+            out.push(OutputElements::Solid(SolidColorRenderElement::new(
+                state.id.clone(),
+                geometry,
+                state.commit,
+                color,
+                Kind::Unspecified,
+            )));
         }
     }
 
@@ -293,7 +453,7 @@ impl Lebedia {
             if let Some(shaders) = shaders
                 && self.window(id).is_some_and(|w| w.thumbnail.is_some())
             {
-                self.thumbnail_element(shaders, id, frame, output, offset, scale, out);
+                self.morph_element(shaders, id, frame, output, offset, scale, out);
                 return;
             }
         }
@@ -351,7 +511,13 @@ impl Lebedia {
                 self.config.decoration.inactive_border
             };
             let width = self.config.decoration.border_width;
-            let area = Rectangle::new(rect.loc - output_loc, rect.size).to_i32_round::<i32>();
+            // A tab bar above the window is part of it.
+            let bar = self
+                .workspace(mapped.workspace)
+                .and_then(|w| w.titlebars.iter().find(|t| t.tabs.get(t.active) == Some(&id)))
+                .map_or(0.0, |t| t.rect.size.h);
+            let framed = Rectangle::new((rect.loc.x, rect.loc.y - bar).into(), (rect.size.w, rect.size.h + bar).into());
+            let area = Rectangle::new(framed.loc - output_loc, framed.size).to_i32_round::<i32>();
             let w = width.ceil() as i32;
             let area = Rectangle::new(area.loc - Point::from((w, w)), area.size + Size::from((2 * w, 2 * w)));
             let element = self.border_element(shaders, id, area, color.premultiplied(), radius + width, width, scale);
@@ -420,9 +586,10 @@ impl Lebedia {
         cached.element.clone()
     }
 
+    /// A window drawn from its offscreen copy at an animated frame (strip↔stage morphs).
     #[allow(clippy::too_many_arguments)]
-    fn thumbnail_element(
-        &self,
+    fn morph_element(
+        &mut self,
         shaders: &Shaders,
         id: WindowId,
         frame: VisualFrame,
@@ -431,63 +598,32 @@ impl Lebedia {
         scale: f64,
         out: &mut Vec<OutputElements>,
     ) {
-        let Some(mapped) = self.window(id) else { return };
+        let alpha = self.animations.open_progress(id) as f32;
+        let corner = self.config.decoration.corner_radius;
+        let focal = self.config.layout.stage.perspective;
+        let Some(mapped) = self.windows.iter().find(|w| w.id == id) else { return };
         let Some(thumbnail) = &mapped.thumbnail else { return };
-        let size = mapped.window.geometry().size.to_f64();
-        let params = ThumbnailParams {
-            slot: Rectangle::new(frame.rect.loc + offset, frame.rect.size),
+        let width = f64::from(mapped.window.geometry().size.w).max(1.0);
+        let params = PlaneParams {
+            plane: Rectangle::new(frame.rect.loc + offset, frame.rect.size),
             tilt: frame.tilt,
-            focal: self.config.layout.stage.perspective,
-            window_size: size,
-            radius: self.config.layout.stage.thumb_rounding,
+            focal,
+            sub: Rectangle::from_size((1.0, 1.0).into()),
+            radius: (corner * frame.rect.size.w / width).max(1.5),
             border_width: 0.0,
             border_color: [0.0; 4],
-            alpha: self.animations.open_progress(id) as f32,
+            alpha,
         };
         let output_loc = output_geometry(output).loc.to_f64();
-        out.push(OutputElements::Thumbnail(ThumbnailElement::new(
-            thumbnail,
-            shaders.thumbnail.clone(),
+        out.push(OutputElements::Thumbnail(plane_element(
+            &mut self.renderables,
+            shaders,
+            PlaneKey::Morph(id),
+            Fill::Texture(thumbnail),
             &params,
             output_loc,
             scale,
         )));
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn staged_copy_element(
-        &mut self,
-        shaders: &Shaders,
-        id: WindowId,
-        slot: Rectangle<f64, Logical>,
-        output: &Output,
-        offset: Point<f64, Logical>,
-        scale: f64,
-        out: &mut Vec<OutputElements>,
-    ) {
-        let copy_id = self.renderables.copy_ids.entry(id).or_insert_with(Id::new).clone();
-        let Some(mapped) = self.window(id) else { return };
-        let Some(thumbnail) = &mapped.thumbnail else { return };
-        let focused = self.focused_window() == Some(id);
-        let color = if focused {
-            self.config.decoration.active_border
-        } else {
-            self.config.decoration.inactive_border
-        };
-        let params = ThumbnailParams {
-            slot: Rectangle::new(slot.loc + offset, slot.size),
-            tilt: 0.0,
-            focal: self.config.layout.stage.perspective,
-            window_size: mapped.window.geometry().size.to_f64(),
-            radius: self.config.layout.stage.thumb_rounding,
-            border_width: self.config.decoration.border_width.max(1.0),
-            border_color: color.premultiplied(),
-            alpha: 1.0,
-        };
-        let output_loc = output_geometry(output).loc.to_f64();
-        out.push(OutputElements::Thumbnail(
-            ThumbnailElement::new(thumbnail, shaders.thumbnail.clone(), &params, output_loc, scale).with_id(copy_id),
-        ));
     }
 
     /// Refreshes the offscreen copies behind visible thumbnails.
@@ -507,9 +643,7 @@ impl Lebedia {
         for ws in slides {
             let Some(workspace) = self.workspace(ws) else { continue };
             for p in &workspace.placements {
-                if matches!(p.visual, Visual::Thumbnail { .. } | Visual::StagedWithCopy { .. })
-                    || self.animations.is_moving(p.id)
-                {
+                if p.strip().is_some() || self.animations.is_moving(p.id) {
                     wanted.push(p.id);
                 }
             }
@@ -553,7 +687,6 @@ impl Lebedia {
                                 commits,
                                 rendered_at: now,
                                 scale,
-                                id: Id::new(),
                                 commit: CommitCounter::default(),
                             });
                         }
@@ -579,9 +712,60 @@ impl Lebedia {
     /// Forgets render caches of windows that are gone.
     pub fn prune_render_caches(&mut self) {
         let alive: HashSet<WindowId> = self.windows.iter().map(|w| w.id).collect();
+        let sets: HashSet<SetId> = self.workspaces.iter().flat_map(|w| w.strip.sets.iter().map(|s| s.id)).collect();
+        let tiles: HashSet<TileId> = self
+            .workspaces
+            .iter()
+            .flat_map(|w| w.strip.sets.iter().flat_map(|s| s.tiles.iter().map(|t| t.id)))
+            .collect();
         self.renderables.borders.retain(|id, _| alive.contains(id));
-        self.renderables.copy_ids.retain(|id, _| alive.contains(id));
+        self.renderables.planes.retain(|key, _| match key {
+            PlaneKey::Morph(id) | PlaneKey::Preview(id) => alive.contains(id),
+            PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
+        });
+        self.renderables.solids.retain(|(tile, _), _| tiles.contains(tile));
     }
+}
+
+fn plane_element(
+    renderables: &mut Renderables,
+    shaders: &Shaders,
+    key: PlaneKey,
+    fill: Fill<'_>,
+    params: &PlaneParams,
+    output_loc: Point<f64, Logical>,
+    scale: f64,
+) -> ThumbnailElement {
+    let (p, s) = (params.plane, params.sub);
+    let c = params.border_color;
+    let (fill_a, fill_b, fill_c, fill_d, fill_e) = match &fill {
+        Fill::Texture(t) => (t.commits as f64, t.scale, -1.0, 0.0, 0.0),
+        Fill::Plate { color, plus } => (
+            f64::from(color[0]),
+            f64::from(color[1]),
+            f64::from(color[3]),
+            f64::from(u8::from(*plus)),
+            1.0,
+        ),
+    };
+    let signature = [
+        p.loc.x, p.loc.y, p.size.w, p.size.h,
+        s.loc.x, s.loc.y, s.size.w, s.size.h,
+        params.tilt, params.radius, params.border_width, f64::from(params.alpha),
+        f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), f64::from(c[3]),
+        fill_a, fill_b, fill_c, fill_d, fill_e,
+        output_loc.x, output_loc.y, scale,
+    ];
+    let cached = renderables.planes.entry(key).or_insert_with(|| CachedPlane {
+        id: Id::new(),
+        commit: CommitCounter::default(),
+        signature: [f64::NAN; 24],
+    });
+    if cached.signature != signature {
+        cached.signature = signature;
+        cached.commit.increment();
+    }
+    ThumbnailElement::new(cached.id.clone(), cached.commit, fill, shaders.thumbnail.clone(), params, output_loc, scale)
 }
 
 fn layer_elements(renderer: &mut GlesRenderer, output: &Output, layer: Layer, scale: f64, out: &mut Vec<OutputElements>) {

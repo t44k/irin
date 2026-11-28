@@ -262,18 +262,39 @@ impl OutputConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LayoutConfig {
+    /// Tiling algorithm for new sets.
     pub default: String,
+    /// Around the work area.
     pub gaps_out: f64,
+    /// Between tiles of a set.
+    pub gaps_in: f64,
     pub stage: StageConfig,
+    pub groups: GroupsConfig,
 }
 
 impl Default for LayoutConfig {
     fn default() -> Self {
         LayoutConfig {
-            default: "stage".into(),
+            default: "dwindle".into(),
             gaps_out: 8.0,
+            gaps_in: 8.0,
             stage: StageConfig::default(),
+            groups: GroupsConfig::default(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GroupsConfig {
+    /// New windows join the focused tile when it is a group.
+    pub join: bool,
+    pub titlebar_height: f64,
+}
+
+impl Default for GroupsConfig {
+    fn default() -> Self {
+        GroupsConfig { join: true, titlebar_height: 28.0 }
     }
 }
 
@@ -430,6 +451,8 @@ pub struct SpecialConfig {
     pub gaps: Option<f64>,
     pub border: bool,
     pub dim: Option<f32>,
+    /// Show the strip of sets; without it the workspace is a single tiled set.
+    pub strip: bool,
 }
 
 impl Default for SpecialConfig {
@@ -441,6 +464,7 @@ impl Default for SpecialConfig {
             gaps: None,
             border: true,
             dim: None,
+            strip: true,
         }
     }
 }
@@ -520,6 +544,8 @@ pub struct WindowRuleConfig {
     pub floating: Option<bool>,
     pub size: Option<[i32; 2]>,
     pub fullscreen: Option<bool>,
+    /// Open in a set of its own instead of joining the current one.
+    pub new_set: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -537,6 +563,7 @@ pub struct WindowRule {
     pub floating: Option<bool>,
     pub size: Option<[i32; 2]>,
     pub fullscreen: Option<bool>,
+    pub new_set: bool,
 }
 
 impl WindowRule {
@@ -613,6 +640,7 @@ impl Config {
                 floating: rule.floating,
                 size: rule.size,
                 fullscreen: rule.fullscreen,
+                new_set: rule.new_set,
             });
         }
 
@@ -644,6 +672,13 @@ impl Config {
             if !(0.05..=1.0).contains(&special.height) {
                 bail!("special `{}`: height must be within 0.05..=1.0", special.name);
             }
+        }
+        // Before sets, "stage" named the strip layout; the strip is always there now.
+        if self.layout.default == "stage" {
+            self.layout.default = "dwindle".into();
+        }
+        if !crate::layout::tiling::known_tiling(&self.layout.default) {
+            bail!("layout.default: unknown tiling `{}` (known: dwindle)", self.layout.default);
         }
         let stage = &self.layout.stage;
         if !(0.05..=0.5).contains(&stage.strip_width) {

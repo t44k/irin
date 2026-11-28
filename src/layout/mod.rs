@@ -1,33 +1,56 @@
-//! Layouts turn a workspace's tiled windows into placements. Rendering, hit-testing and the
-//! protocols only look at placements, so new layouts slot in without touching them.
+//! Layout: the strip of sets (`set`, `stage`), the tiling inside a set (`tiling`) and the
+//! cover-flow math (`tilt`). Arranging a workspace produces placements; rendering, hit-testing
+//! and the protocols only look at those.
 
 pub mod set;
 pub mod stage;
 pub mod tiling;
 pub mod tilt;
 
-use smithay::utils::{Logical, Rectangle, Size};
+use smithay::utils::{Logical, Size};
 
-use crate::config::StageConfig;
-use crate::config::action::StageCmd;
+use self::set::SetId;
+use self::tiling::{Rect, TileId};
 use crate::wm::WindowId;
+
+/// Where a window shows up inside a strip slot.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StripView {
+    pub set: SetId,
+    pub slot: Rect,
+    pub tilt: f64,
+    /// Bounding box of the stage-shaped plane drawn in the slot.
+    pub plane: Rect,
+    /// The window's rect inside its set, normalised to the stage (0..1 on both axes).
+    pub sub: Rect,
+}
+
+impl StripView {
+    /// Bounding box of the window's part of the (foreshortened) plane.
+    pub fn window_box(&self) -> Rect {
+        let p = self.plane;
+        smithay::utils::Rectangle::new(
+            (p.loc.x + self.sub.loc.x * p.size.w, p.loc.y + self.sub.loc.y * p.size.h).into(),
+            (self.sub.size.w * p.size.w, self.sub.size.h * p.size.h).into(),
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Visual {
-    /// Drawn at `Placement::rect`.
-    Normal,
-    /// Not drawn at `rect`, only as a thumbnail in `slot`, tilted by `tilt` radians about the
-    /// slot's horizontal axis (positive tilts bring the bottom edge toward the viewer).
-    Thumbnail { slot: Rectangle<f64, Logical>, tilt: f64 },
-    /// Drawn at `rect`, plus an upright copy with the active border in `slot`.
-    StagedWithCopy { slot: Rectangle<f64, Logical> },
+    /// Drawn live at `Placement::rect`; also mirrored into its set's slot when there is a strip.
+    Live { strip: Option<StripView> },
+    /// Only drawn inside its set's strip slot.
+    Strip(StripView),
+    /// Not drawn: an inactive tab.
+    Hidden,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Placement {
     pub id: WindowId,
     /// Where the window lives; its size is what the client gets configured to.
-    pub rect: Rectangle<f64, Logical>,
+    pub rect: Rect,
     pub visual: Visual,
 }
 
@@ -35,41 +58,36 @@ impl Placement {
     pub fn configure_size(&self) -> Size<i32, Logical> {
         Size::from((self.rect.size.w.round() as i32, self.rect.size.h.round() as i32))
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MoveDir {
-    Up,
-    Down,
-}
-
-/// A tiling layout for one workspace.
-pub trait Layout: std::fmt::Debug {
-    fn name(&self) -> &'static str;
-    /// Tiled windows in layout order.
-    fn windows(&self) -> &[WindowId];
-    /// Adds a window and makes it the focused one.
-    fn add(&mut self, id: WindowId);
-    /// Removes a window, returning the window that should get focus now.
-    fn remove(&mut self, id: WindowId) -> Option<WindowId>;
-    /// Called whenever focus lands on `id` by any route.
-    fn focus(&mut self, id: WindowId);
-    fn focused(&self) -> Option<WindowId>;
-    fn arrange(&self, area: Rectangle<f64, Logical>) -> Vec<Placement>;
-    /// Size a window added now would be configured to.
-    fn predict_size(&self, area: Rectangle<f64, Logical>) -> Size<i32, Logical>;
-    /// Returns whether anything changed.
-    fn stage_cmd(&mut self, cmd: StageCmd) -> bool;
-    fn move_window(&mut self, id: WindowId, dir: MoveDir) -> bool;
-    fn set_config(&mut self, config: &StageConfig);
-}
-
-pub fn new_layout(name: &str, config: &StageConfig) -> Box<dyn Layout> {
-    match name {
-        "stage" => Box::new(stage::StageLayout::new(config)),
-        other => {
-            tracing::warn!("unknown layout `{other}`, using stage");
-            Box::new(stage::StageLayout::new(config))
+    pub fn strip(&self) -> Option<&StripView> {
+        match &self.visual {
+            Visual::Live { strip } => strip.as_ref(),
+            Visual::Strip(view) => Some(view),
+            Visual::Hidden => None,
         }
     }
+
+    pub fn is_live(&self) -> bool {
+        matches!(self.visual, Visual::Live { .. })
+    }
+}
+
+/// One slot of the strip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlotView {
+    pub set: SetId,
+    pub index: usize,
+    pub slot: Rect,
+    pub tilt: f64,
+    pub current: bool,
+    pub empty: bool,
+}
+
+/// The tab bar of a grouped tile on the stage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitlebarView {
+    pub tile: TileId,
+    pub rect: Rect,
+    pub tabs: Vec<WindowId>,
+    pub active: usize,
 }

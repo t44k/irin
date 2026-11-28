@@ -1,6 +1,7 @@
 //! The window-management model: windows, workspaces and per-output state.
 
 pub mod ops;
+mod sets;
 
 use std::time::Duration;
 
@@ -10,7 +11,9 @@ use smithay::reexports::calloop::RegistrationToken;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::session_lock::LockSurface;
 
-use crate::layout::{Layout, Placement};
+use crate::layout::set::{Set, Strip};
+use crate::layout::tiling::Rect;
+use crate::layout::{Placement, SlotView, TitlebarView};
 use crate::render::thumbnail::Thumbnail;
 
 pub use ops::FocusTarget;
@@ -64,6 +67,8 @@ pub struct MapTarget {
     pub fullscreen: bool,
     pub silent: bool,
     pub size: Option<[i32; 2]>,
+    /// Open in the strip's empty set instead of the current one.
+    pub new_set: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,15 +83,15 @@ pub struct Workspace {
     pub kind: WorkspaceKind,
     /// The output a regular workspace lives on, or where a special one was last shown.
     pub output: Option<Output>,
-    pub layout: Box<dyn Layout>,
-    /// Floating windows, bottom to top.
-    pub floating: Vec<WindowId>,
-    pub fullscreen: Option<WindowId>,
-    pub maximized: Option<WindowId>,
-    /// The window that had focus last; restored when the workspace gets focus again.
-    pub focus: Option<WindowId>,
-    /// Result of the last arrange, in global logical coordinates.
+    /// The sets of this workspace; the current one is on the stage.
+    pub strip: Strip,
+    /// Whether the strip column is shown (specials can turn it off).
+    pub has_strip: bool,
+    /// Results of the last arrange, in global logical coordinates.
     pub placements: Vec<Placement>,
+    pub slots: Vec<SlotView>,
+    pub titlebars: Vec<TitlebarView>,
+    pub stage: Rect,
 }
 
 impl Workspace {
@@ -95,11 +100,25 @@ impl Workspace {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layout.windows().is_empty() && self.floating.is_empty()
+        self.strip.is_empty()
     }
 
-    pub fn contains(&self, id: WindowId) -> bool {
-        self.layout.windows().contains(&id) || self.floating.contains(&id)
+    /// The staged set.
+    pub fn set(&self) -> &Set {
+        self.strip.current()
+    }
+
+    pub fn set_mut(&mut self) -> &mut Set {
+        self.strip.current_mut()
+    }
+
+    /// The set holding `id`.
+    pub fn set_of(&self, id: WindowId) -> Option<&Set> {
+        self.strip.sets.iter().find(|s| s.contains(id))
+    }
+
+    pub fn set_of_mut(&mut self, id: WindowId) -> Option<&mut Set> {
+        self.strip.sets.iter_mut().find(|s| s.contains(id))
     }
 
     pub fn name(&self) -> String {

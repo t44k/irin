@@ -77,6 +77,27 @@ pub enum StageCmd {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupCmd {
+    /// Turn the focused tile into a group, or split a group into one tile per window.
+    Toggle,
+    /// Take the focused window out of its group.
+    Pop,
+    Next,
+    Prev,
+    /// Move the focused window into the group of the neighbouring tile.
+    Add(Direction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetTarget {
+    /// 1-based position in the strip; past the end means the empty set.
+    Index(usize),
+    Next,
+    Prev,
+    New,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     Copy,
     Cut,
@@ -111,6 +132,13 @@ pub enum Action {
     FocusNext,
     FocusPrev,
     Move(Direction),
+    Resize { dir: Direction, px: i32 },
+    ToggleSplit,
+    Layout(String),
+    Group(GroupCmd),
+    MoveToSet { target: SetTarget, silent: bool },
+    /// Moves the staged set up or down in the strip.
+    SetMove(Direction),
     Workspace(WorkspaceTarget),
     MoveToWorkspace { target: WorkspaceTarget, silent: bool },
     ToggleSpecial(String),
@@ -175,6 +203,57 @@ impl Action {
                 dir => Action::Focus(Direction::parse(dir)?),
             },
             "move" => Action::Move(Direction::parse(need(0)?)?),
+            "resize" => {
+                let dir = Direction::parse(need(0)?)?;
+                let px = match arg(1) {
+                    Some(px) => px.parse().with_context(|| format!("bad resize amount `{px}`"))?,
+                    None => 40,
+                };
+                Action::Resize { dir, px }
+            }
+            "toggle-split" | "togglesplit" => {
+                no_args()?;
+                Action::ToggleSplit
+            }
+            "layout" => {
+                let name = need(0)?;
+                if !crate::layout::tiling::known_tiling(name) {
+                    bail!("unknown layout `{name}` (known: dwindle)");
+                }
+                Action::Layout(name.to_string())
+            }
+            "group" => Action::Group(match need(0)? {
+                "toggle" => GroupCmd::Toggle,
+                "pop" => GroupCmd::Pop,
+                "next" => GroupCmd::Next,
+                "prev" | "previous" => GroupCmd::Prev,
+                "add" => GroupCmd::Add(Direction::parse(need(1)?)?),
+                other => bail!("unknown group command `{other}` (toggle, pop, next, prev, add <dir>)"),
+            }),
+            "move-to-set" => {
+                let target = match need(0)? {
+                    "next" => SetTarget::Next,
+                    "prev" | "previous" => SetTarget::Prev,
+                    "new" => SetTarget::New,
+                    n => {
+                        let n: usize = n.parse().with_context(|| format!("bad set `{n}`"))?;
+                        if n == 0 {
+                            bail!("strip positions start at 1");
+                        }
+                        SetTarget::Index(n)
+                    }
+                };
+                let silent = match arg(1) {
+                    None => false,
+                    Some("silent") => true,
+                    Some(other) => bail!("unexpected `{other}`, did you mean `silent`?"),
+                };
+                Action::MoveToSet { target, silent }
+            }
+            "set-move" => match Direction::parse(need(0)?)? {
+                dir @ (Direction::Up | Direction::Down) => Action::SetMove(dir),
+                _ => bail!("`set-move` takes up or down"),
+            },
             "workspace" => Action::Workspace(WorkspaceTarget::parse(need(0)?)?),
             "move-to-workspace" => {
                 let target = WorkspaceTarget::parse(need(0)?)?;
@@ -261,6 +340,25 @@ mod tests {
         assert_eq!(Action::parse("stage togglelast").unwrap(), Action::Stage(StageCmd::ToggleLast));
         assert_eq!(Action::parse("stage select 4").unwrap(), Action::Stage(StageCmd::Select(4)));
         assert!(Action::parse("stage select 0").is_err());
+    }
+
+    #[test]
+    fn parses_set_and_tiling_actions() {
+        assert_eq!(
+            Action::parse("move-to-set new silent").unwrap(),
+            Action::MoveToSet { target: SetTarget::New, silent: true }
+        );
+        assert_eq!(
+            Action::parse("move-to-set 3").unwrap(),
+            Action::MoveToSet { target: SetTarget::Index(3), silent: false }
+        );
+        assert_eq!(Action::parse("group add left").unwrap(), Action::Group(GroupCmd::Add(Direction::Left)));
+        assert_eq!(Action::parse("resize right").unwrap(), Action::Resize { dir: Direction::Right, px: 40 });
+        assert_eq!(Action::parse("resize up 80").unwrap(), Action::Resize { dir: Direction::Up, px: 80 });
+        assert_eq!(Action::parse("set-move down").unwrap(), Action::SetMove(Direction::Down));
+        assert!(Action::parse("set-move left").is_err());
+        assert!(Action::parse("layout spiral").is_err());
+        assert!(Action::parse("move-to-set 0").is_err());
     }
 
     #[test]

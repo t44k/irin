@@ -63,7 +63,7 @@ use crate::protocols::gamma_control::GammaControlState;
 use crate::protocols::output_management::OutputManagementState;
 use crate::render::Renderables;
 use crate::render::anim::Animations;
-use crate::wm::{FocusTarget, Mapped, OutputState, RedrawState, Unmapped, Workspace, WorkspaceId};
+use crate::wm::{FocusTarget, Mapped, OutputState, RedrawState, Unmapped, Workspace, WorkspaceId, WorkspaceKind};
 
 #[derive(Debug, Default)]
 pub struct ClientState {
@@ -762,9 +762,12 @@ impl Lebedia {
         {
             self.cursor = CursorManager::new(&self.config.general.cursor_theme, self.config.general.cursor_size);
         }
-        let stage = self.config.layout.stage;
+        let default_tiling = self.config.layout.default.clone();
         for ws in &mut self.workspaces {
-            ws.layout.set_config(&stage);
+            ws.strip.set_tiling(&default_tiling);
+            if let WorkspaceKind::Special(name) = &ws.kind {
+                ws.has_strip = self.config.special(name).strip;
+            }
         }
         self.animations.configure(&self.config.animations);
         self.arrange_all();

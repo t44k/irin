@@ -255,25 +255,30 @@ impl Tiling for Dwindle {
     fn resize(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool {
         let Some(root) = &mut self.root else { return false };
         let want_horizontal = matches!(dir, Direction::Left | Direction::Right);
-        // The tile's edge toward `dir` belongs to the innermost split on that axis where the
-        // tile sits on the opposite side of the split line.
-        let grows_from_a = matches!(dir, Direction::Right | Direction::Down);
-        let mut changed = false;
-        root.with_ancestors(tile, area, &mut |horizontal, ratio, rect, in_a| {
-            if *horizontal != want_horizontal || in_a != grows_from_a {
-                return false;
-            }
-            let extent = if *horizontal { rect.size.w } else { rect.size.h };
-            if extent <= 0.0 {
-                return true;
-            }
-            let step = delta / extent;
-            let new = if in_a { *ratio + step } else { *ratio - step };
-            *ratio = new.clamp(0.1, 0.9);
-            changed = true;
-            true
-        });
-        changed
+        let toward_b = matches!(dir, Direction::Right | Direction::Down);
+        // Moves a split line `delta` px toward `dir`, picking the innermost split on that axis
+        // where the tile sits on side `in_a` of the line.
+        let push = |root: &mut Node, side_a: bool| {
+            let mut changed = false;
+            root.with_ancestors(tile, area, &mut |horizontal, ratio, rect, in_a| {
+                if *horizontal != want_horizontal || in_a != side_a {
+                    return false;
+                }
+                let extent = if *horizontal { rect.size.w } else { rect.size.h };
+                if extent <= 0.0 {
+                    return true;
+                }
+                let step = delta / extent;
+                let new = if toward_b { *ratio + step } else { *ratio - step };
+                *ratio = new.clamp(0.1, 0.9);
+                changed = true;
+                true
+            });
+            changed
+        };
+        // The edge toward `dir` grows the tile; at the outer edge, the line on the other side
+        // moves the same way instead and the tile shrinks.
+        push(root, toward_b) || push(root, !toward_b)
     }
 
     fn toggle_split(&mut self, tile: TileId) -> bool {
@@ -439,8 +444,13 @@ mod tests {
         // b grows to the left: the same edge moves back.
         assert!(d.resize(b, Direction::Left, 160.0, area()));
         assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 800.0);
-        // No edge to the left of a.
-        assert!(!d.resize(a, Direction::Left, 50.0, area()));
+        // At the outer edge the other line moves that way: a shrinks.
+        assert!(d.resize(a, Direction::Left, 160.0, area()));
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 640.0);
+        assert!(d.resize(b, Direction::Right, 160.0, area()));
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 800.0);
+        // No split on the vertical axis.
+        assert!(!d.resize(a, Direction::Up, 50.0, area()));
         // Clamped.
         d.resize(a, Direction::Right, 10_000.0, area());
         assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 1440.0);

@@ -4,9 +4,8 @@ use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::Seat;
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Size};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface};
@@ -18,8 +17,12 @@ use super::{
     WorkspaceKind, output_geometry,
 };
 use crate::config::RuleWorkspace;
-use crate::config::action::{Direction, OutputTarget, StageCmd, WorkspaceTarget};
-use crate::layout::{MoveDir, Placement, Visual, new_layout};
+use crate::config::action::{Direction, OutputTarget, WorkspaceTarget};
+use crate::layout::set::Strip;
+use crate::layout::set::Tile;
+use crate::layout::stage::{StageParams, StripLayout, strip_layout, thumbnail_box};
+use crate::layout::tiling::Rect;
+use crate::layout::{Placement, SlotView, StripView, TitlebarView, Visual};
 use crate::state::{Lebedia, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -93,14 +96,16 @@ impl Lebedia {
         self.workspace(ws)?.placement(id)
     }
 
-    /// Whether a window is currently drawn only as a stage thumbnail.
+    /// Whether a window is currently drawn only inside a strip slot.
     pub fn is_thumbnail_only(&self, id: WindowId) -> bool {
+        matches!(self.placement(id).map(|p| p.visual), Some(Visual::Strip(_)))
+    }
+
+    /// Whether a window is drawn live on its output's stage (visible workspace, staged set,
+    /// active tab).
+    pub fn is_on_stage(&self, id: WindowId) -> bool {
         let Some(mapped) = self.window(id) else { return false };
-        let Some(ws) = self.workspace(mapped.workspace) else { return false };
-        if ws.fullscreen.is_some() || ws.maximized.is_some() {
-            return false;
-        }
-        matches!(ws.placement(id).map(|p| p.visual), Some(Visual::Thumbnail { .. }))
+        self.is_visible(mapped.workspace) && self.placement(id).is_some_and(Placement::is_live)
     }
 
     pub fn active_output(&self) -> Option<Output> {
@@ -225,17 +230,20 @@ impl Lebedia {
     fn create_workspace(&mut self, kind: WorkspaceKind, output: Option<Output>) -> WorkspaceId {
         let id = WorkspaceId(self.next_id());
         debug!("creating workspace {kind:?}");
-        let layout = new_layout(&self.config.layout.default, &self.config.layout.stage);
+        let has_strip = match &kind {
+            WorkspaceKind::Special(name) => self.config.special(name).strip,
+            WorkspaceKind::Regular(_) => true,
+        };
         self.workspaces.push(Workspace {
             id,
             kind,
             output,
-            layout,
-            floating: Vec::new(),
-            fullscreen: None,
-            maximized: None,
-            focus: None,
+            strip: Strip::new(&self.config.layout.default),
+            has_strip,
             placements: Vec::new(),
+            slots: Vec::new(),
+            titlebars: Vec::new(),
+            stage: Rectangle::default(),
         });
         self.workspaces.sort_by(|a, b| match (&a.kind, &b.kind) {
             (WorkspaceKind::Regular(x), WorkspaceKind::Regular(y)) => x.cmp(y),
@@ -345,13 +353,8 @@ impl Lebedia {
     }
 
     /// Focuses the remembered window of a workspace (or nothing).
-    fn focus_workspace(&mut self, ws: WorkspaceId) {
-        let target = self.workspace(ws).and_then(|w| {
-            w.focus
-                .filter(|id| w.contains(*id))
-                .or_else(|| w.layout.focused())
-                .or_else(|| w.floating.last().copied())
-        });
+    pub fn focus_workspace(&mut self, ws: WorkspaceId) {
+        let target = self.workspace(ws).and_then(|w| remembered_focus(w));
         self.focus = match target {
             Some(id) => FocusTarget::Window(id),
             None => FocusTarget::None,
@@ -411,13 +414,16 @@ impl Lebedia {
             w.fullscreen = false;
             w.maximized = false;
         }
+        let stage = self.stage_rect(ws);
         if let Some(workspace) = self.workspace_mut(ws) {
+            let set = workspace.set_mut();
             if floating {
-                workspace.floating.push(id);
+                set.add_floating(id);
             } else {
-                workspace.layout.add(id);
+                set.add_tiled(id, stage, false);
             }
-            workspace.focus = Some(id);
+            set.focus = Some(id);
+            workspace.strip.normalize();
         }
         self.arrange_workspace(old);
         self.arrange_workspace(ws);
@@ -452,6 +458,7 @@ impl Lebedia {
         let mut fullscreen = false;
         let mut silent = false;
         let mut size = None;
+        let mut new_set = false;
         for rule in &self.config.compiled.rules {
             if !rule.matches(&app_id, &title) {
                 continue;
@@ -463,6 +470,7 @@ impl Lebedia {
             floating = rule.floating.or(floating);
             fullscreen = rule.fullscreen.unwrap_or(fullscreen);
             size = rule.size.or(size);
+            new_set |= rule.new_set;
         }
         // Dialogs and fixed-size windows float.
         let toplevel = window.toplevel().unwrap();
@@ -492,7 +500,7 @@ impl Lebedia {
                 }
             },
         };
-        MapTarget { workspace, floating, fullscreen, silent, size }
+        MapTarget { workspace, floating, fullscreen, silent, size, new_set }
     }
 
     /// Size and states for the initial configure of a new toplevel.
@@ -502,10 +510,12 @@ impl Lebedia {
         let size = match (&output, target.fullscreen, target.floating) {
             (Some(output), true, _) => Some(output_geometry(output).size),
             (_, _, true) => target.size.map(|[w, h]| Size::from((w, h))),
-            (Some(output), false, false) => {
-                let area = self.workspace_area(target.workspace, output);
-                self.workspace(target.workspace).map(|ws| ws.layout.predict_size(area))
-            }
+            (Some(_), false, false) => self.workspace(target.workspace).map(|ws| {
+                let stage = self.stage_rect(target.workspace);
+                let set = if target.new_set { ws.strip.sets.last().unwrap_or(ws.set()) } else { ws.set() };
+                let rect = set.tiling.predict(set.focused_tile(), stage, self.config.layout.gaps_in);
+                Size::from((rect.size.w.round() as i32, rect.size.h.round() as i32))
+            }),
             (None, _, _) => None,
         };
         let bounds = output.as_ref().and_then(|o| self.output_state(o)).map(|o| o.work_area.size);
@@ -569,12 +579,24 @@ impl Lebedia {
             last_thumbnail_frame: None,
             border,
         });
+        let stage = self.stage_rect(ws);
+        let join = self.config.layout.groups.join;
         if let Some(workspace) = self.workspace_mut(ws) {
-            if target.floating {
-                workspace.floating.push(id);
+            // A rule can open the window in a set of its own (the empty tail).
+            let set = if target.new_set {
+                workspace.strip.sets.last_mut().unwrap()
             } else {
-                workspace.layout.add(id);
+                workspace.strip.current_mut()
+            };
+            if target.floating {
+                set.add_floating(id);
+            } else {
+                set.add_tiled(id, stage, join);
             }
+            if set.focus.is_none() || !target.silent {
+                set.focus = Some(id);
+            }
+            workspace.strip.normalize();
         }
         if target.fullscreen {
             self.set_fullscreen(id, true);
@@ -585,16 +607,6 @@ impl Lebedia {
         let visible = self.is_visible(ws);
         if !target.silent && visible {
             self.focus_window(id);
-        } else if let Some(workspace) = self.workspace_mut(ws) {
-            if target.silent {
-                // Keep the previously staged window on stage.
-                if let Some(prev) = workspace.focus.filter(|f| *f != id) {
-                    workspace.layout.focus(prev);
-                }
-            } else {
-                workspace.focus = Some(id);
-            }
-            self.arrange_workspace(ws);
         }
         if let Some(output) = self.showing_output(ws) {
             self.queue_redraw(&output);
@@ -603,22 +615,14 @@ impl Lebedia {
     }
 
     /// Takes a window out of its workspace, keeping the layout's focus logic.
-    fn detach_from_workspace(&mut self, id: WindowId, ws: WorkspaceId) {
+    pub(super) fn detach_from_workspace(&mut self, id: WindowId, ws: WorkspaceId) {
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        workspace.floating.retain(|w| *w != id);
-        let next = workspace.layout.remove(id);
-        if workspace.fullscreen == Some(id) {
-            workspace.fullscreen = None;
-        }
-        if workspace.maximized == Some(id) {
-            workspace.maximized = None;
-        }
-        if workspace.focus == Some(id) {
-            workspace.focus = next.or_else(|| workspace.floating.last().copied());
-        }
+        let was_current = workspace.set().contains(id);
+        let next = workspace.set_of_mut(id).and_then(|set| set.remove(id));
+        workspace.strip.normalize();
         if self.focus == FocusTarget::Window(id) {
-            self.focus = match self.workspace(ws).and_then(|w| w.focus) {
-                Some(next) if self.is_visible(ws) => FocusTarget::Window(next),
+            self.focus = match next {
+                Some(next) if was_current && self.is_visible(ws) => FocusTarget::Window(next),
                 _ => FocusTarget::None,
             };
         }
@@ -648,7 +652,8 @@ impl Lebedia {
 
     pub fn set_fullscreen(&mut self, id: WindowId, fullscreen: bool) {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
-        if let Some(previous) = self.workspace(ws).and_then(|w| w.fullscreen).filter(|p| *p != id)
+        let previous = self.workspace(ws).and_then(|w| w.set_of(id)).and_then(|s| s.fullscreen);
+        if let Some(previous) = previous.filter(|p| *p != id)
             && let Some(w) = self.window_mut(previous)
         {
             w.fullscreen = false;
@@ -656,10 +661,10 @@ impl Lebedia {
         if let Some(w) = self.window_mut(id) {
             w.fullscreen = fullscreen;
         }
-        if let Some(workspace) = self.workspace_mut(ws) {
-            workspace.fullscreen = fullscreen.then_some(id);
+        if let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id)) {
+            set.fullscreen = fullscreen.then_some(id);
             if fullscreen {
-                workspace.layout.focus(id);
+                set.activate(id);
             }
         }
         self.arrange_workspace(ws);
@@ -670,7 +675,8 @@ impl Lebedia {
 
     pub fn set_maximized(&mut self, id: WindowId, maximized: bool) {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
-        if let Some(previous) = self.workspace(ws).and_then(|w| w.maximized).filter(|p| *p != id)
+        let previous = self.workspace(ws).and_then(|w| w.set_of(id)).and_then(|s| s.maximized);
+        if let Some(previous) = previous.filter(|p| *p != id)
             && let Some(w) = self.window_mut(previous)
         {
             w.maximized = false;
@@ -678,10 +684,10 @@ impl Lebedia {
         if let Some(w) = self.window_mut(id) {
             w.maximized = maximized;
         }
-        if let Some(workspace) = self.workspace_mut(ws) {
-            workspace.maximized = maximized.then_some(id);
+        if let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id)) {
+            set.maximized = maximized.then_some(id);
             if maximized {
-                workspace.layout.focus(id);
+                set.activate(id);
             }
         }
         self.arrange_workspace(ws);
@@ -695,14 +701,15 @@ impl Lebedia {
         let ws = mapped.workspace;
         let floating = !mapped.floating;
         let current = self.placement(id).map(|p| p.rect);
-        if let Some(workspace) = self.workspace_mut(ws) {
+        let stage = self.stage_rect(ws);
+        if let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id)) {
+            set.remove(id);
             if floating {
-                workspace.layout.remove(id);
-                workspace.floating.push(id);
+                set.add_floating(id);
             } else {
-                workspace.floating.retain(|w| *w != id);
-                workspace.layout.add(id);
+                set.add_tiled(id, stage, false);
             }
+            set.focus = Some(id);
         }
         let area = self.workspace_output(ws).and_then(|o| self.output_state(&o)).map(|o| o.work_area);
         if let Some(w) = self.window_mut(id) {
@@ -721,54 +728,6 @@ impl Lebedia {
         if let Some(output) = self.showing_output(ws) {
             self.queue_redraw(&output);
         }
-    }
-
-    pub fn stage_cmd(&mut self, cmd: StageCmd) {
-        let Some(output) = self.active_output() else { return };
-        let Some(ws) = self.focused_workspace_on(&output) else { return };
-        let changed = self.workspace_mut(ws).is_some_and(|w| w.layout.stage_cmd(cmd));
-        if changed {
-            let staged = self.workspace(ws).and_then(|w| w.layout.focused());
-            self.arrange_workspace(ws);
-            if let Some(staged) = staged {
-                self.focus_window(staged);
-            }
-            self.queue_redraw(&output);
-        }
-    }
-
-    pub fn move_focused(&mut self, dir: Direction) {
-        let Some(id) = self.focused_window() else { return };
-        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
-        let dir = match dir {
-            Direction::Up | Direction::Left => MoveDir::Up,
-            Direction::Down | Direction::Right => MoveDir::Down,
-        };
-        if self.workspace_mut(ws).is_some_and(|w| w.layout.move_window(id, dir)) {
-            self.arrange_workspace(ws);
-            if let Some(output) = self.showing_output(ws) {
-                self.queue_redraw(&output);
-            }
-        }
-    }
-
-    /// Cycles focus through the windows of the focused workspace (tiled then floating).
-    pub fn focus_cycle(&mut self, forward: bool) {
-        let Some(output) = self.active_output() else { return };
-        let Some(ws) = self.focused_workspace_on(&output) else { return };
-        let Some(workspace) = self.workspace(ws) else { return };
-        let order: Vec<WindowId> =
-            workspace.layout.windows().iter().chain(&workspace.floating).copied().collect();
-        if order.is_empty() {
-            return;
-        }
-        let current = self.focused_window().and_then(|f| order.iter().position(|w| *w == f));
-        let next = match current {
-            Some(i) if forward => (i + 1) % order.len(),
-            Some(i) => (i + order.len() - 1) % order.len(),
-            None => 0,
-        };
-        self.focus_window(order[next]);
     }
 
     pub fn output_in_direction(&self, from: &Output, target: &OutputTarget) -> Option<Output> {
@@ -848,42 +807,135 @@ impl Lebedia {
         area
     }
 
+    /// Height kept free above the strip column (lebmenu lives there).
+    pub fn strip_top_reserved(&self, _output: &Output) -> f64 {
+        0.0
+    }
+
+    /// Strip column, slots and stage of a workspace on `output`.
+    pub fn strip_geometry(&self, ws: WorkspaceId, output: &Output) -> StripLayout {
+        let area = self.workspace_area(ws, output);
+        match self.workspace(ws) {
+            Some(workspace) if workspace.has_strip => strip_layout(
+                area,
+                workspace.strip.sets.len(),
+                workspace.strip.current,
+                &StageParams::from(&self.config.layout.stage),
+                self.strip_top_reserved(output),
+            ),
+            _ => StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() },
+        }
+    }
+
+    /// The area a set's tiling fills on its workspace.
+    pub fn stage_rect(&self, ws: WorkspaceId) -> Rect {
+        match self.workspace_output(ws).or_else(|| self.active_output()) {
+            Some(output) => self.strip_geometry(ws, &output).stage,
+            None => Rectangle::from_size((1280.0, 720.0).into()),
+        }
+    }
+
     pub fn arrange_workspace(&mut self, ws: WorkspaceId) {
         let Some(output) = self.workspace_output(ws) else {
             if let Some(w) = self.workspace_mut(ws) {
                 w.placements.clear();
+                w.slots.clear();
+                w.titlebars.clear();
             }
             return;
         };
-        let area = self.workspace_area(ws, &output);
+        let geometry = self.strip_geometry(ws, &output);
+        let stage = geometry.stage;
         let output_geo = output_geometry(&output).to_f64();
         let work = self.output_state(&output).map(|o| o.work_area).unwrap_or_default();
+        let gap = self.config.layout.gaps_in;
+        let bar = self.config.layout.groups.titlebar_height;
         let Some(workspace) = self.workspace(ws) else { return };
-        let mut placements = workspace.layout.arrange(area);
-        let fullscreen = workspace.fullscreen;
-        let maximized = workspace.maximized;
-        for &id in &workspace.floating {
-            let rect = self
-                .window(id)
-                .and_then(|w| w.float_rect)
-                .map(|r| r.to_f64())
-                .unwrap_or(area);
-            placements.push(Placement { id, rect, visual: Visual::Normal });
-        }
-        for p in &mut placements {
-            if Some(p.id) == fullscreen {
-                p.rect = output_geo;
-                p.visual = Visual::Normal;
-            } else if Some(p.id) == maximized {
-                p.rect = work.to_f64();
-                p.visual = Visual::Normal;
+
+        let mut tiled = Vec::new();
+        let mut floating = Vec::new();
+        let mut slots = Vec::new();
+        let mut titlebars = Vec::new();
+        for (index, set) in workspace.strip.sets.iter().enumerate() {
+            let current = index == workspace.strip.current;
+            let slot = geometry.slots.get(index).copied();
+            if let Some(slot) = slot {
+                slots.push(SlotView {
+                    set: set.id,
+                    index,
+                    slot: slot.rect,
+                    tilt: slot.tilt,
+                    current,
+                    empty: set.is_empty(),
+                });
+            }
+            // Where a window of this set shows up: live on the stage for the current set, and
+            // mirrored into the set's slot.
+            let visual = |rect: Rect, full: bool| {
+                let strip = slot.map(|s| {
+                    let plane = thumbnail_box(s.rect, s.tilt, stage.size);
+                    let sub = if full { Rectangle::from_size((1.0, 1.0).into()) } else { normalized(rect, stage) };
+                    StripView { set: set.id, slot: s.rect, tilt: s.tilt, plane, sub }
+                });
+                match (current, strip) {
+                    (true, strip) => Visual::Live { strip },
+                    (false, Some(view)) => Visual::Strip(view),
+                    (false, None) => Visual::Hidden,
+                }
+            };
+            let cover = set.fullscreen.or(set.maximized);
+            let covered_rect = |id: WindowId| {
+                if set.fullscreen == Some(id) { output_geo } else { work.to_f64() }
+            };
+            for (tile_id, rect) in set.tiling.arrange(stage, gap) {
+                let Some(tile) = set.tile(tile_id) else { continue };
+                let mut window_rect = rect;
+                if tile.has_tabs() {
+                    let h = bar.min(rect.size.h / 2.0).round();
+                    if current {
+                        titlebars.push(TitlebarView {
+                            tile: tile_id,
+                            rect: Rectangle::new(rect.loc, (rect.size.w, h).into()),
+                            tabs: tile.windows.clone(),
+                            active: tile.active,
+                        });
+                    }
+                    window_rect =
+                        Rectangle::new((rect.loc.x, rect.loc.y + h).into(), (rect.size.w, rect.size.h - h).into());
+                }
+                for (i, &id) in tile.windows.iter().enumerate() {
+                    let placement = if cover == Some(id) {
+                        Placement { id, rect: covered_rect(id), visual: visual(window_rect, true) }
+                    } else if i == tile.active {
+                        Placement { id, rect: window_rect, visual: visual(window_rect, false) }
+                    } else {
+                        Placement { id, rect: window_rect, visual: Visual::Hidden }
+                    };
+                    tiled.push(placement);
+                }
+            }
+            for &id in &set.floating {
+                let rect = self.window(id).and_then(|w| w.float_rect).map(|r| r.to_f64()).unwrap_or(stage);
+                let placement = if cover == Some(id) {
+                    Placement { id, rect: covered_rect(id), visual: visual(rect, true) }
+                } else {
+                    Placement { id, rect, visual: visual(rect, false) }
+                };
+                floating.push(placement);
             }
         }
+        // Floating windows come last, bottom to top.
+        let mut placements = tiled;
+        placements.extend(floating);
 
         let old: Vec<Placement> = std::mem::take(&mut self.workspace_mut(ws).unwrap().placements);
+        let old_slots: Vec<SlotView> = std::mem::take(&mut self.workspace_mut(ws).unwrap().slots);
         for p in &placements {
             let Some(mapped) = self.window(p.id) else { continue };
-            let tiled = !mapped.floating && Some(p.id) != fullscreen;
+            let set = self.workspace(ws).and_then(|w| w.set_of(p.id));
+            let fullscreen = set.is_some_and(|s| s.fullscreen == Some(p.id));
+            let maximized = set.is_some_and(|s| s.maximized == Some(p.id));
+            let tiled = !mapped.floating && !fullscreen;
             let toplevel = mapped.toplevel().clone();
             let size = p.configure_size();
             toplevel.with_pending_state(|state| {
@@ -892,12 +944,12 @@ impl Lebedia {
                 for s in TILED {
                     if tiled { state.states.set(s) } else { state.states.unset(s) };
                 }
-                if Some(p.id) == fullscreen {
+                if fullscreen {
                     state.states.set(xdg_toplevel::State::Fullscreen);
                 } else {
                     state.states.unset(xdg_toplevel::State::Fullscreen);
                 }
-                if Some(p.id) == maximized {
+                if maximized {
                     state.states.set(xdg_toplevel::State::Maximized);
                 } else {
                     state.states.unset(xdg_toplevel::State::Maximized);
@@ -910,8 +962,16 @@ impl Lebedia {
                 self.animations.placement_changed(p.id, previous, p);
             }
         }
+        for slot in &slots {
+            if let Some(previous) = old_slots.iter().find(|o| o.set == slot.set) {
+                self.animations.slot_changed(slot.set, previous, slot);
+            }
+        }
         if let Some(w) = self.workspace_mut(ws) {
             w.placements = placements;
+            w.slots = slots;
+            w.titlebars = titlebars;
+            w.stage = stage;
         }
         self.queue_redraw(&output);
     }
@@ -938,7 +998,7 @@ impl Lebedia {
 
     // ---------------------------------------------------------------- focus
 
-    /// Focuses a window, bringing its workspace up and staging it.
+    /// Focuses a window, bringing up its workspace, set and tab.
     pub fn focus_window(&mut self, id: WindowId) {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
         if !self.is_visible(ws) {
@@ -948,18 +1008,21 @@ impl Lebedia {
                 None => return,
             }
         }
-        let mut restage = false;
+        let mut rearrange = false;
         if let Some(workspace) = self.workspace_mut(ws) {
-            workspace.focus = Some(id);
-            if workspace.floating.contains(&id) {
-                workspace.floating.retain(|w| *w != id);
-                workspace.floating.push(id);
-            } else if workspace.layout.focused() != Some(id) {
-                workspace.layout.focus(id);
-                restage = true;
+            if let Some(idx) = workspace.strip.set_of_window(id)
+                && idx != workspace.strip.current
+            {
+                workspace.strip.select(idx);
+                rearrange = true;
             }
+            let set = workspace.set_mut();
+            let shown = set.tile_of(id).and_then(|t| set.tile(t)).is_none_or(|t| t.active_window() == Some(id));
+            let on_top = set.floating.last() == Some(&id) || !set.floating.contains(&id);
+            rearrange |= !shown || !on_top;
+            set.activate(id);
         }
-        if restage {
+        if rearrange {
             self.arrange_workspace(ws);
         }
         if let Some(output) = self.showing_output(ws) {
@@ -1009,8 +1072,8 @@ impl Lebedia {
                 }
             }
             FocusTarget::Window(id) => {
-                if let Some(mapped) = self.window(*id)
-                    && self.is_visible(mapped.workspace)
+                if self.is_on_stage(*id)
+                    && let Some(mapped) = self.window(*id)
                 {
                     return mapped.window.wl_surface().map(|s| s.into_owned());
                 }
@@ -1024,11 +1087,10 @@ impl Lebedia {
     /// nothing changed; runs every loop iteration.
     pub fn refresh_focus(&mut self) {
         // Fall back from dead or hidden windows to whatever their workspace remembers.
-        if let FocusTarget::Window(id) = self.focus {
-            let ok = self.window(id).is_some_and(|w| self.is_visible(w.workspace));
-            if !ok {
-                self.focus = FocusTarget::None;
-            }
+        if let FocusTarget::Window(id) = self.focus
+            && !self.is_on_stage(id)
+        {
+            self.focus = FocusTarget::None;
         }
         if let FocusTarget::Layer(layer) = &self.focus
             && !layer.alive()
@@ -1038,8 +1100,8 @@ impl Lebedia {
         if self.focus == FocusTarget::None
             && let Some(output) = self.active_output()
             && let Some(ws) = self.focused_workspace_on(&output)
-            && let Some(id) = self.workspace(ws).and_then(|w| w.focus.or_else(|| w.layout.focused()))
-            && self.window(id).is_some()
+            && let Some(id) = self.workspace(ws).and_then(remembered_focus)
+            && self.is_on_stage(id)
         {
             self.focus = FocusTarget::Window(id);
         }
@@ -1090,6 +1152,25 @@ const TILED: [xdg_toplevel::State; 4] = [
     xdg_toplevel::State::TiledTop,
     xdg_toplevel::State::TiledBottom,
 ];
+
+/// The window a workspace would focus: its current set's last focus, else the first tile's
+/// active tab, else the topmost floating window.
+pub fn remembered_focus(ws: &Workspace) -> Option<WindowId> {
+    let set = ws.set();
+    set.focus
+        .filter(|id| set.contains(*id))
+        .or_else(|| set.focused_tile().and_then(|t| set.tile(t)).and_then(Tile::active_window))
+        .or_else(|| set.floating.last().copied())
+}
+
+/// `rect` relative to `area`, both axes scaled to 0..1.
+fn normalized(rect: Rect, area: Rect) -> Rect {
+    let (w, h) = (area.size.w.max(1.0), area.size.h.max(1.0));
+    Rectangle::new(
+        ((rect.loc.x - area.loc.x) / w, (rect.loc.y - area.loc.y) / h).into(),
+        (rect.size.w / w, rect.size.h / h).into(),
+    )
+}
 
 pub fn toplevel_ids(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {

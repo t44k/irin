@@ -52,12 +52,14 @@ dwt = true
 # scale = 1.666667
 # position = [0, 0]
 
+# The command center: windows live in sets. The staged set is tiled on the
+# right; every set has a live preview in a cover-flow strip on the left, and
+# the strip always ends with an empty set to start a new one.
 [layout]
-default = "stage"
-gaps_out = 8
+default = "dwindle"   # how a set tiles its windows
+gaps_out = 8          # around the work area
+gaps_in = 8           # between tiles
 
-# The command center: the staged window on the right, live thumbnails of every
-# window in a cover-flow strip on the left.
 [layout.stage]
 strip_width = 0.18
 strip_margin = 14
@@ -66,6 +68,11 @@ thumb_rounding = 6
 max_tilt = 82
 perspective = 4.0
 thumbnail_fps = 30
+
+# Tabbed groups (Mod+G): new windows join a focused group as tabs.
+[layout.groups]
+join = true
+titlebar_height = 28
 
 [decoration]
 border_width = 2
@@ -97,6 +104,7 @@ spawn_on_empty = "alacritty"
 height = 0.5
 gaps = 0
 border = false
+strip = false
 
 [xwayland]
 # Runs X11 apps through xwayland-satellite when it is installed.

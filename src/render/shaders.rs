@@ -6,9 +6,11 @@ use smithay::backend::renderer::gles::{
     GlesError, GlesPixelProgram, GlesRenderer, GlesTexProgram, UniformName, UniformType,
 };
 
-/// A stage thumbnail: the window texture (bound to unit 1) mapped onto a plane tilted about
-/// its horizontal axis, seen in perspective. Each fragment is inverse-projected onto the plane,
-/// which is exact per pixel, then clipped to a rounded rectangle with an optional border.
+/// A part of a tilted plane seen in perspective. The plane is rotated about its horizontal axis;
+/// each fragment is inverse-projected onto it, which is exact per pixel. `sub` picks the
+/// rounded rectangle being drawn (a window inside a set preview, or the whole plane), filled with
+/// the texture on unit 1 (`mode` 0) or a flat colour (`mode` 1, with a "+" for `mode` 2), with
+/// an optional border. `view` maps the element's quad onto the plane's bounding box.
 const THUMBNAIL: &str = r#"
 precision highp float;
 varying vec2 v_coords;
@@ -21,9 +23,13 @@ uniform float sx_max;
 uniform float sy_min;
 uniform float sy_range;
 uniform vec2 plane_size;
+uniform vec4 view;
+uniform vec4 sub;
 uniform float radius;
 uniform float border_width;
 uniform vec4 border_color;
+uniform vec4 fill_color;
+uniform float mode;
 uniform float flip_y;
 
 float rounded_alpha(vec2 p, vec2 size, float r) {
@@ -33,27 +39,46 @@ float rounded_alpha(vec2 p, vec2 size, float r) {
 }
 
 void main() {
-    float sy = sy_min + v_coords.y * sy_range;
+    vec2 n = view.xy + v_coords * view.zw;
+    float sy = sy_min + n.y * sy_range;
     float yl = sy / (tilt_cos + sy * tilt_sin / focal);
     float d = 1.0 - yl * tilt_sin / focal;
     if (d <= 0.0) {
         discard;
     }
-    float u = (v_coords.x - 0.5) * 2.0 * sx_max * d + 0.5;
-    float v = yl + 0.5;
+    vec2 uv = vec2((n.x - 0.5) * 2.0 * sx_max * d + 0.5, yl + 0.5);
 
-    vec2 p = vec2(u, v) * plane_size;
-    float a = rounded_alpha(p, plane_size, radius);
+    vec2 rect_loc = sub.xy * plane_size;
+    vec2 rect_size = max(sub.zw * plane_size, vec2(1.0));
+    vec2 p = uv * plane_size - rect_loc;
+    float r = min(radius, min(rect_size.x, rect_size.y) * 0.5);
+    float a = rounded_alpha(p, rect_size, r);
     if (a <= 0.0) {
         discard;
     }
-    vec2 tc = vec2(u, mix(v, 1.0 - v, flip_y));
-    vec4 color = texture2D(thumb_tex, clamp(tc, 0.0, 1.0));
+    vec4 color;
+    if (mode < 0.5) {
+        vec2 t = p / rect_size;
+        vec2 tc = vec2(t.x, mix(t.y, 1.0 - t.y, flip_y));
+        color = texture2D(thumb_tex, clamp(tc, 0.0, 1.0));
+    } else {
+        color = fill_color;
+        if (mode > 1.5) {
+            vec2 c = abs(p - rect_size * 0.5);
+            float len = min(rect_size.x, rect_size.y) * 0.12;
+            float th = max(len * 0.11, 1.0);
+            float plus = max(
+                clamp(th - c.x + 0.5, 0.0, 1.0) * clamp(len - c.y + 0.5, 0.0, 1.0),
+                clamp(th - c.y + 0.5, 0.0, 1.0) * clamp(len - c.x + 0.5, 0.0, 1.0)
+            );
+            color = mix(color, border_color, plus);
+        }
+    }
     if (border_width > 0.0) {
         float inner = rounded_alpha(
             p - vec2(border_width),
-            plane_size - vec2(2.0 * border_width),
-            max(radius - border_width, 0.0)
+            rect_size - vec2(2.0 * border_width),
+            max(r - border_width, 0.0)
         );
         color = mix(border_color, color, inner);
     }
@@ -160,9 +185,13 @@ impl Shaders {
                 f("sy_min"),
                 f("sy_range"),
                 UniformName::new("plane_size", UniformType::_2f),
+                UniformName::new("view", UniformType::_4f),
+                UniformName::new("sub", UniformType::_4f),
                 f("radius"),
                 f("border_width"),
                 UniformName::new("border_color", UniformType::_4f),
+                UniformName::new("fill_color", UniformType::_4f),
+                f("mode"),
                 f("flip_y"),
             ],
         )?;

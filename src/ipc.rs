@@ -105,10 +105,17 @@ impl State {
                     .map(|w| {
                         let placement = lb.placement(w.id);
                         let visual = placement.map(|p| match p.visual {
-                            Visual::Normal => "normal",
-                            Visual::Thumbnail { .. } => "thumbnail",
-                            Visual::StagedWithCopy { .. } => "staged",
+                            Visual::Live { .. } => "live",
+                            Visual::Strip(_) => "strip",
+                            Visual::Hidden => "hidden",
                         });
+                        let ws = lb.workspace(w.workspace);
+                        let set = ws.and_then(|ws| ws.strip.set_of_window(w.id));
+                        let tabs = ws
+                            .and_then(|ws| ws.set_of(w.id))
+                            .and_then(|s| s.tile_of(w.id).and_then(|t| s.tile(t)))
+                            .filter(|t| t.has_tabs())
+                            .map(|t| json!({ "tabs": t.windows.iter().map(|id| id.0).collect::<Vec<_>>(), "active": t.active }));
                         json!({
                             "id": w.id.0,
                             "app_id": w.app_id,
@@ -118,6 +125,8 @@ impl State {
                             "fullscreen": w.fullscreen,
                             "maximized": w.maximized,
                             "focused": lb.focused_window() == Some(w.id),
+                            "set": set.map(|i| i + 1),
+                            "group": tabs,
                             "visual": visual,
                             "rect": placement.map(|p| [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h]),
                         })
@@ -135,8 +144,11 @@ impl State {
                             "special": matches!(ws.kind, WorkspaceKind::Special(_)),
                             "output": lb.workspace_output(ws.id).map(|o| o.name()),
                             "visible": lb.is_visible(ws.id),
-                            "windows": ws.layout.windows().iter().chain(&ws.floating).map(|id| id.0).collect::<Vec<_>>(),
-                            "staged": ws.layout.focused().map(|id| id.0),
+                            "sets": ws.strip.sets.iter().map(|s| json!({
+                                "windows": s.windows().map(|id| id.0).collect::<Vec<_>>(),
+                                "layout": s.tiling.name(),
+                            })).collect::<Vec<_>>(),
+                            "current_set": ws.strip.current + 1,
                         })
                     })
                     .collect();
@@ -185,9 +197,10 @@ impl crate::state::Lebedia {
                     "special": ws.is_special(),
                     "output": self.workspace_output(ws.id).map(|o| o.name()),
                     "active": self.is_visible(ws.id),
-                    "windows": ws.layout.windows().len() + ws.floating.len(),
-                    "urgent": ws.layout.windows().iter().chain(&ws.floating)
-                        .any(|id| self.window(*id).is_some_and(|w| w.urgent)),
+                    "windows": ws.strip.windows().count(),
+                    "sets": ws.strip.sets.len(),
+                    "current_set": ws.strip.current + 1,
+                    "urgent": ws.strip.windows().any(|id| self.window(id).is_some_and(|w| w.urgent)),
                 })
             })
             .collect();

@@ -1,4 +1,4 @@
-//! Live stage thumbnails.
+//! Live window thumbnails, and the tilted planes they are drawn on.
 //!
 //! A thumbnail is an offscreen copy of the window's surface tree with a full mipmap chain, so the
 //! heavy downscale is a single trilinear lookup. It is re-rendered only when the window committed
@@ -19,7 +19,6 @@ use smithay::utils::user_data::UserDataMap;
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::seat::WaylandFocus;
 
-use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
 
 #[derive(Debug)]
@@ -29,7 +28,6 @@ pub struct Thumbnail {
     pub commits: u64,
     pub rendered_at: Duration,
     pub scale: f64,
-    pub id: Id,
     pub commit: CommitCounter,
 }
 
@@ -75,24 +73,36 @@ pub fn render_window(
     Ok(texture)
 }
 
-/// Draws a thumbnail texture into a stage slot, tilted and rounded.
+/// What fills a plane: a window's offscreen copy, or a flat colour.
+pub enum Fill<'a> {
+    Texture(&'a Thumbnail),
+    /// `plus` draws a "+" in the middle (empty strip slots).
+    Plate { color: [f32; 4], plus: bool },
+}
+
+/// Draws part of a tilted plane in perspective: a window thumbnail, a set preview piece or a
+/// slot plate, rounded and optionally outlined.
 #[derive(Debug, Clone)]
 pub struct ThumbnailElement {
     id: Id,
     commit: CommitCounter,
-    texture: GlesTexture,
-    /// Bounding box of the projected quad, output-local physical pixels.
+    texture: Option<GlesTexture>,
+    /// Bounding box of the drawn part, output-local physical pixels.
     geometry: Rectangle<i32, Physical>,
     program: GlesPixelProgram,
     uniforms: Vec<Uniform<'static>>,
     alpha: f32,
 }
 
-pub struct ThumbnailParams {
-    pub slot: Rectangle<f64, Logical>,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaneParams {
+    /// Bounding box of the whole projected plane, global logical.
+    pub plane: Rectangle<f64, Logical>,
     pub tilt: f64,
     pub focal: f64,
-    pub window_size: Size<f64, Logical>,
+    /// The part of the plane to fill, normalised to the plane.
+    pub sub: Rectangle<f64, Logical>,
+    /// Corner radius of the filled part, logical.
     pub radius: f64,
     pub border_width: f64,
     pub border_color: [f32; 4],
@@ -101,22 +111,56 @@ pub struct ThumbnailParams {
 
 impl ThumbnailElement {
     pub fn new(
-        thumbnail: &Thumbnail,
+        id: Id,
+        commit: CommitCounter,
+        fill: Fill<'_>,
         program: GlesPixelProgram,
-        params: &ThumbnailParams,
+        params: &PlaneParams,
         output_loc: Point<f64, Logical>,
         scale: f64,
     ) -> ThumbnailElement {
-        let quad = thumbnail_box(params.slot, params.tilt, params.window_size);
-        let local = Rectangle::new(quad.loc - output_loc, quad.size);
-        let geometry = local.to_physical_precise_round(scale);
         let t = Tilt::new(params.tilt, params.focal);
-        // Plane (upright, un-foreshortened) size in physical pixels, for rounding and borders.
-        let plane = Size::<f64, Physical>::from((
-            quad.size.w * scale,
-            quad.size.h * scale / params.tilt.cos().max(1e-3),
-        ));
+        let plane = params.plane;
+        let sub = params.sub;
+        // Only the projected bounding box of `sub` gets drawn.
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for (u, v) in [
+            (sub.loc.x, sub.loc.y),
+            (sub.loc.x + sub.size.w, sub.loc.y),
+            (sub.loc.x, sub.loc.y + sub.size.h),
+            (sub.loc.x + sub.size.w, sub.loc.y + sub.size.h),
+        ] {
+            let (nx, ny) = t.forward(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+            x0 = x0.min(nx);
+            y0 = y0.min(ny);
+            x1 = x1.max(nx);
+            y1 = y1.max(ny);
+        }
+        let box_loc = (plane.loc - output_loc).to_physical(scale);
+        let box_size = plane.size.to_physical(scale);
+        let gx0 = (box_loc.x + x0.clamp(0.0, 1.0) * box_size.w).floor();
+        let gy0 = (box_loc.y + y0.clamp(0.0, 1.0) * box_size.h).floor();
+        let gx1 = (box_loc.x + x1.clamp(0.0, 1.0) * box_size.w).ceil();
+        let gy1 = (box_loc.y + y1.clamp(0.0, 1.0) * box_size.h).ceil();
+        let geometry = Rectangle::new(
+            (gx0 as i32, gy0 as i32).into(),
+            (((gx1 - gx0) as i32).max(1), ((gy1 - gy0) as i32).max(1)).into(),
+        );
+        let (bw, bh) = (box_size.w.max(1e-3), box_size.h.max(1e-3));
+        let view = [
+            (gx0 - box_loc.x) / bw,
+            (gy0 - box_loc.y) / bh,
+            f64::from(geometry.size.w) / bw,
+            f64::from(geometry.size.h) / bh,
+        ];
+        // Upright, un-foreshortened plane size in physical pixels, for rounding and borders.
+        let plane_size = (box_size.w, box_size.h / params.tilt.cos().max(1e-3));
+        let (texture, mode, color) = match fill {
+            Fill::Texture(thumbnail) => (Some(thumbnail.texture.clone()), 0.0, [0.0; 4]),
+            Fill::Plate { color, plus } => (None, if plus { 2.0 } else { 1.0 }, color),
+        };
         let f = |v: f64| UniformValue::_1f(v as f32);
+        let v4 = |v: [f32; 4]| UniformValue::_4f(v[0], v[1], v[2], v[3]);
         let uniforms = vec![
             Uniform::new("tilt_sin", f(t.sin)),
             Uniform::new("tilt_cos", f(t.cos)),
@@ -124,33 +168,18 @@ impl ThumbnailElement {
             Uniform::new("sx_max", f(t.sx_max)),
             Uniform::new("sy_min", f(t.sy_min)),
             Uniform::new("sy_range", f(t.sy_range)),
-            Uniform::new("plane_size", UniformValue::_2f(plane.w as f32, plane.h as f32)),
+            Uniform::new("plane_size", UniformValue::_2f(plane_size.0 as f32, plane_size.1 as f32)),
+            Uniform::new("view", v4(view.map(|v| v as f32))),
+            Uniform::new("sub", v4([sub.loc.x, sub.loc.y, sub.size.w, sub.size.h].map(|v| v as f32))),
             Uniform::new("radius", f(params.radius * scale)),
             Uniform::new("border_width", f(params.border_width * scale)),
-            Uniform::new("border_color", UniformValue::_4f(
-                params.border_color[0],
-                params.border_color[1],
-                params.border_color[2],
-                params.border_color[3],
-            )),
+            Uniform::new("border_color", v4(params.border_color)),
+            Uniform::new("fill_color", v4(color)),
+            Uniform::new("mode", f(mode)),
             Uniform::new("flip_y", f(0.0)),
             Uniform::new("thumb_tex", UniformValue::_1i(1)),
         ];
-        ThumbnailElement {
-            id: thumbnail.id.clone(),
-            commit: thumbnail.commit,
-            texture: thumbnail.texture.clone(),
-            geometry,
-            program,
-            uniforms,
-            alpha: params.alpha,
-        }
-    }
-
-    /// The staged window's strip copy needs an id distinct from its main thumbnail.
-    pub fn with_id(mut self, id: Id) -> Self {
-        self.id = id;
-        self
+        ThumbnailElement { id, commit, texture, geometry, program, uniforms, alpha: params.alpha }
     }
 }
 
@@ -202,7 +231,7 @@ impl RenderElement<GlesRenderer> for ThumbnailElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
-        let tex_id = self.texture.tex_id();
+        let tex_id = self.texture.as_ref().map_or(0, |t| t.tex_id());
         frame.with_context(|gl| unsafe {
             gl.ActiveTexture(ffi::TEXTURE1);
             gl.BindTexture(ffi::TEXTURE_2D, tex_id);

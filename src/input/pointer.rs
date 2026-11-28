@@ -8,24 +8,26 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
-use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface};
 
 use crate::config::keys::Mods;
+
+const BTN_MIDDLE: u32 = 0x112;
 use crate::config::Action;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
-use crate::layout::Visual;
 use crate::state::{Lebedia, State};
 use crate::wm::ops::window_surface_under;
-use crate::wm::{WindowId, output_geometry};
+use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
 /// What is under a point, topmost first.
 #[derive(Debug, Clone)]
 pub enum PointerHit {
     Surface { surface: WlSurface, origin: Point<f64, Logical>, owner: HitOwner },
-    /// A stage thumbnail: clicking it stages the window.
-    Thumbnail(WindowId),
+    /// A strip slot: clicking it stages the set, and focuses the window clicked in its preview.
+    Slot { workspace: WorkspaceId, index: usize, window: Option<WindowId> },
+    /// A tab in a group's tab bar.
+    Tab(WindowId),
     /// The dimmed area around a shown special workspace.
     Blocked,
     Nothing,
@@ -87,7 +89,7 @@ impl Lebedia {
         // Fullscreen windows cover the top layer.
         for &ws in &workspaces {
             let Some(workspace) = self.workspace(ws) else { continue };
-            if let Some(id) = workspace.fullscreen {
+            if let Some(id) = workspace.set().fullscreen {
                 return self.window_hit(id, pos).unwrap_or(PointerHit::Nothing);
             }
         }
@@ -98,31 +100,35 @@ impl Lebedia {
 
         for (i, &ws) in workspaces.iter().enumerate() {
             let Some(workspace) = self.workspace(ws) else { continue };
-            for &id in workspace.floating.iter().rev() {
+            let set = workspace.set();
+            for &id in set.floating.iter().rev() {
                 if let Some(hit) = self.window_hit(id, pos) {
                     return hit;
                 }
             }
-            if let Some(id) = workspace.maximized {
+            if let Some(id) = set.maximized {
                 if let Some(hit) = self.window_hit(id, pos) {
                     return hit;
                 }
             } else {
-                for p in &workspace.placements {
-                    if self.window(p.id).is_some_and(|w| w.floating) {
-                        continue;
-                    }
-                    match p.visual {
-                        Visual::Normal | Visual::StagedWithCopy { .. } => {
-                            if let Some(hit) = self.window_hit(p.id, pos) {
-                                return hit;
-                            }
-                        }
-                        Visual::Thumbnail { .. } => (),
+                for titlebar in &workspace.titlebars {
+                    if titlebar.rect.contains(pos) {
+                        let n = titlebar.tabs.len().max(1);
+                        let x = (pos.x - titlebar.rect.loc.x) / titlebar.rect.size.w.max(1.0);
+                        let tab = ((x * n as f64) as usize).min(n - 1);
+                        return PointerHit::Tab(titlebar.tabs[tab]);
                     }
                 }
-                if let Some(id) = self.thumbnail_at(ws, pos) {
-                    return PointerHit::Thumbnail(id);
+                for p in &workspace.placements {
+                    if p.is_live()
+                        && !set.floating.contains(&p.id)
+                        && let Some(hit) = self.window_hit(p.id, pos)
+                    {
+                        return hit;
+                    }
+                }
+                if let Some(hit) = self.slot_at(ws, pos) {
+                    return hit;
                 }
             }
             // A special workspace blocks what's beneath it.
@@ -146,28 +152,26 @@ impl Lebedia {
         Some(PointerHit::Surface { surface, origin, owner: HitOwner::Window(id) })
     }
 
-    /// The stage thumbnail under `pos` on a workspace, using the exact projected shape.
-    fn thumbnail_at(&self, ws: crate::wm::WorkspaceId, pos: Point<f64, Logical>) -> Option<WindowId> {
+    /// The strip slot under `pos` on a workspace (its exact projected shape), with the window of
+    /// its preview under the point.
+    fn slot_at(&self, ws: WorkspaceId, pos: Point<f64, Logical>) -> Option<PointerHit> {
         let workspace = self.workspace(ws)?;
         let f = self.config.layout.stage.perspective;
-        for p in &workspace.placements {
-            let (slot, tilt) = match p.visual {
-                Visual::Thumbnail { slot, tilt } => (slot, tilt),
-                Visual::StagedWithCopy { slot } => (slot, 0.0),
-                Visual::Normal => continue,
-            };
-            let Some(mapped) = self.window(p.id) else { continue };
-            let size = mapped.window.geometry().size.to_f64();
-            let size = if size.w > 0.0 && size.h > 0.0 { size } else { p.rect.size };
-            let quad = thumbnail_box(slot, tilt, size);
-            if !quad.contains(pos) {
+        for slot in &workspace.slots {
+            let plane = thumbnail_box(slot.slot, slot.tilt, workspace.stage.size);
+            if !plane.contains(pos) {
                 continue;
             }
-            let nx = (pos.x - quad.loc.x) / quad.size.w;
-            let ny = (pos.y - quad.loc.y) / quad.size.h;
-            if Tilt::new(tilt, f).inverse(nx, ny).is_some() {
-                return Some(p.id);
-            }
+            let nx = (pos.x - plane.loc.x) / plane.size.w;
+            let ny = (pos.y - plane.loc.y) / plane.size.h;
+            let Some((u, v)) = Tilt::new(slot.tilt, f).inverse(nx, ny) else { continue };
+            let window = workspace
+                .placements
+                .iter()
+                .rev()
+                .find(|p| p.strip().is_some_and(|view| view.set == slot.set && view.sub.contains((u, v))))
+                .map(|p| p.id);
+            return Some(PointerHit::Slot { workspace: ws, index: slot.index, window });
         }
         None
     }
@@ -363,8 +367,21 @@ impl State {
             }
 
             match hit {
-                PointerHit::Thumbnail(id) => {
-                    self.lebedia.focus_window(id);
+                PointerHit::Slot { workspace, index, window } => {
+                    match window {
+                        Some(id) => self.lebedia.focus_window(id),
+                        None => self.lebedia.select_set(workspace, index),
+                    }
+                    self.lebedia.swallowed_button = Some(button);
+                    self.apply_pending_focus();
+                    return;
+                }
+                PointerHit::Tab(id) => {
+                    if button == BTN_MIDDLE {
+                        self.lebedia.close_window(id);
+                    } else {
+                        self.lebedia.activate_tab(id);
+                    }
                     self.lebedia.swallowed_button = Some(button);
                     self.apply_pending_focus();
                     return;

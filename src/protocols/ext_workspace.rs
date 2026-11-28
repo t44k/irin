@@ -175,12 +175,7 @@ impl Lebedia {
                 if self.is_visible(ws.id) {
                     state |= ext_workspace_handle_v1::State::Active;
                 }
-                let urgent = ws
-                    .layout
-                    .windows()
-                    .iter()
-                    .chain(&ws.floating)
-                    .any(|id| self.window(*id).is_some_and(|w| w.urgent));
+                let urgent = ws.strip.windows().any(|id| self.window(id).is_some_and(|w| w.urgent));
                 if urgent {
                     state |= ext_workspace_handle_v1::State::Urgent;
                 }

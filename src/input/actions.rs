@@ -2,7 +2,7 @@ use smithay::backend::input::InputTime;
 use smithay::input::keyboard::Keysym;
 
 use crate::config::Action;
-use crate::config::action::{Direction, Shortcut, Toggle, WorkspaceTarget};
+use crate::config::action::{Shortcut, Toggle, WorkspaceTarget};
 use crate::state::State;
 use crate::wm::{WorkspaceId, WorkspaceKind};
 
@@ -25,14 +25,21 @@ impl State {
                 lb.loop_signal.stop();
             }
             Action::Reload => self.reload_config(),
-            Action::Focus(Direction::Up) => lb.focus_cycle(false),
-            Action::Focus(Direction::Down) => lb.focus_cycle(true),
-            Action::Focus(dir @ (Direction::Left | Direction::Right)) => {
-                lb.focus_output(&crate::config::action::OutputTarget::Dir(dir))
+            Action::Focus(dir) => {
+                // Past the edge of the set, focus moves to the next output that way.
+                if !lb.focus_dir(dir) {
+                    lb.focus_output(&crate::config::action::OutputTarget::Dir(dir));
+                }
             }
             Action::FocusNext => lb.focus_cycle(true),
             Action::FocusPrev => lb.focus_cycle(false),
-            Action::Move(dir) => lb.move_focused(dir),
+            Action::Move(dir) => lb.move_dir(dir),
+            Action::Resize { dir, px } => lb.resize_dir(dir, f64::from(px)),
+            Action::ToggleSplit => lb.toggle_split(),
+            Action::Layout(name) => lb.set_layout(&name),
+            Action::Group(cmd) => lb.group_cmd(cmd),
+            Action::MoveToSet { target, silent } => lb.move_to_set(target, silent),
+            Action::SetMove(dir) => lb.set_move(dir),
             Action::Workspace(target) => lb.workspace_action(&target),
             Action::MoveToWorkspace { target, silent } => {
                 if let Some(id) = lb.focused_window()

@@ -9,7 +9,8 @@ use smithay::output::Output;
 use smithay::utils::{Logical, Rectangle};
 
 use crate::config::{AnimConfig, Animations as AnimationsConfig, CurveConfig};
-use crate::layout::{Placement, Visual};
+use crate::layout::set::SetId;
+use crate::layout::{Placement, SlotView, Visual};
 use crate::wm::{Mapped, WindowId, WorkspaceId};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +158,7 @@ pub struct Animations {
     stage_cfg: Option<(Curve, Duration)>,
     now: Duration,
     moves: HashMap<WindowId, Move>,
+    slots: HashMap<SetId, Move>,
     opens: HashMap<WindowId, Anim>,
     workspace: HashMap<String, (WorkspaceId, WorkspaceId, i32, Anim)>,
     special: HashMap<String, (WorkspaceId, bool, Anim)>,
@@ -192,6 +194,7 @@ impl Animations {
         self.now = self.now.max(now);
         let now = self.now;
         self.moves.retain(|_, m| !m.anim.sample(now).1);
+        self.slots.retain(|_, m| !m.anim.sample(now).1);
         self.opens.retain(|_, a| !a.sample(now).1);
         self.workspace.retain(|_, (_, _, _, a)| !a.sample(now).1);
         self.special.retain(|_, (_, _, a)| !a.sample(now).1);
@@ -205,6 +208,7 @@ impl Animations {
         // Window animations aren't tracked per output; any of them keeps all outputs drawing,
         // which only costs when something actually animates.
         !self.moves.is_empty()
+            || !self.slots.is_empty()
             || !self.opens.is_empty()
             || self.workspace.contains_key(&output.name())
             || self.special.contains_key(&output.name())
@@ -222,6 +226,11 @@ impl Animations {
     }
 
     pub fn placement_changed(&mut self, id: WindowId, old: &Placement, new: &Placement) {
+        // Tab switches snap; windows that stay in the strip move with their slot.
+        match (&old.visual, &new.visual) {
+            (Visual::Hidden, _) | (_, Visual::Hidden) | (Visual::Strip(_), Visual::Strip(_)) => return,
+            _ => (),
+        }
         let from = frame_of(old);
         let to = frame_of(new);
         if same_frame(&from, &to) {
@@ -248,6 +257,28 @@ impl Animations {
 
     pub fn is_moving(&self, id: WindowId) -> bool {
         self.moves.contains_key(&id)
+    }
+
+    pub fn slot_changed(&mut self, set: SetId, old: &SlotView, new: &SlotView) {
+        let from = VisualFrame { rect: old.slot, tilt: old.tilt, thumbnail: true };
+        let to = VisualFrame { rect: new.slot, tilt: new.tilt, thumbnail: true };
+        if same_frame(&from, &to) {
+            return;
+        }
+        let Some(anim) = self.anim(self.stage_cfg) else { return };
+        let from = self.slot_frame(set, from);
+        self.slots.insert(set, Move { from, anim });
+    }
+
+    /// Where a strip slot should be drawn now, given its resting frame.
+    pub fn slot_frame(&self, set: SetId, target: VisualFrame) -> VisualFrame {
+        let Some(m) = self.slots.get(&set) else { return target };
+        let (p, _) = m.anim.sample(self.now);
+        VisualFrame {
+            rect: lerp_rect(m.from.rect, target.rect, p),
+            tilt: m.from.tilt + (target.tilt - m.from.tilt) * p,
+            thumbnail: true,
+        }
     }
 
     /// Opacity/scale factor of a window that is opening (1 when done).
@@ -282,12 +313,11 @@ impl Animations {
     }
 }
 
+/// The resting frame of a window: its rect on the stage, or its part of the slot plane.
 pub fn frame_of(p: &Placement) -> VisualFrame {
     match p.visual {
-        Visual::Normal | Visual::StagedWithCopy { .. } => {
-            VisualFrame { rect: p.rect, tilt: 0.0, thumbnail: false }
-        }
-        Visual::Thumbnail { slot, tilt } => VisualFrame { rect: slot, tilt, thumbnail: true },
+        Visual::Live { .. } | Visual::Hidden => VisualFrame { rect: p.rect, tilt: 0.0, thumbnail: false },
+        Visual::Strip(view) => VisualFrame { rect: view.window_box(), tilt: view.tilt, thumbnail: true },
     }
 }
 
