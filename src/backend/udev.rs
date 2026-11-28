@@ -1,0 +1,885 @@
+//! DRM/KMS backend: libseat session, udev hotplug, libinput, one DRM compositor per output.
+//!
+//! Only the primary GPU drives outputs (a single Intel/AMD GPU laptop is the target). Frames are
+//! submitted at most once per vblank; when nothing changed nothing is submitted at all.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, anyhow};
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::allocator::format::FormatSet;
+use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
+use smithay::backend::drm::compositor::{FrameFlags, PrimaryPlaneElement};
+use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
+use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
+use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, DrmSurface, NodeType};
+use smithay::backend::egl::context::ContextPriority;
+use smithay::backend::egl::{EGLContext, EGLDisplay};
+use smithay::backend::input::InputEvent;
+use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::{ImportDma, ImportMemWl};
+use smithay::backend::session::libseat::LibSeatSession;
+use smithay::backend::session::{Event as SessionEvent, Session};
+use smithay::backend::udev::{UdevBackend as UdevMonitor, UdevEvent, all_gpus, primary_gpu};
+use smithay::desktop::utils::OutputPresentationFeedback;
+use smithay::input::keyboard::LedState;
+use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Scale as OutputScale};
+use smithay::reexports::calloop::{EventLoop, RegistrationToken};
+use smithay::reexports::drm::control::{Device as ControlDevice, ModeTypeFlags, connector, crtc};
+use smithay::reexports::input::{
+    self as libinput, AccelProfile as LiAccelProfile, ClickMethod, DeviceCapability, Libinput, SendEventsMode,
+    TapButtonMap,
+};
+use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_protocols::wp::linux_dmabuf::zv1::server::zwp_linux_dmabuf_feedback_v1;
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback;
+use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_server::backend::GlobalId;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{DeviceFd, Transform};
+use smithay::wayland::dmabuf::{DmabufFeedback, DmabufFeedbackBuilder};
+use smithay::wayland::presentation::Refresh;
+use smithay_drm_extras::display_info;
+use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
+use tracing::{debug, error, info, warn};
+
+use super::{Backend, RenderResult};
+use crate::config::{AccelProfile, Config, OutputConfig};
+use crate::render::OutputElements;
+use crate::state::{Lebedia, State};
+
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+type OutputManager = DrmOutputManager<Allocator, Exporter, Option<OutputPresentationFeedback>, DrmDeviceFd>;
+type Surface = DrmOutput<Allocator, Exporter, Option<OutputPresentationFeedback>, DrmDeviceFd>;
+
+/// 8-bit formats only: the most compatible choice for direct scanout of client buffers.
+const COLOR_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc::Xrgb8888];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UdevOutputId {
+    crtc: crtc::Handle,
+}
+
+pub struct OutputDmabufFeedback {
+    pub render: DmabufFeedback,
+    pub scanout: DmabufFeedback,
+}
+
+struct OutputSurface {
+    output: Output,
+    global: GlobalId,
+    drm_output: Surface,
+    connector: connector::Handle,
+    feedback: Option<OutputDmabufFeedback>,
+    gamma_size: u32,
+}
+
+struct Gpu {
+    node: DrmNode,
+    render_node: DrmNode,
+    renderer: GlesRenderer,
+    manager: OutputManager,
+    scanner: DrmScanner,
+    surfaces: HashMap<crtc::Handle, OutputSurface>,
+    render_formats: FormatSet,
+    _token: RegistrationToken,
+}
+
+pub struct UdevBackend {
+    session: LibSeatSession,
+    libinput: Libinput,
+    gpu: Option<Gpu>,
+    primary: DrmNode,
+    devices: Vec<libinput::Device>,
+    dh: DisplayHandle,
+}
+
+impl UdevBackend {
+    pub fn seat_name(&self) -> String {
+        self.session.seat()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.session.is_active()
+    }
+
+    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
+        self.gpu.as_mut().map(|gpu| &mut gpu.renderer)
+    }
+
+    pub fn early_import(&mut self, surface: &WlSurface) {
+        let _ = surface;
+    }
+
+    pub fn update_led_state(&mut self, led_state: LedState) {
+        for device in &mut self.devices {
+            if device.has_capability(DeviceCapability::Keyboard) {
+                device.led_update(led_state.into());
+            }
+        }
+    }
+
+    pub fn change_vt(&mut self, vt: i32) {
+        if let Err(err) = self.session.change_vt(vt) {
+            warn!("couldn't switch to VT {vt}: {err}");
+        }
+    }
+
+    pub fn set_monitors_active(&mut self, active: bool) {
+        let Some(gpu) = &mut self.gpu else { return };
+        if active {
+            return; // The next render turns them back on.
+        }
+        for surface in gpu.surfaces.values_mut() {
+            if let Err(err) = surface.drm_output.with_compositor(|c| c.clear()) {
+                warn!("couldn't power off {}: {err}", surface.output.name());
+            }
+        }
+    }
+
+    pub fn config_changed(&mut self, lb: &mut Lebedia) {
+        for device in &mut self.devices {
+            configure_device(device, &lb.config);
+        }
+        let Some(gpu) = &mut self.gpu else { return };
+        for surface in gpu.surfaces.values_mut() {
+            let description = output_description(&surface.output);
+            let Some(cfg) = lb.config.output_config(&surface.output.name(), &description).cloned() else {
+                continue;
+            };
+            let scale = cfg.scale.map(OutputScale::Fractional);
+            let transform = cfg.transform.as_deref().and_then(parse_transform);
+            let position = cfg.position.map(|[x, y]| (x, y).into());
+            surface.output.change_current_state(None, transform, scale, position);
+            if let Some((w, h, refresh)) = cfg.parsed_mode() {
+                let drm_device = gpu.manager.device();
+                if let Ok(info) = drm_device.get_connector(surface.connector, false)
+                    && let Some(mode) = pick_mode(&info, Some((w, h, refresh)))
+                    && WlMode::from(mode) != surface.output.current_mode().unwrap_or(WlMode::from(mode))
+                {
+                    match surface.drm_output.use_mode::<GlesRenderer, OutputElements>(
+                        mode,
+                        &mut gpu.renderer,
+                        &DrmOutputRenderElements::default(),
+                    ) {
+                        Ok(()) => surface.output.change_current_state(Some(WlMode::from(mode)), None, None, None),
+                        Err(err) => warn!("couldn't set mode on {}: {err:?}", surface.output.name()),
+                    }
+                }
+            }
+            lb.output_changed(&surface.output.clone());
+        }
+    }
+
+    /// Applies a gamma ramp (`None` restores the identity ramp).
+    pub fn set_gamma(&mut self, output: &Output, ramp: Option<&[u16]>) -> anyhow::Result<()> {
+        let gpu = self.gpu.as_ref().context("no gpu")?;
+        let id = output.user_data().get::<UdevOutputId>().context("not a drm output")?;
+        let surface = gpu.surfaces.get(&id.crtc).context("unknown output")?;
+        let size = surface.gamma_size as usize;
+        if size == 0 {
+            anyhow::bail!("output has no gamma table");
+        }
+        let identity: Vec<u16>;
+        let ramp = match ramp {
+            Some(ramp) => ramp,
+            None => {
+                identity = (0..size)
+                    .map(|i| ((i as u64 * 0xffff) / (size as u64 - 1).max(1)) as u16)
+                    .cycle()
+                    .take(size * 3)
+                    .collect();
+                &identity
+            }
+        };
+        if ramp.len() != size * 3 {
+            anyhow::bail!("gamma ramp has {} entries, expected {}", ramp.len(), size * 3);
+        }
+        let (red, rest) = ramp.split_at(size);
+        let (green, blue) = rest.split_at(size);
+        gpu.manager.device().set_gamma(id.crtc, red, green, blue)?;
+        Ok(())
+    }
+
+    pub fn output_modes(&self, output: &Output) -> (Vec<WlMode>, Option<WlMode>) {
+        let Some(gpu) = &self.gpu else { return (Vec::new(), None) };
+        let Some(id) = output.user_data().get::<UdevOutputId>() else { return (Vec::new(), None) };
+        let Some(surface) = gpu.surfaces.get(&id.crtc) else { return (Vec::new(), None) };
+        let Ok(info) = gpu.manager.device().get_connector(surface.connector, false) else {
+            return (Vec::new(), None);
+        };
+        let mut modes: Vec<WlMode> = Vec::new();
+        let mut preferred = None;
+        for mode in info.modes() {
+            let wl = WlMode::from(*mode);
+            if mode.mode_type().contains(ModeTypeFlags::PREFERRED) && preferred.is_none() {
+                preferred = Some(wl);
+            }
+            if !modes.contains(&wl) {
+                modes.push(wl);
+            }
+        }
+        (modes, preferred)
+    }
+
+    pub fn set_output_mode(&mut self, output: &Output, mode: WlMode) -> anyhow::Result<()> {
+        let gpu = self.gpu.as_mut().context("no gpu")?;
+        let id = output.user_data().get::<UdevOutputId>().context("not a drm output")?;
+        let surface = gpu.surfaces.get_mut(&id.crtc).context("unknown output")?;
+        let info = gpu.manager.device().get_connector(surface.connector, false)?;
+        let drm_mode = info
+            .modes()
+            .iter()
+            .find(|m| WlMode::from(**m) == mode)
+            .copied()
+            .context("mode not offered by the connector")?;
+        surface
+            .drm_output
+            .use_mode::<GlesRenderer, OutputElements>(drm_mode, &mut gpu.renderer, &DrmOutputRenderElements::default())
+            .map_err(|err| anyhow!("{err:?}"))?;
+        Ok(())
+    }
+
+    pub fn gamma_size(&self, output: &Output) -> Option<u32> {
+        let gpu = self.gpu.as_ref()?;
+        let id = output.user_data().get::<UdevOutputId>()?;
+        gpu.surfaces.get(&id.crtc).map(|s| s.gamma_size).filter(|s| *s > 0)
+    }
+
+    pub fn render(&mut self, lb: &mut Lebedia, output: &Output, target: Duration) -> RenderResult {
+        if !self.session.is_active() {
+            return RenderResult::Skipped;
+        }
+        let Some(gpu) = &mut self.gpu else { return RenderResult::Skipped };
+        let Some(id) = output.user_data().get::<UdevOutputId>().copied() else {
+            return RenderResult::Skipped;
+        };
+        let Some(surface) = gpu.surfaces.get_mut(&id.crtc) else { return RenderResult::Skipped };
+
+        let elements = lb.output_elements(&mut gpu.renderer, output);
+        let clear = lb.config.decoration.background.premultiplied();
+        // Direct scanout of the primary plane and a hardware cursor; overlay planes stay off,
+        // they bring more trouble than savings on most drivers.
+        let flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let result = match surface.drm_output.render_frame(&mut gpu.renderer, &elements, clear, flags) {
+            Ok(result) => result,
+            Err(err) => {
+                warn!("rendering {} failed: {err:?}", output.name());
+                return RenderResult::Skipped;
+            }
+        };
+        if result.needs_sync()
+            && let PrimaryPlaneElement::Swapchain(element) = &result.primary_element
+            && let Err(err) = element.sync.wait()
+        {
+            warn!("waiting for the frame failed: {err:?}");
+        }
+        lb.update_primary_scanout_output(output, &result.states);
+        if let Some(feedback) = &surface.feedback {
+            lb.send_dmabuf_feedback(output, &feedback.render, &feedback.scanout, &result.states);
+        }
+        let empty = result.is_empty;
+        let states = result.states;
+        lb.fulfill_captures(&mut gpu.renderer, output, &elements);
+        if empty {
+            return RenderResult::NotSubmitted;
+        }
+        let feedback = lb.take_presentation_feedback(output, &states);
+        match surface.drm_output.queue_frame(Some(feedback)) {
+            Ok(()) => {
+                let _ = target;
+                lb.frame_submitted(output);
+                RenderResult::Submitted
+            }
+            Err(err) => {
+                warn!("queueing a frame on {} failed: {err:?}", output.name());
+                surface.drm_output.reset_buffers();
+                RenderResult::Skipped
+            }
+        }
+    }
+}
+
+impl State {
+    fn udev(&mut self) -> Option<&mut UdevBackend> {
+        match &mut self.backend {
+            Backend::Udev(udev) => Some(udev),
+            _ => None,
+        }
+    }
+
+    fn on_drm_vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
+        let now: Duration = self.lebedia.clock.now().into();
+        let Backend::Udev(udev) = &mut self.backend else { return };
+        let Some(gpu) = &mut udev.gpu else { return };
+        let Some(surface) = gpu.surfaces.get_mut(&crtc) else { return };
+        let output = surface.output.clone();
+        let refresh = output
+            .current_mode()
+            .map(|m| Duration::from_secs_f64(1000.0 / f64::from(m.refresh.max(1))))
+            .unwrap_or(Duration::from_micros(16_667));
+        let (time, flags) = match meta.as_ref().map(|m| &m.time) {
+            Some(DrmEventTime::Monotonic(time)) if !time.is_zero() => (
+                *time,
+                wp_presentation_feedback::Kind::Vsync
+                    | wp_presentation_feedback::Kind::HwClock
+                    | wp_presentation_feedback::Kind::HwCompletion,
+            ),
+            _ => (now, wp_presentation_feedback::Kind::Vsync),
+        };
+        let seq = meta.map(|m| m.sequence).unwrap_or(0);
+        match surface.drm_output.frame_submitted() {
+            Ok(Some(Some(mut feedback))) => {
+                feedback.presented::<_, smithay::utils::Monotonic>(time, Refresh::fixed(refresh), u64::from(seq), flags)
+            }
+            Ok(_) => (),
+            Err(err) => warn!("frame_submitted failed: {err:?}"),
+        }
+        self.lebedia.on_vblank(&output, time);
+    }
+
+    fn on_udev_event(&mut self, event: UdevEvent) {
+        match event {
+            UdevEvent::Changed { device_id } => {
+                let is_primary = self.udev().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node.dev_id() == device_id);
+                if is_primary {
+                    self.scan_connectors();
+                }
+            }
+            UdevEvent::Added { device_id, path } => {
+                let Some(udev) = self.udev() else { return };
+                if udev.gpu.is_none()
+                    && let Ok(node) = DrmNode::from_dev_id(device_id)
+                    && node_matches(node, udev.primary)
+                    && let Err(err) = self.add_gpu(node, &path)
+                {
+                    error!("couldn't use {}: {err:#}", path.display());
+                }
+            }
+            UdevEvent::Removed { device_id } => {
+                let Some(udev) = self.udev() else { return };
+                if udev.gpu.as_ref().is_some_and(|g| g.node.dev_id() == device_id) {
+                    warn!("the primary GPU went away");
+                    let outputs: Vec<Output> =
+                        udev.gpu.take().map(|g| g.surfaces.into_values().map(|s| s.output).collect()).unwrap_or_default();
+                    for output in outputs {
+                        self.lebedia.remove_output(&output);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_gpu(&mut self, node: DrmNode, path: &Path) -> anyhow::Result<()> {
+        let Backend::Udev(udev) = &mut self.backend else { unreachable!() };
+        let fd = udev
+            .session
+            .open(path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK)
+            .map_err(|err| anyhow!("opening {}: {err}", path.display()))?;
+        let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+        let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
+        let gbm = GbmDevice::new(fd)?;
+        let display = unsafe { EGLDisplay::new(gbm.clone())? };
+        let render_node = smithay::backend::egl::EGLDevice::device_for_display(&display)
+            .ok()
+            .and_then(|device| device.try_get_render_node().ok().flatten())
+            .unwrap_or(node);
+        let context = EGLContext::new_with_priority(&display, ContextPriority::High)?;
+        let renderer = unsafe { GlesRenderer::new(context)? };
+        let render_formats: FormatSet = renderer.egl_context().dmabuf_render_formats().clone();
+
+        let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let exporter = GbmFramebufferExporter::new(gbm.clone(), render_node.into());
+        let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), COLOR_FORMATS, render_formats.clone());
+
+        let token = self
+            .lebedia
+            .loop_handle
+            .insert_source(notifier, move |event, meta, state: &mut State| match event {
+                DrmEvent::VBlank(crtc) => state.on_drm_vblank(crtc, meta.take()),
+                DrmEvent::Error(err) => error!("drm error: {err:?}"),
+            })
+            .map_err(|err| anyhow!("inserting the drm source: {err}"))?;
+
+        let Backend::Udev(udev) = &mut self.backend else { unreachable!() };
+        udev.gpu = Some(Gpu {
+            node,
+            render_node,
+            renderer,
+            manager,
+            scanner: DrmScanner::new(),
+            surfaces: HashMap::new(),
+            render_formats,
+            _token: token,
+        });
+        info!(%node, %render_node, "using GPU {}", path.display());
+
+        // Globals that depend on the renderer.
+        let gpu = udev.gpu.as_mut().unwrap();
+        let lb = &mut self.lebedia;
+        lb.shm_state.update_formats(gpu.renderer.shm_formats());
+        let formats = gpu.renderer.dmabuf_formats();
+        let feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), formats).build()?;
+        lb.dmabuf_state.create_global_with_default_feedback::<State>(&lb.display_handle, &feedback);
+        lb.capture.dmabuf = Some(crate::capture::dmabuf_constraints(&gpu.renderer, render_node));
+
+        self.scan_connectors();
+        Ok(())
+    }
+
+    fn scan_connectors(&mut self) {
+        let Some(udev) = self.udev() else { return };
+        let Some(gpu) = &mut udev.gpu else { return };
+        let events: Vec<DrmScanEvent> = match gpu.scanner.scan_connectors(gpu.manager.device()) {
+            Ok(result) => result.iter().collect(),
+            Err(err) => {
+                warn!("scanning connectors failed: {err}");
+                return;
+            }
+        };
+        for event in events {
+            match event {
+                DrmScanEvent::Connected { connector, crtc: Some(crtc) } => self.connector_connected(connector, crtc),
+                DrmScanEvent::Disconnected { crtc: Some(crtc), .. } => self.connector_disconnected(crtc),
+                DrmScanEvent::Changed { connector, crtc: Some(crtc) } => {
+                    self.connector_disconnected(crtc);
+                    self.connector_connected(connector, crtc);
+                }
+                _ => (),
+            }
+        }
+    }
+
+    fn connector_connected(&mut self, connector: connector::Info, crtc: crtc::Handle) {
+        let Backend::Udev(udev) = &mut self.backend else { return };
+        let dh = udev.dh.clone();
+        let Some(gpu) = &mut udev.gpu else { return };
+        let lb = &mut self.lebedia;
+        let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
+        let drm_device = gpu.manager.device();
+
+        let info = display_info::for_connector(drm_device, connector.handle());
+        let make = info.as_ref().and_then(|i| i.make()).unwrap_or_else(|| "Unknown".into());
+        let model = info.as_ref().and_then(|i| i.model()).unwrap_or_else(|| "Unknown".into());
+        let serial = info.as_ref().and_then(|i| i.serial()).unwrap_or_else(|| "Unknown".into());
+        let description = format!("{make} {model} {serial}");
+        let cfg: Option<OutputConfig> = lb.config.output_config(&name, &description).cloned();
+        info!("connector {name}: {description}");
+
+        if cfg.as_ref().and_then(|c| c.enabled) == Some(false) {
+            info!("{name} is disabled in the config");
+            return;
+        }
+        if is_non_desktop(drm_device, connector.handle()) {
+            debug!("{name} is a non-desktop display (VR headset?), skipping");
+            return;
+        }
+
+        let Some(drm_mode) = pick_mode(&connector, cfg.as_ref().and_then(|c| c.parsed_mode())) else {
+            warn!("{name} has no modes");
+            return;
+        };
+        let wl_mode = WlMode::from(drm_mode);
+        let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
+        let output = Output::new(
+            name.clone(),
+            PhysicalProperties {
+                size: (phys_w as i32, phys_h as i32).into(),
+                subpixel: connector.subpixel().into(),
+                make,
+                model,
+                serial_number: serial,
+            },
+        );
+        let global = output.create_global::<State>(&dh);
+        let scale = cfg.as_ref().and_then(|c| c.scale).unwrap_or_else(|| guess_scale(wl_mode, (phys_w, phys_h)));
+        let transform = cfg.as_ref().and_then(|c| c.transform.as_deref()).and_then(parse_transform).unwrap_or(Transform::Normal);
+        let position = match cfg.as_ref().and_then(|c| c.position) {
+            Some([x, y]) => (x, y).into(),
+            None => {
+                let right = lb
+                    .outputs
+                    .iter()
+                    .map(|o| crate::wm::output_geometry(&o.output))
+                    .map(|g| g.loc.x + g.size.w)
+                    .max()
+                    .unwrap_or(0);
+                (right, 0).into()
+            }
+        };
+        if let Some(preferred) = connector.modes().iter().find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED)) {
+            output.set_preferred(WlMode::from(*preferred));
+        }
+        output.change_current_state(Some(wl_mode), Some(transform), Some(OutputScale::Fractional(scale)), Some(position));
+        output.user_data().insert_if_missing(|| UdevOutputId { crtc });
+        output.user_data().insert_if_missing(|| OutputDescription(description.clone()));
+
+        let mut planes = match drm_device.planes(&crtc) {
+            Ok(planes) => planes,
+            Err(err) => {
+                warn!("couldn't query planes of {name}: {err}");
+                return;
+            }
+        };
+        planes.overlay.clear();
+        let gamma_size = drm_device.get_crtc(crtc).map(|c| c.gamma_length()).unwrap_or(0);
+
+        let drm_output = match gpu.manager.lock().initialize_output::<GlesRenderer, OutputElements>(
+            crtc,
+            drm_mode,
+            &[connector.handle()],
+            &output,
+            Some(planes),
+            &mut gpu.renderer,
+            &DrmOutputRenderElements::default(),
+        ) {
+            Ok(drm_output) => drm_output,
+            Err(err) => {
+                warn!("couldn't set up {name}: {err:?}");
+                dh.remove_global::<State>(global);
+                return;
+            }
+        };
+        if let Some(vrr) = cfg.as_ref().and_then(|c| c.vrr) {
+            let res = drm_output.with_compositor(|c| c.use_vrr(vrr));
+            if let Err(err) = res {
+                warn!("couldn't set VRR on {name}: {err:?}");
+            }
+        }
+        let feedback = drm_output.with_compositor(|c| {
+            surface_dmabuf_feedback(gpu.render_node, gpu.render_formats.clone(), c.surface())
+        });
+
+        gpu.surfaces.insert(
+            crtc,
+            OutputSurface { output: output.clone(), global, drm_output, connector: connector.handle(), feedback, gamma_size },
+        );
+        let refresh = Duration::from_secs_f64(1000.0 / f64::from(wl_mode.refresh.max(1)));
+        info!("{name}: {}x{}@{:.2} scale {scale} at {:?}", wl_mode.size.w, wl_mode.size.h, f64::from(wl_mode.refresh) / 1000.0, position);
+        lb.add_output(output, Some(refresh));
+    }
+
+    fn connector_disconnected(&mut self, crtc: crtc::Handle) {
+        let Backend::Udev(udev) = &mut self.backend else { return };
+        let dh = udev.dh.clone();
+        let Some(gpu) = &mut udev.gpu else { return };
+        let Some(surface) = gpu.surfaces.remove(&crtc) else { return };
+        info!("{} disconnected", surface.output.name());
+        dh.remove_global::<State>(surface.global);
+        let output = surface.output.clone();
+        let _ = gpu.manager.lock().try_to_restore_modifiers::<GlesRenderer, OutputElements>(
+            &mut gpu.renderer,
+            &DrmOutputRenderElements::default(),
+        );
+        self.gamma_output_removed(&output);
+        self.lebedia.remove_output(&output);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct OutputDescription(String);
+
+pub fn output_description(output: &Output) -> String {
+    output
+        .user_data()
+        .get::<OutputDescription>()
+        .map(|d| d.0.clone())
+        .unwrap_or_else(|| {
+            let p = output.physical_properties();
+            format!("{} {} {}", p.make, p.model, p.serial_number)
+        })
+}
+
+fn node_matches(node: DrmNode, primary: DrmNode) -> bool {
+    node == primary
+        || node.node_with_type(NodeType::Render).and_then(Result::ok) == Some(primary)
+        || primary.node_with_type(NodeType::Primary).and_then(Result::ok) == Some(node)
+}
+
+fn is_non_desktop(device: &DrmDevice, connector: connector::Handle) -> bool {
+    let Ok(props) = device.get_properties(connector) else { return false };
+    props
+        .into_iter()
+        .filter_map(|(handle, value)| Some((device.get_property(handle).ok()?, value)))
+        .find(|(info, _)| info.name().to_str() == Ok("non-desktop"))
+        .and_then(|(info, value)| info.value_type().convert_value(value).as_boolean())
+        .unwrap_or(false)
+}
+
+fn pick_mode(
+    connector: &connector::Info,
+    wanted: Option<(i32, i32, Option<f64>)>,
+) -> Option<smithay::reexports::drm::control::Mode> {
+    let modes = connector.modes();
+    if let Some((w, h, refresh)) = wanted {
+        let matching = modes.iter().filter(|m| {
+            let (mw, mh) = m.size();
+            i32::from(mw) == w && i32::from(mh) == h
+        });
+        let best = match refresh {
+            Some(r) => matching.min_by(|a, b| {
+                let da = (f64::from(a.vrefresh()) - r).abs();
+                let db = (f64::from(b.vrefresh()) - r).abs();
+                da.total_cmp(&db)
+            }),
+            None => matching.max_by_key(|m| m.vrefresh()),
+        };
+        if let Some(mode) = best {
+            return Some(*mode);
+        }
+        warn!("mode {w}x{h} not available, using the preferred one");
+    }
+    modes
+        .iter()
+        .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or_else(|| modes.first())
+        .copied()
+}
+
+/// A guess for outputs without a configured scale: aim for ~110 logical px per inch.
+fn guess_scale(mode: WlMode, physical_mm: (u32, u32)) -> f64 {
+    let (w_mm, _) = physical_mm;
+    if w_mm == 0 {
+        return 1.0;
+    }
+    let dpi = f64::from(mode.size.w) / (f64::from(w_mm) / 25.4);
+    let scale = (dpi / 110.0 * 4.0).round() / 4.0;
+    scale.clamp(1.0, 3.0)
+}
+
+fn parse_transform(s: &str) -> Option<Transform> {
+    Some(match s {
+        "normal" | "0" => Transform::Normal,
+        "90" => Transform::_90,
+        "180" => Transform::_180,
+        "270" => Transform::_270,
+        "flipped" => Transform::Flipped,
+        "flipped-90" => Transform::Flipped90,
+        "flipped-180" => Transform::Flipped180,
+        "flipped-270" => Transform::Flipped270,
+        other => {
+            warn!("unknown transform `{other}`");
+            return None;
+        }
+    })
+}
+
+fn surface_dmabuf_feedback(
+    render_node: DrmNode,
+    render_formats: FormatSet,
+    surface: &DrmSurface,
+) -> Option<OutputDmabufFeedback> {
+    let planes = surface.planes().clone();
+    let plane_formats: FormatSet = surface
+        .plane_info()
+        .formats
+        .iter()
+        .copied()
+        .chain(planes.overlay.into_iter().flat_map(|p| p.formats))
+        .collect::<FormatSet>()
+        .intersection(&render_formats)
+        .copied()
+        .collect();
+    let builder = DmabufFeedbackBuilder::new(render_node.dev_id(), render_formats);
+    let render = builder.clone().build().ok()?;
+    let scanout_node = surface.device_fd().dev_id().ok()?;
+    let scanout = builder
+        .add_preference_tranche(scanout_node, zwp_linux_dmabuf_feedback_v1::TrancheFlags::Scanout, plane_formats, 3u32..=6)
+        .build()
+        .ok()?;
+    Some(OutputDmabufFeedback { render, scanout })
+}
+
+/// Applies the config's pointer/touchpad settings (and per-device overrides) to a device.
+fn configure_device(device: &mut libinput::Device, config: &Config) {
+    let input = &config.input;
+    let touchpad = device.config_tap_finger_count() > 0;
+    let name = device.name().to_string();
+    let over = input.device.iter().find(|d| d.matches(&name));
+
+    let profile = |p: AccelProfile| match p {
+        AccelProfile::Flat => LiAccelProfile::Flat,
+        AccelProfile::Adaptive => LiAccelProfile::Adaptive,
+    };
+    let (accel_profile, accel_speed, natural, left_handed, middle) = if touchpad {
+        let t = &input.touchpad;
+        (t.accel_profile, t.accel_speed, t.natural_scroll, t.left_handed, t.middle_emulation)
+    } else {
+        let p = &input.pointer;
+        (p.accel_profile, p.accel_speed, p.natural_scroll, p.left_handed, p.middle_emulation)
+    };
+    let accel_profile = over.and_then(|o| o.accel_profile).or(accel_profile);
+    let accel_speed = over.and_then(|o| o.accel_speed).or(accel_speed);
+    let natural = over.and_then(|o| o.natural_scroll).or(natural);
+    let left_handed = over.and_then(|o| o.left_handed).or(left_handed);
+
+    if let Some(p) = accel_profile {
+        let _ = device.config_accel_set_profile(profile(p));
+    }
+    if let Some(speed) = accel_speed {
+        let _ = device.config_accel_set_speed(speed.clamp(-1.0, 1.0));
+    }
+    if let Some(natural) = natural
+        && device.config_scroll_has_natural_scroll()
+    {
+        let _ = device.config_scroll_set_natural_scroll_enabled(natural);
+    }
+    if let Some(left) = left_handed {
+        let _ = device.config_left_handed_set(left);
+    }
+    if let Some(middle) = middle {
+        let _ = device.config_middle_emulation_set_enabled(middle);
+    }
+    if touchpad {
+        let t = &input.touchpad;
+        if let Some(tap) = t.tap {
+            let _ = device.config_tap_set_enabled(tap);
+        }
+        if let Some(drag) = t.tap_and_drag {
+            let _ = device.config_tap_set_drag_enabled(drag);
+        }
+        if let Some(lock) = t.drag_lock {
+            let state = if lock { libinput::DragLockState::EnabledTimeout } else { libinput::DragLockState::Disabled };
+            let _ = device.config_tap_set_drag_lock_enabled(state);
+        }
+        if let Some(dwt) = t.dwt.or(t.disabled_while_typing) {
+            let _ = device.config_dwt_set_enabled(dwt);
+        }
+        match t.click_method.as_deref() {
+            Some("clickfinger") => {
+                let _ = device.config_click_set_method(ClickMethod::Clickfinger);
+            }
+            Some("button-areas") => {
+                let _ = device.config_click_set_method(ClickMethod::ButtonAreas);
+            }
+            _ => (),
+        }
+        match t.tap_button_map.as_deref() {
+            Some("lmr") => {
+                let _ = device.config_tap_set_button_map(TapButtonMap::LeftMiddleRight);
+            }
+            Some("lrm") => {
+                let _ = device.config_tap_set_button_map(TapButtonMap::LeftRightMiddle);
+            }
+            _ => (),
+        }
+    }
+    let enabled = over.and_then(|o| o.enabled).unwrap_or(true);
+    let mode = if enabled { SendEventsMode::ENABLED } else { SendEventsMode::DISABLED };
+    let _ = device.config_send_events_set_mode(mode);
+}
+
+pub fn init(
+    event_loop: &EventLoop<'static, State>,
+    dh: DisplayHandle,
+    socket_name: std::ffi::OsString,
+    config: Config,
+    config_path: std::path::PathBuf,
+) -> anyhow::Result<State> {
+    let (session, notifier) = LibSeatSession::new().map_err(|err| anyhow!("couldn't open a seat session: {err}"))?;
+    let seat = session.seat();
+
+    let primary = match std::env::var("LEBEDIA_DRM_DEVICE") {
+        Ok(path) => DrmNode::from_path(path)?,
+        Err(_) => primary_gpu(&seat)?
+            .and_then(|path| DrmNode::from_path(path).ok())
+            .or_else(|| all_gpus(&seat).ok()?.into_iter().find_map(|p| DrmNode::from_path(p).ok()))
+            .context("no GPU found")?,
+    };
+    info!(%primary, "primary GPU");
+
+    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+    libinput.udev_assign_seat(&seat).map_err(|()| anyhow!("libinput couldn't assign seat {seat}"))?;
+    let libinput_backend = LibinputInputBackend::new(libinput.clone());
+
+    let backend = UdevBackend { session, libinput: libinput.clone(), gpu: None, primary, devices: Vec::new(), dh: dh.clone() };
+    let mut state = State::new(
+        Backend::Udev(backend),
+        dh,
+        event_loop.handle(),
+        event_loop.get_signal(),
+        socket_name,
+        config,
+        config_path,
+        None,
+    );
+
+    let monitor = UdevMonitor::new(&seat)?;
+    let devices: Vec<(libc_dev, std::path::PathBuf)> =
+        monitor.device_list().map(|(id, path)| (id, path.to_path_buf())).collect();
+    for (id, path) in devices {
+        let Ok(node) = DrmNode::from_dev_id(id) else { continue };
+        if node_matches(node, primary) {
+            state.add_gpu(node, &path).with_context(|| format!("setting up {}", path.display()))?;
+            break;
+        }
+    }
+    if state.udev().is_some_and(|u| u.gpu.is_none()) {
+        anyhow::bail!("the primary GPU {primary} could not be opened");
+    }
+
+    let handle = event_loop.handle();
+    handle
+        .insert_source(monitor, |event, _, state| state.on_udev_event(event))
+        .map_err(|err| anyhow!("inserting the udev source: {err}"))?;
+    handle
+        .insert_source(libinput_backend, |mut event, _, state| {
+            match &mut event {
+                InputEvent::DeviceAdded { device } => {
+                    info!("input device: {} ({})", device.name(), crate::config::normalize_device_name(&device.name()));
+                    configure_device(device, &state.lebedia.config);
+                    if device.has_capability(DeviceCapability::Keyboard)
+                        && let Some(keyboard) = state.lebedia.seat.get_keyboard()
+                    {
+                        device.led_update(keyboard.led_state().into());
+                    }
+                    if let Some(udev) = state.udev() {
+                        udev.devices.push(device.clone());
+                    }
+                }
+                InputEvent::DeviceRemoved { device } => {
+                    if let Some(udev) = state.udev() {
+                        udev.devices.retain(|d| d != device);
+                    }
+                }
+                _ => (),
+            }
+            state.process_input_event(event);
+        })
+        .map_err(|err| anyhow!("inserting the libinput source: {err}"))?;
+    handle
+        .insert_source(notifier, move |event, _, state| match event {
+            SessionEvent::PauseSession => {
+                info!("session paused (VT switch)");
+                libinput.suspend();
+                if let Some(gpu) = state.udev().and_then(|u| u.gpu.as_mut()) {
+                    gpu.manager.pause();
+                }
+            }
+            SessionEvent::ActivateSession => {
+                info!("session resumed");
+                if let Err(err) = libinput.resume() {
+                    error!("libinput resume failed: {err:?}");
+                }
+                if let Some(gpu) = state.udev().and_then(|u| u.gpu.as_mut()) {
+                    if let Err(err) = gpu.manager.lock().activate(false) {
+                        error!("reactivating the GPU failed: {err:?}");
+                    }
+                    for surface in gpu.surfaces.values_mut() {
+                        surface.drm_output.reset_buffers();
+                    }
+                }
+                state.scan_connectors();
+                state.reapply_gamma();
+                state.lebedia.queue_redraw_all();
+            }
+        })
+        .map_err(|err| anyhow!("inserting the session source: {err}"))?;
+    Ok(state)
+}
+
+type libc_dev = smithay::reexports::rustix::fs::Dev;

@@ -1,0 +1,184 @@
+# lebedia configuration. Saved changes are applied immediately.
+# `lebedia validate` checks this file without touching the running session.
+
+# Commands started once the compositor is up.
+autostart = ["noctalia"]
+
+[env]
+QT_QPA_PLATFORM = "wayland;xcb"
+ELECTRON_OZONE_PLATFORM_HINT = "auto"
+MOZ_ENABLE_WAYLAND = "1"
+
+[general]
+# What `Mod` means in binds below. In the nested development backend it is always Alt.
+mod = "Super"
+focus_follows_mouse = false
+# Let apps maximize themselves (this hides the command center strip).
+allow_client_maximize = false
+cursor_theme = ""
+cursor_size = 24
+
+[input.keyboard]
+layout = "us"
+options = ""
+repeat_rate = 25
+repeat_delay = 600
+
+[input.pointer]
+# accel_profile = "adaptive"
+# accel_speed = 0.0
+# scroll_factor = 1.0
+
+[input.touchpad]
+tap = true
+natural_scroll = true
+dwt = true
+
+# Per-device overrides; device names are printed in the log at startup.
+# [[input.device]]
+# name = "logitech-mx-master-4"
+# natural_scroll = true
+
+# Touchpad swipes.
+# [[gesture]]
+# fingers = 4
+# direction = "horizontal"
+# action = "workspace"
+
+# Outputs not listed here use their preferred mode at scale 1, placed left to right.
+# [[output]]
+# match = "eDP-1"                 # or "desc:<make> <model> <serial>"
+# mode = "2880x1800@120"
+# scale = 1.666667
+# position = [0, 0]
+
+[layout]
+default = "stage"
+gaps_out = 8
+
+# The command center: the staged window on the right, live thumbnails of every
+# window in a cover-flow strip on the left.
+[layout.stage]
+strip_width = 0.18
+strip_margin = 14
+thumb_spacing = 18
+thumb_rounding = 6
+max_tilt = 82
+perspective = 4.0
+thumbnail_fps = 30
+
+[decoration]
+border_width = 2
+active_border = "#c4a7e7"
+inactive_border = "#45475a"
+corner_radius = 10
+dim_special = 0.3
+background = "#121216"
+
+[animations]
+enabled = true
+windows = { curve = "easy", ms = 150 }
+workspaces = { curve = "quick", ms = 250 }
+special = { curve = "quick", ms = 100 }
+stage = { curve = "easy", ms = 200 }
+
+[animations.curves]
+quick = { bezier = [0.15, 0.0, 0.1, 1.0] }
+easy = { spring = { mass = 1.0, stiffness = 2000.0, damping = 70.0 } }
+
+# The scratchpad (Mod+S).
+[[special]]
+name = "special"
+
+# A dropdown console covering the top half of the screen (Mod+grave).
+[[special]]
+name = "qconsole"
+spawn_on_empty = "alacritty"
+height = 0.5
+gaps = 0
+border = false
+
+[xwayland]
+# Runs X11 apps through xwayland-satellite when it is installed.
+enabled = true
+path = "xwayland-satellite"
+
+[clipboard]
+# send-shortcut sends Ctrl+Shift+<key> to these app ids and Ctrl+<key> elsewhere.
+terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]
+
+[binds]
+"Mod+Return" = "spawn alacritty"
+"Mod+Q" = "close"
+"Mod+Shift+E" = "quit"
+"Mod+F" = "fullscreen"
+"Mod+M" = "maximize"
+"Mod+T" = "toggle-floating"
+
+# Copy/cut/paste on Mod, macOS style.
+"Mod+C" = "send-shortcut copy"
+"Mod+X" = "send-shortcut cut"
+"Mod+V" = "send-shortcut paste"
+
+# noctalia
+"Mod+Space" = "spawn noctalia msg panel-toggle launcher"
+"Mod+Shift+L" = "spawn noctalia msg session lock"
+"Mod+Shift+X" = "spawn noctalia msg panel-toggle control-center"
+"Mod+Shift+V" = "spawn noctalia msg panel-toggle clipboard"
+"Print" = "spawn noctalia msg screenshot-region"
+
+# Command center (stage layout)
+"Mod+Up" = "stage cycle-prev"
+"Mod+Down" = "stage cycle-next"
+"Mod+Shift+J" = "stage toggle-last"
+"Mod+Shift+Up" = "move up"
+"Mod+Shift+Down" = "move down"
+"Mod+Left" = "focus-output left"
+"Mod+Right" = "focus-output right"
+
+# Scratchpad and dropdown console
+"Mod+S" = "toggle-special"
+"Mod+Shift+S" = "move-to-special"
+"Mod+grave" = "toggle-special qconsole"
+
+# Workspaces
+"Mod+1" = "workspace 1"
+"Mod+2" = "workspace 2"
+"Mod+3" = "workspace 3"
+"Mod+4" = "workspace 4"
+"Mod+5" = "workspace 5"
+"Mod+6" = "workspace 6"
+"Mod+7" = "workspace 7"
+"Mod+8" = "workspace 8"
+"Mod+9" = "workspace 9"
+"Mod+Shift+1" = "move-to-workspace 1"
+"Mod+Shift+2" = "move-to-workspace 2"
+"Mod+Shift+3" = "move-to-workspace 3"
+"Mod+Shift+4" = "move-to-workspace 4"
+"Mod+Shift+5" = "move-to-workspace 5"
+"Mod+Shift+6" = "move-to-workspace 6"
+"Mod+Shift+7" = "move-to-workspace 7"
+"Mod+Shift+8" = "move-to-workspace 8"
+"Mod+Shift+9" = "move-to-workspace 9"
+"Mod+Tab" = "workspace back"
+
+# Media keys work on the lock screen too.
+"XF86AudioRaiseVolume" = { action = "spawn noctalia msg volume-up", repeat = true, locked = true }
+"XF86AudioLowerVolume" = { action = "spawn noctalia msg volume-down", repeat = true, locked = true }
+"XF86AudioMute" = { action = "spawn noctalia msg volume-mute", locked = true }
+"XF86AudioMicMute" = { action = "spawn noctalia msg mic-mute", locked = true }
+"XF86AudioPlay" = { action = "spawn noctalia msg media toggle", locked = true }
+"XF86AudioNext" = { action = "spawn noctalia msg media next", locked = true }
+"XF86AudioPrev" = { action = "spawn noctalia msg media previous", locked = true }
+"XF86MonBrightnessUp" = { action = "spawn noctalia msg brightness-up", repeat = true, locked = true }
+"XF86MonBrightnessDown" = { action = "spawn noctalia msg brightness-down", repeat = true, locked = true }
+
+[mouse_binds]
+"Mod+BTN_LEFT" = "move-window"
+"Mod+BTN_RIGHT" = "resize-window"
+
+# Send apps to the scratchpad without switching to it.
+# [[window_rule]]
+# app_id = "^(org\\.telegram\\.desktop|TelegramDesktop)$"
+# workspace = "special"
+# silent = true

@@ -1,0 +1,455 @@
+use smithay::backend::input::{
+    AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, PointerAxisEvent,
+    PointerButtonEvent, PointerMotionEvent,
+};
+use smithay::desktop::{WindowSurfaceType, layer_map_for_output};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, RelativeMotionEvent};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{Logical, Point, SERIAL_COUNTER};
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::pointer_constraints::{PointerConstraint, with_pointer_constraint};
+use smithay::wayland::seat::WaylandFocus;
+use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface};
+
+use crate::config::keys::Mods;
+use crate::config::Action;
+use crate::layout::stage::thumbnail_box;
+use crate::layout::tilt::Tilt;
+use crate::layout::Visual;
+use crate::state::{Lebedia, State};
+use crate::wm::ops::window_surface_under;
+use crate::wm::{WindowId, output_geometry};
+
+/// What is under a point, topmost first.
+#[derive(Debug, Clone)]
+pub enum PointerHit {
+    Surface { surface: WlSurface, origin: Point<f64, Logical>, owner: HitOwner },
+    /// A stage thumbnail: clicking it stages the window.
+    Thumbnail(WindowId),
+    /// The dimmed area around a shown special workspace.
+    Blocked,
+    Nothing,
+}
+
+#[derive(Debug, Clone)]
+pub enum HitOwner {
+    Window(WindowId),
+    Layer(WlrLayerSurface),
+    Lock,
+}
+
+impl Lebedia {
+    pub fn hit_test(&self, pos: Point<f64, Logical>) -> PointerHit {
+        let Some(output) = self.output_under(pos) else {
+            return PointerHit::Nothing;
+        };
+        let output_loc = output_geometry(&output).loc.to_f64();
+        let Some(os) = self.output_state(&output) else {
+            return PointerHit::Nothing;
+        };
+
+        if self.is_locked() {
+            return match &os.lock_surface {
+                Some(lock) => smithay::desktop::utils::under_from_surface_tree(
+                    lock.wl_surface(),
+                    pos - output_loc,
+                    (0, 0),
+                    WindowSurfaceType::ALL,
+                )
+                .map(|(surface, loc)| PointerHit::Surface {
+                    surface,
+                    origin: output_loc + loc.to_f64(),
+                    owner: HitOwner::Lock,
+                })
+                .unwrap_or(PointerHit::Nothing),
+                None => PointerHit::Nothing,
+            };
+        }
+
+        let layers = layer_map_for_output(&output);
+        let layer_hit = |layer: Layer| -> Option<PointerHit> {
+            let local = pos - output_loc;
+            let surface = layers.layer_under(layer, local)?;
+            let geo = layers.layer_geometry(surface)?;
+            let (s, loc) = surface.surface_under(local - geo.loc.to_f64(), WindowSurfaceType::ALL)?;
+            Some(PointerHit::Surface {
+                surface: s,
+                origin: output_loc + (geo.loc + loc).to_f64(),
+                owner: HitOwner::Layer(surface.layer_surface().clone()),
+            })
+        };
+
+        if let Some(hit) = layer_hit(Layer::Overlay) {
+            return hit;
+        }
+
+        let workspaces: Vec<_> = os.special.into_iter().chain(std::iter::once(os.workspace)).collect();
+        // Fullscreen windows cover the top layer.
+        for &ws in &workspaces {
+            let Some(workspace) = self.workspace(ws) else { continue };
+            if let Some(id) = workspace.fullscreen {
+                return self.window_hit(id, pos).unwrap_or(PointerHit::Nothing);
+            }
+        }
+
+        if let Some(hit) = layer_hit(Layer::Top) {
+            return hit;
+        }
+
+        for (i, &ws) in workspaces.iter().enumerate() {
+            let Some(workspace) = self.workspace(ws) else { continue };
+            for &id in workspace.floating.iter().rev() {
+                if let Some(hit) = self.window_hit(id, pos) {
+                    return hit;
+                }
+            }
+            if let Some(id) = workspace.maximized {
+                if let Some(hit) = self.window_hit(id, pos) {
+                    return hit;
+                }
+            } else {
+                for p in &workspace.placements {
+                    if self.window(p.id).is_some_and(|w| w.floating) {
+                        continue;
+                    }
+                    match p.visual {
+                        Visual::Normal | Visual::StagedWithCopy { .. } => {
+                            if let Some(hit) = self.window_hit(p.id, pos) {
+                                return hit;
+                            }
+                        }
+                        Visual::Thumbnail { .. } => (),
+                    }
+                }
+                if let Some(id) = self.thumbnail_at(ws, pos) {
+                    return PointerHit::Thumbnail(id);
+                }
+            }
+            // A special workspace blocks what's beneath it.
+            if i == 0 && os.special.is_some() {
+                let area = self.workspace_area(ws, &output);
+                if area.contains(pos) {
+                    return PointerHit::Blocked;
+                }
+            }
+        }
+
+        layer_hit(Layer::Bottom)
+            .or_else(|| layer_hit(Layer::Background))
+            .unwrap_or(PointerHit::Nothing)
+    }
+
+    fn window_hit(&self, id: WindowId, pos: Point<f64, Logical>) -> Option<PointerHit> {
+        let mapped = self.window(id)?;
+        let placement = self.placement(id)?;
+        let (surface, origin) = window_surface_under(&mapped.window, placement.rect.loc, pos)?;
+        Some(PointerHit::Surface { surface, origin, owner: HitOwner::Window(id) })
+    }
+
+    /// The stage thumbnail under `pos` on a workspace, using the exact projected shape.
+    fn thumbnail_at(&self, ws: crate::wm::WorkspaceId, pos: Point<f64, Logical>) -> Option<WindowId> {
+        let workspace = self.workspace(ws)?;
+        let f = self.config.layout.stage.perspective;
+        for p in &workspace.placements {
+            let (slot, tilt) = match p.visual {
+                Visual::Thumbnail { slot, tilt } => (slot, tilt),
+                Visual::StagedWithCopy { slot } => (slot, 0.0),
+                Visual::Normal => continue,
+            };
+            let Some(mapped) = self.window(p.id) else { continue };
+            let size = mapped.window.geometry().size.to_f64();
+            let size = if size.w > 0.0 && size.h > 0.0 { size } else { p.rect.size };
+            let quad = thumbnail_box(slot, tilt, size);
+            if !quad.contains(pos) {
+                continue;
+            }
+            let nx = (pos.x - quad.loc.x) / quad.size.w;
+            let ny = (pos.y - quad.loc.y) / quad.size.h;
+            if Tilt::new(tilt, f).inverse(nx, ny).is_some() {
+                return Some(p.id);
+            }
+        }
+        None
+    }
+
+    fn pointer_focus(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        match self.hit_test(pos) {
+            PointerHit::Surface { surface, origin, .. } => Some((surface, origin)),
+            _ => None,
+        }
+    }
+
+    /// Keeps the pointer inside the union of outputs.
+    fn clamp_to_outputs(&self, pos: Point<f64, Logical>, fallback: Point<f64, Logical>) -> Point<f64, Logical> {
+        if self.output_under(pos).is_some() {
+            return pos;
+        }
+        let mut best: Option<(Point<f64, Logical>, f64)> = None;
+        for os in &self.outputs {
+            let geo = output_geometry(&os.output).to_f64();
+            let clamped = Point::from((
+                pos.x.clamp(geo.loc.x, geo.loc.x + geo.size.w - 1.0),
+                pos.y.clamp(geo.loc.y, geo.loc.y + geo.size.h - 1.0),
+            ));
+            let d = (clamped.x - pos.x).powi(2) + (clamped.y - pos.y).powi(2);
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((clamped, d));
+            }
+        }
+        best.map(|(p, _)| p).unwrap_or(fallback)
+    }
+}
+
+impl State {
+    pub(super) fn on_pointer_motion<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
+        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        let mut pos = pointer.current_location();
+        let serial = SERIAL_COUNTER.next_serial();
+        let under = self.lebedia.pointer_focus(pos);
+
+        let mut locked = false;
+        let mut confine = None;
+        if let Some((surface, origin)) = &under
+            && pointer.current_focus().as_ref() == Some(surface)
+        {
+            with_pointer_constraint(surface, &pointer, |constraint| {
+                let Some(constraint) = constraint else { return };
+                if !constraint.is_active() {
+                    return;
+                }
+                let local = (pos - *origin).to_i32_round();
+                if constraint.region().is_some_and(|r| !r.contains(local)) {
+                    return;
+                }
+                match &*constraint {
+                    PointerConstraint::Locked(_) => locked = true,
+                    PointerConstraint::Confined(c) => confine = Some((surface.clone(), *origin, c.region().cloned())),
+                }
+            });
+        }
+
+        pointer.relative_motion(
+            self,
+            under.clone(),
+            &RelativeMotionEvent {
+                delta: event.delta(),
+                delta_unaccel: event.delta_unaccel(),
+                time: event.time(),
+            },
+        );
+        if locked {
+            pointer.frame(self);
+            return;
+        }
+
+        pos += event.delta();
+        pos = self.lebedia.clamp_to_outputs(pos, pointer.current_location());
+        let new_under = self.lebedia.pointer_focus(pos);
+        if let Some((surface, origin, region)) = confine {
+            let inside = new_under.as_ref().is_some_and(|(s, _)| *s == surface)
+                && region.as_ref().is_none_or(|r| r.contains((pos - origin).to_i32_round()));
+            if !inside {
+                pointer.frame(self);
+                return;
+            }
+        }
+        self.pointer_moved_to(pos, new_under, serial, event.time());
+    }
+
+    pub(super) fn on_pointer_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
+        let Some(output) = self.lebedia.outputs.first().map(|o| o.output.clone()) else { return };
+        let geo = output_geometry(&output);
+        let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
+        let serial = SERIAL_COUNTER.next_serial();
+        let under = self.lebedia.pointer_focus(pos);
+        self.pointer_moved_to(pos, under, serial, event.time());
+    }
+
+    fn pointer_moved_to(
+        &mut self,
+        pos: Point<f64, Logical>,
+        under: Option<(WlSurface, Point<f64, Logical>)>,
+        serial: smithay::utils::Serial,
+        time: smithay::backend::input::InputTime,
+    ) {
+        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        let old_output = self.lebedia.output_under(pointer.current_location());
+        pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });
+        pointer.frame(self);
+
+        // Activate a constraint on the newly focused surface, if any.
+        if let Some((surface, _)) = &under {
+            with_pointer_constraint(surface, &pointer, |constraint| {
+                if let Some(constraint) = constraint
+                    && !constraint.is_active()
+                {
+                    constraint.activate();
+                }
+            });
+        }
+
+        let new_output = self.lebedia.output_under(pos);
+        if let Some(output) = &new_output {
+            if old_output.as_ref() != Some(output) {
+                self.lebedia.focused_output = Some(output.clone());
+                if let Some(old) = old_output {
+                    self.lebedia.queue_redraw(&old);
+                }
+            }
+            self.lebedia.queue_redraw(output);
+        }
+
+        if self.lebedia.config.general.focus_follows_mouse
+            && !pointer.is_grabbed()
+            && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = self.lebedia.hit_test(pos)
+            && self.lebedia.focused_window() != Some(id)
+            && !self.lebedia.is_thumbnail_only(id)
+        {
+            self.lebedia.focus_window(id);
+        }
+    }
+
+    pub(super) fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        let button = event.button_code();
+        let state = event.state();
+        let serial = SERIAL_COUNTER.next_serial();
+        let pos = pointer.current_location();
+
+        if state == ButtonState::Released && self.lebedia.swallowed_button == Some(button) {
+            self.lebedia.swallowed_button = None;
+            return;
+        }
+
+        if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            let hit = self.lebedia.hit_test(pos);
+
+            // Mouse binds (Mod+drag).
+            let mods = self
+                .lebedia
+                .seat
+                .get_keyboard()
+                .map(|k| Mods::from_state(&k.modifier_state()))
+                .unwrap_or_default();
+            let bind = self
+                .lebedia
+                .config
+                .compiled
+                .mouse_binds
+                .iter()
+                .find(|b| b.combo.button == button && b.combo.mods == mods)
+                .map(|b| b.action.clone());
+            if let Some(action) = bind
+                && !self.lebedia.is_locked()
+                && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = hit
+            {
+                match action {
+                    Action::MoveWindow => {
+                        super::grabs::start_move_with_button(self, id, button, serial);
+                        self.lebedia.swallowed_button = Some(button);
+                        return;
+                    }
+                    Action::ResizeWindow => {
+                        super::grabs::start_resize_with_button(self, id, button, serial, pos);
+                        self.lebedia.swallowed_button = Some(button);
+                        return;
+                    }
+                    other => {
+                        self.lebedia.swallowed_button = Some(button);
+                        self.do_action(other, event.time());
+                        return;
+                    }
+                }
+            }
+
+            match hit {
+                PointerHit::Thumbnail(id) => {
+                    self.lebedia.focus_window(id);
+                    self.lebedia.swallowed_button = Some(button);
+                    self.apply_pending_focus();
+                    return;
+                }
+                PointerHit::Surface { owner: HitOwner::Window(id), .. } => {
+                    if self.lebedia.focused_window() != Some(id) {
+                        self.lebedia.focus_window(id);
+                    }
+                }
+                PointerHit::Surface { owner: HitOwner::Layer(layer), .. } => {
+                    let interactivity = with_states(layer.wl_surface(), |states| {
+                        states
+                            .cached_state
+                            .get::<smithay::wayland::shell::wlr_layer::LayerSurfaceCachedState>()
+                            .current()
+                            .keyboard_interactivity
+                    });
+                    if interactivity == KeyboardInteractivity::OnDemand {
+                        self.lebedia.focus_layer(layer);
+                    }
+                }
+                _ => (),
+            }
+            if let Some(output) = self.lebedia.output_under(pos) {
+                self.lebedia.focused_output = Some(output);
+            }
+            self.apply_pending_focus();
+        }
+
+        pointer.button(self, &ButtonEvent { button, state: state.into(), serial, time: event.time() });
+        pointer.frame(self);
+    }
+
+    pub(super) fn on_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
+        let source = event.source();
+        let input = &self.lebedia.config.input;
+        let factor = match source {
+            AxisSource::Finger => input.touchpad.scroll_factor,
+            _ => input.pointer.scroll_factor,
+        }
+        .unwrap_or(1.0);
+
+        let amount = |axis| {
+            event
+                .amount(axis)
+                .or_else(|| event.amount_v120(axis).map(|v| v * 15.0 / 120.0))
+                .unwrap_or(0.0)
+        };
+        let horizontal = amount(Axis::Horizontal);
+        let vertical = amount(Axis::Vertical);
+
+        let mut frame = AxisFrame::new(event.time()).source(source);
+        if horizontal != 0.0 {
+            frame = frame
+                .relative_direction(Axis::Horizontal, event.relative_direction(Axis::Horizontal))
+                .value(Axis::Horizontal, horizontal * factor);
+            if let Some(v120) = event.amount_v120(Axis::Horizontal) {
+                frame = frame.v120(Axis::Horizontal, (v120 * factor) as i32);
+            }
+        }
+        if vertical != 0.0 {
+            frame = frame
+                .relative_direction(Axis::Vertical, event.relative_direction(Axis::Vertical))
+                .value(Axis::Vertical, vertical * factor);
+            if let Some(v120) = event.amount_v120(Axis::Vertical) {
+                frame = frame.v120(Axis::Vertical, (v120 * factor) as i32);
+            }
+        }
+        if source == AxisSource::Finger {
+            if event.amount(Axis::Horizontal) == Some(0.0) {
+                frame = frame.stop(Axis::Horizontal);
+            }
+            if event.amount(Axis::Vertical) == Some(0.0) {
+                frame = frame.stop(Axis::Vertical);
+            }
+        }
+        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+
+    /// Moves the pointer after a keyboard-driven output switch.
+    pub fn apply_pending_warp(&mut self) {
+        let Some(pos) = self.lebedia.pending_warp.take() else { return };
+        let under = self.lebedia.pointer_focus(pos);
+        self.pointer_moved_to(pos, under, SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::now());
+    }
+}

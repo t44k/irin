@@ -1,0 +1,294 @@
+mod backend;
+mod capture;
+mod config;
+mod cursor;
+mod handlers;
+mod input;
+mod ipc;
+mod layout;
+mod protocols;
+mod render;
+mod spawn;
+mod state;
+mod wm;
+mod xwayland;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::{EventLoop, Interest, Mode, PostAction};
+use smithay::reexports::wayland_server::Display;
+use smithay::wayland::socket::ListeningSocketSource;
+use tracing::{info, warn};
+
+use crate::backend::Backend;
+use crate::config::Config;
+use crate::config::keys::ModKey;
+use crate::state::State;
+
+const USAGE: &str = "\
+lebedia: a Wayland compositor built around a Stage Manager-style layout
+
+usage:
+  lebedia [--backend udev|winit|headless] [--config PATH] [--autostart|--no-autostart]
+          [--no-export-env]
+  lebedia msg [--json] <action>|version|windows|workspaces|outputs|focused
+  lebedia validate [PATH]
+
+The backend defaults to winit (nested, Mod = Alt) inside another Wayland or X11 session and to
+udev (DRM/KMS) on a TTY. Nested sessions skip `autostart` unless --autostart is given.
+--no-export-env keeps the systemd/D-Bus environment untouched (for trying lebedia on another
+TTY while a different session keeps running).
+";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("msg") => ipc::client(&args[1..]),
+        Some("validate") => validate(args.get(1)),
+        Some("-h" | "--help" | "help") => {
+            print!("{USAGE}");
+            Ok(())
+        }
+        Some("-V" | "--version") => {
+            println!("lebedia {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        _ => run(&args),
+    };
+    if let Err(err) = result {
+        eprintln!("lebedia: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+fn validate(path: Option<&String>) -> anyhow::Result<()> {
+    let path = path.map(PathBuf::from).unwrap_or_else(config::default_path);
+    let config = Config::load(&path, None)?;
+    println!(
+        "{}: ok ({} binds, {} window rules, {} gestures)",
+        path.display(),
+        config.compiled.binds.len(),
+        config.compiled.rules.len(),
+        config.compiled.gestures.len()
+    );
+    Ok(())
+}
+
+struct Options {
+    backend: Option<String>,
+    config: Option<PathBuf>,
+    autostart: Option<bool>,
+    export_env: bool,
+}
+
+fn parse_options(args: &[String]) -> anyhow::Result<Options> {
+    let mut options = Options { backend: None, config: None, autostart: None, export_env: true };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--backend" => options.backend = Some(it.next().context("--backend needs a value")?.clone()),
+            "--config" => options.config = Some(PathBuf::from(it.next().context("--config needs a value")?)),
+            "--autostart" => options.autostart = Some(true),
+            "--no-autostart" => options.autostart = Some(false),
+            "--no-export-env" => options.export_env = false,
+            other => bail!("unknown argument `{other}`\n\n{USAGE}"),
+        }
+    }
+    Ok(options)
+}
+
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_env("LEBEDIA_LOG")
+        .or_else(|_| EnvFilter::try_from_default_env())
+        .unwrap_or_else(|_| EnvFilter::new("info"));
+    use std::io::IsTerminal;
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+fn run(args: &[String]) -> anyhow::Result<()> {
+    let options = parse_options(args)?;
+    init_logging();
+
+    let headless = options.backend.as_deref() == Some("headless");
+    let nested = match options.backend.as_deref() {
+        Some("winit" | "headless") => true,
+        Some("udev") => false,
+        Some(other) => bail!("unknown backend `{other}` (udev, winit or headless)"),
+        None => std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_some(),
+    };
+    let mod_override = nested.then_some(ModKey::Alt);
+
+    let config_path = options.config.unwrap_or_else(config::default_path);
+    config::ensure_exists(&config_path);
+    let config = match Config::load(&config_path, mod_override) {
+        Ok(config) => config,
+        Err(err) => {
+            warn!("{err:#}; using the built-in default config");
+            spawn::notify("lebedia: config error", &format!("{err:#}"));
+            Config::parse(config::DEFAULT_CONFIG, mod_override).expect("default config is valid")
+        }
+    };
+
+    let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
+    let display: Display<State> = Display::new()?;
+    let dh = display.handle();
+
+    let socket = ListeningSocketSource::new_auto()?;
+    let socket_name = socket.socket_name().to_os_string();
+    event_loop
+        .handle()
+        .insert_source(socket, |stream, _, state| state.lebedia.insert_client(stream))
+        .map_err(|err| anyhow::anyhow!("inserting the socket source: {err}"))?;
+    event_loop
+        .handle()
+        .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
+            // SAFETY: the display is never dropped while the source exists.
+            unsafe {
+                display.get_mut().dispatch_clients(state).unwrap();
+            }
+            Ok(PostAction::Continue)
+        })
+        .map_err(|err| anyhow::anyhow!("inserting the display source: {err}"))?;
+    info!(socket = %socket_name.to_string_lossy(), nested, "starting lebedia {}", env!("CARGO_PKG_VERSION"));
+
+    let mut state = if headless {
+        let backend = backend::headless::HeadlessBackend::new()?;
+        let mut state = State::new(
+            Backend::Headless(backend),
+            dh,
+            event_loop.handle(),
+            event_loop.get_signal(),
+            socket_name.clone(),
+            config,
+            config_path.clone(),
+            mod_override,
+        );
+        backend::headless::finish_init(&mut state)?;
+        state
+    } else if nested {
+        let (backend, winit) = backend::winit::WinitBackend::new()?;
+        let mut state = State::new(
+            Backend::Winit(backend),
+            dh,
+            event_loop.handle(),
+            event_loop.get_signal(),
+            socket_name.clone(),
+            config,
+            config_path.clone(),
+            mod_override,
+        );
+        backend::winit::finish_init(&mut state, winit, &event_loop)?;
+        state
+    } else {
+        backend::udev::init(&event_loop, dh, socket_name.clone(), config, config_path.clone())?
+    };
+
+    let animations = state.lebedia.config.animations.clone();
+    state.lebedia.animations.configure(&animations);
+
+    let ipc_path = match ipc::start(&mut state) {
+        Ok(path) => Some(path),
+        Err(err) => {
+            warn!("ipc disabled: {err:#}");
+            None
+        }
+    };
+    if let Err(err) = watch_config(&mut state) {
+        warn!("config hot-reload disabled: {err:#}");
+    }
+
+    if !nested && options.export_env {
+        export_session_env(&state);
+    }
+    if !headless {
+        xwayland::start(&mut state.lebedia);
+    }
+    let autostart = options.autostart.unwrap_or(!nested);
+    if autostart {
+        for cmd in state.lebedia.config.autostart.clone() {
+            spawn::spawn_shell(&state.lebedia, &cmd);
+        }
+    }
+
+    event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
+
+    if let Some(path) = ipc_path {
+        let _ = std::fs::remove_file(path);
+    }
+    info!("bye");
+    Ok(())
+}
+
+/// Lets D-Bus activated services and systemd user units (portals!) find this session.
+fn export_session_env(state: &State) {
+    let mut args = vec!["--systemd".to_string()];
+    for (key, value) in spawn::session_env(&state.lebedia) {
+        if matches!(
+            key.as_str(),
+            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_TYPE" | "XDG_SESSION_DESKTOP" | "DISPLAY" | "LEBEDIA_SOCKET"
+        ) {
+            args.push(format!("{key}={value}"));
+        }
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    spawn::spawn(&state.lebedia, "dbus-update-activation-environment", &args);
+}
+
+/// Reloads the config shortly after it changes on disk (editors save in several steps).
+fn watch_config(state: &mut State) -> anyhow::Result<()> {
+    use inotify::{Inotify, WatchMask};
+    let path = state.lebedia.config_path.clone();
+    let dir = path.parent().context("config path has no directory")?.to_path_buf();
+    let file_name = path.file_name().context("config path has no file name")?.to_os_string();
+    let inotify = Inotify::init()?;
+    inotify
+        .watches()
+        .add(&dir, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE)
+        .with_context(|| format!("watching {}", dir.display()))?;
+
+    let pending = std::rc::Rc::new(std::cell::Cell::new(false));
+    state
+        .lebedia
+        .loop_handle
+        .clone()
+        .insert_source(Generic::new(inotify, Interest::READ, Mode::Level), move |_, inotify, state| {
+            let mut buffer = [0u8; 4096];
+            // SAFETY: the inotify fd is never dropped while the source exists.
+            let inotify = unsafe { inotify.get_mut() };
+            let mut relevant = false;
+            while let Ok(events) = inotify.read_events(&mut buffer) {
+                let mut any = false;
+                for event in events {
+                    any = true;
+                    relevant |= event.name == Some(file_name.as_os_str());
+                }
+                if !any {
+                    break;
+                }
+            }
+            if relevant && !pending.get() {
+                pending.set(true);
+                let pending = pending.clone();
+                let _ = state.lebedia.loop_handle.insert_source(
+                    Timer::from_duration(Duration::from_millis(150)),
+                    move |_, _, state| {
+                        pending.set(false);
+                        state.reload_config();
+                        TimeoutAction::Drop
+                    },
+                );
+            }
+            Ok(PostAction::Continue)
+        })
+        .map_err(|err| anyhow::anyhow!("inserting the inotify source: {err}"))?;
+    Ok(())
+}

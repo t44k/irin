@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=lebedia (uwsm-managed)
+Comment=A Wayland compositor built around a Stage Manager-style layout
+Exec=uwsm start -e -D lebedia lebedia
+TryExec=uwsm
+DesktopNames=lebedia
+Type=Application

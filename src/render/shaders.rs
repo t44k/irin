@@ -1,0 +1,203 @@
+//! GLSL programs, compiled once per GL context.
+
+use std::rc::Rc;
+
+use smithay::backend::renderer::gles::{
+    GlesError, GlesPixelProgram, GlesRenderer, GlesTexProgram, UniformName, UniformType,
+};
+
+/// A stage thumbnail: the window texture (bound to unit 1) mapped onto a plane tilted about
+/// its horizontal axis, seen in perspective. Each fragment is inverse-projected onto the plane,
+/// which is exact per pixel, then clipped to a rounded rectangle with an optional border.
+const THUMBNAIL: &str = r#"
+precision highp float;
+varying vec2 v_coords;
+uniform float alpha;
+uniform sampler2D thumb_tex;
+uniform float tilt_sin;
+uniform float tilt_cos;
+uniform float focal;
+uniform float sx_max;
+uniform float sy_min;
+uniform float sy_range;
+uniform vec2 plane_size;
+uniform float radius;
+uniform float border_width;
+uniform vec4 border_color;
+uniform float flip_y;
+
+float rounded_alpha(vec2 p, vec2 size, float r) {
+    vec2 q = abs(p - size * 0.5) - (size * 0.5 - vec2(r));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    return clamp(0.5 - d, 0.0, 1.0);
+}
+
+void main() {
+    float sy = sy_min + v_coords.y * sy_range;
+    float yl = sy / (tilt_cos + sy * tilt_sin / focal);
+    float d = 1.0 - yl * tilt_sin / focal;
+    if (d <= 0.0) {
+        discard;
+    }
+    float u = (v_coords.x - 0.5) * 2.0 * sx_max * d + 0.5;
+    float v = yl + 0.5;
+
+    vec2 p = vec2(u, v) * plane_size;
+    float a = rounded_alpha(p, plane_size, radius);
+    if (a <= 0.0) {
+        discard;
+    }
+    vec2 tc = vec2(u, mix(v, 1.0 - v, flip_y));
+    vec4 color = texture2D(thumb_tex, clamp(tc, 0.0, 1.0));
+    if (border_width > 0.0) {
+        float inner = rounded_alpha(
+            p - vec2(border_width),
+            plane_size - vec2(2.0 * border_width),
+            max(radius - border_width, 0.0)
+        );
+        color = mix(border_color, color, inner);
+    }
+    gl_FragColor = color * (a * alpha);
+}
+"#;
+
+/// A rounded-rectangle ring (window borders), anti-aliased in physical pixels.
+const BORDER: &str = r#"
+precision highp float;
+varying vec2 v_coords;
+uniform vec2 size;
+uniform float alpha;
+uniform vec4 color;
+uniform float radius;
+uniform float thickness;
+uniform float scale;
+
+float sdf(vec2 p, vec2 half_size, float r) {
+    vec2 q = abs(p) - half_size + vec2(r);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void main() {
+    vec2 p = v_coords * size - size * 0.5;
+    float outer = sdf(p, size * 0.5, radius) * scale;
+    float inner = sdf(p, size * 0.5 - vec2(thickness), max(radius - thickness, 0.0)) * scale;
+    float a = clamp(0.5 - outer, 0.0, 1.0) * clamp(0.5 + inner, 0.0, 1.0);
+    if (a <= 0.0) {
+        discard;
+    }
+    gl_FragColor = color * (a * alpha);
+}
+"#;
+
+/// Window surfaces clipped to rounded corners. `geo` maps texture coordinates to the window
+/// geometry in logical pixels.
+const CLIPPED_SURFACE: &str = r#"
+#version 100
+
+//_DEFINES_
+
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+
+precision highp float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+
+uniform float alpha;
+varying vec2 v_coords;
+
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+
+uniform mat3 input_to_geo;
+uniform vec2 geo_size;
+uniform float radius;
+uniform float scale;
+
+void main() {
+    vec3 coords_geo = input_to_geo * vec3(v_coords, 1.0);
+    vec2 p = coords_geo.xy * geo_size;
+    vec2 q = abs(p - geo_size * 0.5) - (geo_size * 0.5 - vec2(radius));
+    float d = (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius) * scale;
+    float clip = clamp(0.5 - d, 0.0, 1.0);
+
+    vec4 color = texture2D(tex, v_coords);
+#if defined(NO_ALPHA)
+    color = vec4(color.rgb, 1.0);
+#endif
+    color = color * alpha * clip;
+
+#if defined(DEBUG_FLAGS)
+    if (tint == 1.0)
+        color = vec4(0.0, 0.2, 0.0, 0.2) + color * 0.8;
+#endif
+    gl_FragColor = color;
+}
+"#;
+
+pub struct Shaders {
+    pub thumbnail: GlesPixelProgram,
+    pub border: GlesPixelProgram,
+    pub clipped_surface: GlesTexProgram,
+}
+
+impl Shaders {
+    fn compile(renderer: &mut GlesRenderer) -> Result<Shaders, GlesError> {
+        let f = |name| UniformName::new(name, UniformType::_1f);
+        let thumbnail = renderer.compile_custom_pixel_shader(
+            THUMBNAIL,
+            &[
+                UniformName::new("thumb_tex", UniformType::_1i),
+                f("tilt_sin"),
+                f("tilt_cos"),
+                f("focal"),
+                f("sx_max"),
+                f("sy_min"),
+                f("sy_range"),
+                UniformName::new("plane_size", UniformType::_2f),
+                f("radius"),
+                f("border_width"),
+                UniformName::new("border_color", UniformType::_4f),
+                f("flip_y"),
+            ],
+        )?;
+        let border = renderer.compile_custom_pixel_shader(
+            BORDER,
+            &[UniformName::new("color", UniformType::_4f), f("radius"), f("thickness"), f("scale")],
+        )?;
+        let clipped_surface = renderer.compile_custom_texture_shader(
+            CLIPPED_SURFACE,
+            &[
+                UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                UniformName::new("geo_size", UniformType::_2f),
+                f("radius"),
+                f("scale"),
+            ],
+        )?;
+        Ok(Shaders { thumbnail, border, clipped_surface })
+    }
+
+    /// The programs for this renderer's GL context, compiled on first use.
+    pub fn get(renderer: &mut GlesRenderer) -> Option<Rc<Shaders>> {
+        if let Some(shaders) = renderer.egl_context().user_data().get::<Rc<Shaders>>() {
+            return Some(shaders.clone());
+        }
+        match Shaders::compile(renderer) {
+            Ok(shaders) => {
+                let shaders = Rc::new(shaders);
+                let stored = shaders.clone();
+                renderer.egl_context().user_data().insert_if_missing(move || stored);
+                Some(shaders)
+            }
+            Err(err) => {
+                tracing::error!("failed to compile shaders: {err:?}");
+                None
+            }
+        }
+    }
+}

@@ -1,0 +1,797 @@
+//! `~/.config/lebedia/config.toml`.
+
+pub mod action;
+pub mod keys;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use regex::Regex;
+use serde::Deserialize;
+
+pub use action::Action;
+use keys::{ButtonCombo, KeyCombo, ModKey, parse_button_combo, parse_key_combo};
+
+pub const DEFAULT_CONFIG: &str = include_str!("../../resources/default-config.toml");
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub autostart: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub general: General,
+    pub input: Input,
+    pub gesture: Vec<GestureConfig>,
+    pub output: Vec<OutputConfig>,
+    pub layout: LayoutConfig,
+    pub decoration: Decoration,
+    pub animations: Animations,
+    pub special: Vec<SpecialConfig>,
+    pub xwayland: Xwayland,
+    pub clipboard: Clipboard,
+    pub binds: BTreeMap<String, BindValue>,
+    pub mouse_binds: BTreeMap<String, String>,
+    pub window_rule: Vec<WindowRuleConfig>,
+
+    #[serde(skip)]
+    pub compiled: Compiled,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            autostart: Vec::new(),
+            env: BTreeMap::new(),
+            general: General::default(),
+            input: Input::default(),
+            gesture: Vec::new(),
+            output: Vec::new(),
+            layout: LayoutConfig::default(),
+            decoration: Decoration::default(),
+            animations: Animations::default(),
+            special: Vec::new(),
+            xwayland: Xwayland::default(),
+            clipboard: Clipboard::default(),
+            binds: BTreeMap::new(),
+            mouse_binds: BTreeMap::new(),
+            window_rule: Vec::new(),
+            compiled: Compiled::default(),
+        }
+    }
+}
+
+/// Binds, rules and gestures parsed into their runtime form.
+#[derive(Debug, Clone, Default)]
+pub struct Compiled {
+    pub binds: Vec<KeyBind>,
+    pub mouse_binds: Vec<MouseBind>,
+    pub rules: Vec<WindowRule>,
+    pub gestures: Vec<Gesture>,
+    pub mod_key: Option<ModKey>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct General {
+    #[serde(rename = "mod")]
+    pub mod_key: String,
+    pub focus_follows_mouse: bool,
+    /// Whether apps may maximize themselves (the `maximize` action always works).
+    pub allow_client_maximize: bool,
+    pub cursor_theme: String,
+    pub cursor_size: u32,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        General {
+            mod_key: "Super".into(),
+            focus_follows_mouse: false,
+            allow_client_maximize: false,
+            cursor_theme: String::new(),
+            cursor_size: 24,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Input {
+    pub keyboard: Keyboard,
+    pub pointer: PointerSettings,
+    pub touchpad: TouchpadSettings,
+    pub device: Vec<DeviceConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keyboard {
+    pub layout: String,
+    pub variant: String,
+    pub options: String,
+    pub model: String,
+    pub rules: String,
+    pub repeat_rate: i32,
+    pub repeat_delay: i32,
+    pub numlock: bool,
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        Keyboard {
+            layout: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            model: String::new(),
+            rules: String::new(),
+            repeat_rate: 25,
+            repeat_delay: 600,
+            numlock: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccelProfile {
+    Flat,
+    Adaptive,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PointerSettings {
+    pub accel_profile: Option<AccelProfile>,
+    pub accel_speed: Option<f64>,
+    pub natural_scroll: Option<bool>,
+    pub left_handed: Option<bool>,
+    pub middle_emulation: Option<bool>,
+    pub scroll_factor: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TouchpadSettings {
+    pub accel_profile: Option<AccelProfile>,
+    pub accel_speed: Option<f64>,
+    pub natural_scroll: Option<bool>,
+    pub left_handed: Option<bool>,
+    pub middle_emulation: Option<bool>,
+    pub scroll_factor: Option<f64>,
+    pub tap: Option<bool>,
+    pub tap_and_drag: Option<bool>,
+    pub drag_lock: Option<bool>,
+    pub dwt: Option<bool>,
+    /// "button-areas" or "clickfinger".
+    pub click_method: Option<String>,
+    /// "lrm" or "lmr".
+    pub tap_button_map: Option<String>,
+    pub disabled_while_typing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeviceConfig {
+    /// libinput device name, compared case-insensitively with spaces and dashes treated alike.
+    pub name: String,
+    pub accel_profile: Option<AccelProfile>,
+    pub accel_speed: Option<f64>,
+    pub natural_scroll: Option<bool>,
+    pub left_handed: Option<bool>,
+    pub scroll_factor: Option<f64>,
+    pub enabled: Option<bool>,
+}
+
+impl DeviceConfig {
+    pub fn matches(&self, device_name: &str) -> bool {
+        normalize_device_name(&self.name) == normalize_device_name(device_name)
+    }
+}
+
+pub fn normalize_device_name(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace([' ', '_'], "-")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GestureDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Shorthand: left runs `<action> next`, right runs `<action> prev`.
+    Horizontal,
+    /// Shorthand: up runs `<action> next`, down runs `<action> prev`.
+    Vertical,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GestureConfig {
+    pub fingers: u32,
+    pub direction: GestureDirection,
+    pub action: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Gesture {
+    pub fingers: u32,
+    pub direction: action::Direction,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OutputConfig {
+    /// Connector name (`eDP-1`) or `desc:<text>` matched against "<make> <model> <serial>".
+    #[serde(rename = "match")]
+    pub match_: String,
+    /// `WIDTHxHEIGHT[@REFRESH]` or `preferred`.
+    pub mode: Option<String>,
+    pub scale: Option<f64>,
+    pub position: Option<[i32; 2]>,
+    /// normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270.
+    pub transform: Option<String>,
+    pub enabled: Option<bool>,
+    pub vrr: Option<bool>,
+}
+
+impl OutputConfig {
+    pub fn matches(&self, connector: &str, description: &str) -> bool {
+        match self.match_.strip_prefix("desc:") {
+            Some(desc) => description.to_lowercase().contains(&desc.trim().to_lowercase()),
+            None => self.match_ == connector,
+        }
+    }
+
+    pub fn parsed_mode(&self) -> Option<(i32, i32, Option<f64>)> {
+        let mode = self.mode.as_deref()?;
+        if mode == "preferred" {
+            return None;
+        }
+        let (size, refresh) = match mode.split_once('@') {
+            Some((size, refresh)) => (size, refresh.trim_end_matches("Hz").parse().ok()),
+            None => (mode, None),
+        };
+        let (w, h) = size.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?, refresh))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LayoutConfig {
+    pub default: String,
+    pub gaps_out: f64,
+    pub stage: StageConfig,
+}
+
+impl Default for LayoutConfig {
+    fn default() -> Self {
+        LayoutConfig {
+            default: "stage".into(),
+            gaps_out: 8.0,
+            stage: StageConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StageConfig {
+    /// Strip width as a fraction of the work area.
+    pub strip_width: f64,
+    pub strip_margin: f64,
+    pub thumb_spacing: f64,
+    pub thumb_rounding: f64,
+    /// Maximum cover-flow tilt in degrees.
+    pub max_tilt: f64,
+    /// Focal length in units of the upright thumbnail height.
+    pub perspective: f64,
+    /// Upper bound for live thumbnail refreshes per second.
+    pub thumbnail_fps: u32,
+}
+
+impl Default for StageConfig {
+    fn default() -> Self {
+        StageConfig {
+            strip_width: 0.18,
+            strip_margin: 14.0,
+            thumb_spacing: 18.0,
+            thumb_rounding: 6.0,
+            max_tilt: 82.0,
+            perspective: 4.0,
+            thumbnail_fps: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Decoration {
+    pub border_width: f64,
+    pub active_border: Color,
+    pub inactive_border: Color,
+    pub corner_radius: f64,
+    pub dim_special: f32,
+    pub background: Color,
+}
+
+impl Default for Decoration {
+    fn default() -> Self {
+        Decoration {
+            border_width: 2.0,
+            active_border: Color([0.77, 0.65, 0.91, 1.0]),
+            inactive_border: Color([0.27, 0.28, 0.35, 1.0]),
+            corner_radius: 10.0,
+            dim_special: 0.3,
+            background: Color([0.07, 0.07, 0.09, 1.0]),
+        }
+    }
+}
+
+/// Straight-alpha RGBA in 0..1, written as `#rrggbb` or `#rrggbbaa`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Color(pub [f32; 4]);
+
+impl Color {
+    /// Premultiplied components, as smithay's renderer expects.
+    pub fn premultiplied(self) -> [f32; 4] {
+        let [r, g, b, a] = self.0;
+        [r * a, g * a, b * a, a]
+    }
+}
+
+impl TryFrom<String> for Color {
+    type Error = anyhow::Error;
+
+    fn try_from(s: String) -> anyhow::Result<Self> {
+        let hex = s.trim().trim_start_matches('#');
+        let byte = |i: usize| -> anyhow::Result<f32> {
+            let v = u8::from_str_radix(&hex[i..i + 2], 16).with_context(|| format!("bad color `{s}`"))?;
+            Ok(f32::from(v) / 255.0)
+        };
+        match hex.len() {
+            6 => Ok(Color([byte(0)?, byte(2)?, byte(4)?, 1.0])),
+            8 => Ok(Color([byte(0)?, byte(2)?, byte(4)?, byte(6)?])),
+            _ => bail!("bad color `{s}`, expected #rrggbb or #rrggbbaa"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Animations {
+    pub enabled: bool,
+    pub curves: BTreeMap<String, CurveConfig>,
+    pub windows: AnimConfig,
+    pub workspaces: AnimConfig,
+    pub special: AnimConfig,
+    pub stage: AnimConfig,
+}
+
+impl Default for Animations {
+    fn default() -> Self {
+        let mut curves = BTreeMap::new();
+        curves.insert("quick".into(), CurveConfig::Bezier { bezier: [0.15, 0.0, 0.1, 1.0] });
+        curves.insert(
+            "easy".into(),
+            CurveConfig::Spring { spring: SpringConfig { mass: 1.0, stiffness: 2000.0, damping: 70.0 } },
+        );
+        Animations {
+            enabled: true,
+            curves,
+            windows: AnimConfig { curve: "easy".into(), ms: 150 },
+            workspaces: AnimConfig { curve: "quick".into(), ms: 250 },
+            special: AnimConfig { curve: "quick".into(), ms: 100 },
+            stage: AnimConfig { curve: "easy".into(), ms: 200 },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimConfig {
+    pub curve: String,
+    pub ms: u32,
+}
+
+impl Default for AnimConfig {
+    fn default() -> Self {
+        AnimConfig { curve: "quick".into(), ms: 200 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CurveConfig {
+    Bezier { bezier: [f64; 4] },
+    Spring { spring: SpringConfig },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpringConfig {
+    pub mass: f64,
+    pub stiffness: f64,
+    pub damping: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpecialConfig {
+    pub name: String,
+    /// Command spawned (into this special workspace) when it is shown while empty.
+    pub spawn_on_empty: Option<String>,
+    /// Fraction of the work area height the workspace covers, anchored at the top.
+    pub height: f64,
+    pub gaps: Option<f64>,
+    pub border: bool,
+    pub dim: Option<f32>,
+}
+
+impl Default for SpecialConfig {
+    fn default() -> Self {
+        SpecialConfig {
+            name: action::DEFAULT_SPECIAL.into(),
+            spawn_on_empty: None,
+            height: 1.0,
+            gaps: None,
+            border: true,
+            dim: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Xwayland {
+    pub enabled: bool,
+    pub path: String,
+}
+
+impl Default for Xwayland {
+    fn default() -> Self {
+        Xwayland { enabled: true, path: "xwayland-satellite".into() }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clipboard {
+    /// App ids that get Ctrl+Shift+key instead of Ctrl+key from `send-shortcut`.
+    pub terminals: Vec<String>,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Clipboard {
+            terminals: [
+                "Alacritty",
+                "kitty",
+                "com.mitchellh.ghostty",
+                "org.kde.konsole",
+                "org.gnome.Terminal",
+                "foot",
+            ]
+            .map(String::from)
+            .to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum BindValue {
+    Action(String),
+    Table {
+        action: String,
+        #[serde(default)]
+        repeat: bool,
+        #[serde(default)]
+        locked: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyBind {
+    pub combo: KeyCombo,
+    pub action: Action,
+    pub repeat: bool,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MouseBind {
+    pub combo: ButtonCombo,
+    pub action: Action,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowRuleConfig {
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    /// A workspace number, `special` or `special:<name>`.
+    pub workspace: Option<String>,
+    pub silent: bool,
+    pub floating: Option<bool>,
+    pub size: Option<[i32; 2]>,
+    pub fullscreen: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleWorkspace {
+    Index(u32),
+    Special(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowRule {
+    pub app_id: Option<Regex>,
+    pub title: Option<Regex>,
+    pub workspace: Option<RuleWorkspace>,
+    pub silent: bool,
+    pub floating: Option<bool>,
+    pub size: Option<[i32; 2]>,
+    pub fullscreen: Option<bool>,
+}
+
+impl WindowRule {
+    pub fn matches(&self, app_id: &str, title: &str) -> bool {
+        self.app_id.as_ref().is_none_or(|re| re.is_match(app_id))
+            && self.title.as_ref().is_none_or(|re| re.is_match(title))
+    }
+}
+
+impl Config {
+    /// Parses and validates a config. `mod_override` replaces `general.mod` (the nested backend
+    /// uses Alt so the host compositor doesn't swallow the binds).
+    pub fn parse(text: &str, mod_override: Option<ModKey>) -> anyhow::Result<Config> {
+        let mut config: Config = toml::from_str(text)?;
+        config.compile(mod_override)?;
+        Ok(config)
+    }
+
+    pub fn load(path: &Path, mod_override: Option<ModKey>) -> anyhow::Result<Config> {
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Config::parse(&text, mod_override).with_context(|| format!("in {}", path.display()))
+    }
+
+    fn compile(&mut self, mod_override: Option<ModKey>) -> anyhow::Result<()> {
+        let mod_key = match mod_override {
+            Some(key) => key,
+            None => ModKey::parse(&self.general.mod_key).context("general.mod")?,
+        };
+
+        let mut binds = Vec::new();
+        for (combo, value) in &self.binds {
+            let (action, repeat, locked) = match value {
+                BindValue::Action(action) => (action.as_str(), false, false),
+                BindValue::Table { action, repeat, locked } => (action.as_str(), *repeat, *locked),
+            };
+            let combo = parse_key_combo(combo, mod_key).with_context(|| format!("bind `{combo}`"))?;
+            let action = Action::parse(action).with_context(|| format!("bind `{combo:?}`"))?;
+            if let Some(dup) = binds.iter().find(|b: &&KeyBind| b.combo == combo) {
+                bail!("two binds for the same keys: {:?} and {:?}", dup.action, action);
+            }
+            binds.push(KeyBind { combo, action, repeat, locked });
+        }
+
+        let mut mouse_binds = Vec::new();
+        for (combo, action) in &self.mouse_binds {
+            let combo_parsed =
+                parse_button_combo(combo, mod_key).with_context(|| format!("mouse bind `{combo}`"))?;
+            let action = Action::parse(action).with_context(|| format!("mouse bind `{combo}`"))?;
+            mouse_binds.push(MouseBind { combo: combo_parsed, action });
+        }
+
+        let mut rules = Vec::new();
+        for rule in &self.window_rule {
+            let regex = |re: &Option<String>| -> anyhow::Result<Option<Regex>> {
+                re.as_deref()
+                    .map(|re| Regex::new(re).with_context(|| format!("window rule regex `{re}`")))
+                    .transpose()
+            };
+            let workspace = match rule.workspace.as_deref() {
+                None => None,
+                Some("special") => Some(RuleWorkspace::Special(action::DEFAULT_SPECIAL.into())),
+                Some(ws) => match ws.strip_prefix("special:") {
+                    Some(name) => Some(RuleWorkspace::Special(name.into())),
+                    None => Some(RuleWorkspace::Index(
+                        ws.parse().with_context(|| format!("window rule workspace `{ws}`"))?,
+                    )),
+                },
+            };
+            rules.push(WindowRule {
+                app_id: regex(&rule.app_id)?,
+                title: regex(&rule.title)?,
+                workspace,
+                silent: rule.silent,
+                floating: rule.floating,
+                size: rule.size,
+                fullscreen: rule.fullscreen,
+            });
+        }
+
+        let mut gestures = Vec::new();
+        for g in &self.gesture {
+            use action::Direction as D;
+            let mut push = |direction, action: &str| -> anyhow::Result<()> {
+                let action = Action::parse(action).with_context(|| format!("gesture `{}`", g.action))?;
+                gestures.push(Gesture { fingers: g.fingers, direction, action });
+                Ok(())
+            };
+            match g.direction {
+                GestureDirection::Left => push(D::Left, &g.action)?,
+                GestureDirection::Right => push(D::Right, &g.action)?,
+                GestureDirection::Up => push(D::Up, &g.action)?,
+                GestureDirection::Down => push(D::Down, &g.action)?,
+                GestureDirection::Horizontal => {
+                    push(D::Left, &format!("{} next", g.action))?;
+                    push(D::Right, &format!("{} prev", g.action))?;
+                }
+                GestureDirection::Vertical => {
+                    push(D::Up, &format!("{} next", g.action))?;
+                    push(D::Down, &format!("{} prev", g.action))?;
+                }
+            }
+        }
+
+        for special in &self.special {
+            if !(0.05..=1.0).contains(&special.height) {
+                bail!("special `{}`: height must be within 0.05..=1.0", special.name);
+            }
+        }
+        let stage = &self.layout.stage;
+        if !(0.05..=0.5).contains(&stage.strip_width) {
+            bail!("layout.stage.strip_width must be within 0.05..=0.5");
+        }
+        if !(0.0..89.0).contains(&stage.max_tilt) {
+            bail!("layout.stage.max_tilt must be within 0..89 degrees");
+        }
+        if stage.perspective <= 0.5 {
+            bail!("layout.stage.perspective must be greater than 0.5");
+        }
+        for name in [
+            &self.animations.windows.curve,
+            &self.animations.workspaces.curve,
+            &self.animations.special.curve,
+            &self.animations.stage.curve,
+        ] {
+            if !self.animations.curves.contains_key(name) {
+                bail!("animations: unknown curve `{name}`");
+            }
+        }
+
+        self.compiled = Compiled { binds, mouse_binds, rules, gestures, mod_key: Some(mod_key) };
+        Ok(())
+    }
+
+    pub fn special(&self, name: &str) -> SpecialConfig {
+        self.special
+            .iter()
+            .find(|s| s.name == name)
+            .cloned()
+            .unwrap_or_else(|| SpecialConfig { name: name.to_string(), ..SpecialConfig::default() })
+    }
+
+    pub fn output_config(&self, connector: &str, description: &str) -> Option<&OutputConfig> {
+        self.output.iter().find(|o| o.matches(connector, description))
+    }
+}
+
+/// `$XDG_CONFIG_HOME/lebedia/config.toml`.
+pub fn default_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME").unwrap_or_default();
+            PathBuf::from(home).join(".config")
+        });
+    base.join("lebedia").join("config.toml")
+}
+
+/// Writes the default config if none exists yet.
+pub fn ensure_exists(path: &Path) {
+    if path.exists() {
+        return;
+    }
+    if let Some(dir) = path.parent()
+        && let Err(err) = std::fs::create_dir_all(dir)
+    {
+        tracing::warn!("couldn't create {}: {err}", dir.display());
+        return;
+    }
+    match std::fs::write(path, DEFAULT_CONFIG) {
+        Ok(()) => tracing::info!("wrote default config to {}", path.display()),
+        Err(err) => tracing::warn!("couldn't write default config to {}: {err}", path.display()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_parses() {
+        let config = Config::parse(DEFAULT_CONFIG, None).unwrap();
+        assert!(!config.compiled.binds.is_empty());
+        assert!(config.compiled.binds.iter().any(|b| b.action == Action::Spawn("alacritty".into())));
+        assert_eq!(config.compiled.mod_key, Some(ModKey::Super));
+    }
+
+    #[test]
+    fn mod_override_applies() {
+        let config = Config::parse(DEFAULT_CONFIG, Some(ModKey::Alt)).unwrap();
+        let close = config.compiled.binds.iter().find(|b| b.action == Action::Close).unwrap();
+        assert!(close.combo.mods.alt && !close.combo.mods.logo);
+    }
+
+    #[test]
+    fn empty_config_is_valid() {
+        let config = Config::parse("", None).unwrap();
+        assert!(config.compiled.binds.is_empty());
+        assert_eq!(config.layout.stage, StageConfig::default());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        assert!(Config::parse("[general]\nfocus_follows_mice = true\n", None).is_err());
+    }
+
+    #[test]
+    fn bind_tables_and_rules() {
+        let config = Config::parse(
+            r##"
+            [binds]
+            "XF86AudioRaiseVolume" = { action = "spawn noctalia msg volume-up", repeat = true, locked = true }
+            [[window_rule]]
+            app_id = "^([Ss]lack)$"
+            workspace = "special"
+            silent = true
+            "##,
+            None,
+        )
+        .unwrap();
+        let bind = &config.compiled.binds[0];
+        assert!(bind.repeat && bind.locked);
+        let rule = &config.compiled.rules[0];
+        assert!(rule.matches("Slack", "anything"));
+        assert!(!rule.matches("slacker", ""));
+        assert_eq!(rule.workspace, Some(RuleWorkspace::Special("special".into())));
+    }
+
+    #[test]
+    fn colors_parse() {
+        assert_eq!(Color::try_from("#ff0000".to_string()).unwrap().0, [1.0, 0.0, 0.0, 1.0]);
+        assert!(Color::try_from("#ff00".to_string()).is_err());
+    }
+
+    #[test]
+    fn output_matching() {
+        let out = OutputConfig { match_: "desc:Microstep MAG342CQRV".into(), ..Default::default() };
+        assert!(out.matches("DP-3", "Microstep MAG342CQRV DB6H070B00564"));
+        assert!(!out.matches("DP-3", "BOE 0x0BCA"));
+        let out = OutputConfig { match_: "eDP-1".into(), mode: Some("2880x1800@120".into()), ..Default::default() };
+        assert!(out.matches("eDP-1", ""));
+        assert_eq!(out.parsed_mode(), Some((2880, 1800, Some(120.0))));
+    }
+
+    #[test]
+    fn gestures_expand_shorthands() {
+        let config = Config::parse(
+            "[[gesture]]\nfingers = 4\ndirection = \"horizontal\"\naction = \"workspace\"\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.compiled.gestures.len(), 2);
+        assert_eq!(
+            config.compiled.gestures[0].action,
+            Action::Workspace(action::WorkspaceTarget::Next)
+        );
+    }
+}

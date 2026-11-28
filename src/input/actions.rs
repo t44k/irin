@@ -1,0 +1,127 @@
+use smithay::backend::input::InputTime;
+use smithay::input::keyboard::Keysym;
+
+use crate::config::Action;
+use crate::config::action::{Direction, Shortcut, Toggle, WorkspaceTarget};
+use crate::state::State;
+use crate::wm::{WorkspaceId, WorkspaceKind};
+
+impl State {
+    pub fn do_action(&mut self, action: Action, time: InputTime) {
+        tracing::debug!(?action, "action");
+        let lb = &mut self.lebedia;
+        if lb.is_locked() && !matches!(action, Action::Spawn(_) | Action::Dpms(_) | Action::Quit) {
+            return;
+        }
+        match action {
+            Action::Spawn(cmd) => crate::spawn::spawn_shell(lb, &cmd),
+            Action::Close => {
+                if let Some(id) = lb.focused_window() {
+                    lb.close_window(id);
+                }
+            }
+            Action::Quit => {
+                tracing::info!("quitting");
+                lb.loop_signal.stop();
+            }
+            Action::Reload => self.reload_config(),
+            Action::Focus(Direction::Up) => lb.focus_cycle(false),
+            Action::Focus(Direction::Down) => lb.focus_cycle(true),
+            Action::Focus(dir @ (Direction::Left | Direction::Right)) => {
+                lb.focus_output(&crate::config::action::OutputTarget::Dir(dir))
+            }
+            Action::FocusNext => lb.focus_cycle(true),
+            Action::FocusPrev => lb.focus_cycle(false),
+            Action::Move(dir) => lb.move_focused(dir),
+            Action::Workspace(target) => lb.workspace_action(&target),
+            Action::MoveToWorkspace { target, silent } => {
+                if let Some(id) = lb.focused_window()
+                    && let Some(ws) = self.resolve_workspace(&target)
+                {
+                    self.lebedia.move_window_to_workspace(id, ws, silent);
+                }
+            }
+            Action::ToggleSpecial(name) => lb.toggle_special(&name),
+            Action::MoveToSpecial(name) => {
+                if let Some(id) = lb.focused_window() {
+                    let ws = lb.special_workspace(&name);
+                    let already_there = lb.window(id).is_some_and(|w| w.workspace == ws);
+                    if already_there {
+                        // Moving out of the special workspace sends it back to the regular one.
+                        if let Some(output) = lb.active_output()
+                            && let Some(regular) = lb.output_state(&output).map(|o| o.workspace)
+                        {
+                            lb.move_window_to_workspace(id, regular, true);
+                        }
+                    } else {
+                        lb.move_window_to_workspace(id, ws, true);
+                    }
+                }
+            }
+            Action::Stage(cmd) => lb.stage_cmd(cmd),
+            Action::Fullscreen => {
+                if let Some(id) = lb.focused_window() {
+                    let fullscreen = lb.window(id).is_some_and(|w| w.fullscreen);
+                    lb.set_fullscreen(id, !fullscreen);
+                }
+            }
+            Action::Maximize => {
+                if let Some(id) = lb.focused_window() {
+                    let maximized = lb.window(id).is_some_and(|w| w.maximized);
+                    lb.set_maximized(id, !maximized);
+                }
+            }
+            Action::ToggleFloating => {
+                if let Some(id) = lb.focused_window() {
+                    lb.toggle_floating(id);
+                }
+            }
+            Action::FocusOutput(target) => lb.focus_output(&target),
+            Action::MoveToOutput(target) => lb.move_to_output(&target),
+            Action::SendShortcut(shortcut) => {
+                let sym = match shortcut {
+                    Shortcut::Copy => Keysym::c,
+                    Shortcut::Cut => Keysym::x,
+                    Shortcut::Paste => Keysym::v,
+                };
+                let terminal = lb
+                    .focused_window()
+                    .and_then(|id| lb.window(id))
+                    .is_some_and(|w| lb.config.clipboard.terminals.iter().any(|t| *t == w.app_id));
+                self.send_shortcut(sym, terminal, time);
+            }
+            Action::Dpms(toggle) => {
+                let on = match toggle {
+                    Toggle::On => true,
+                    Toggle::Off => false,
+                    Toggle::Toggle => !lb.monitors_active,
+                };
+                lb.monitors_active = on;
+                self.backend.set_monitors_active(on);
+                if on {
+                    self.lebedia.queue_redraw_all();
+                }
+            }
+            Action::MoveWindow | Action::ResizeWindow => (),
+        }
+        self.apply_pending_focus();
+        self.apply_pending_warp();
+    }
+
+    fn resolve_workspace(&mut self, target: &WorkspaceTarget) -> Option<WorkspaceId> {
+        let lb = &mut self.lebedia;
+        let output = lb.active_output()?;
+        let current = lb.output_state(&output)?.workspace;
+        let index = match lb.workspace(current).map(|w| &w.kind) {
+            Some(WorkspaceKind::Regular(i)) => *i,
+            _ => 1,
+        };
+        Some(match target {
+            WorkspaceTarget::Index(i) => lb.regular_workspace(*i),
+            WorkspaceTarget::Next => lb.regular_workspace(index + 1),
+            WorkspaceTarget::Prev if index > 1 => lb.regular_workspace(index - 1),
+            WorkspaceTarget::Prev => return None,
+            WorkspaceTarget::Back => lb.output_state(&output)?.previous_workspace?,
+        })
+    }
+}

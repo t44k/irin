@@ -1,0 +1,172 @@
+use std::time::Duration;
+
+use smithay::backend::input::{Event, InputBackend, InputTime, KeyState, KeyboardKeyEvent};
+use smithay::input::keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState, XkbConfig};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::utils::SERIAL_COUNTER;
+use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat;
+
+use super::KeyRepeat;
+use crate::config::Action;
+use crate::config::keys::Mods;
+use crate::state::{Lebedia, State};
+
+pub enum KeyAction {
+    Bind { action: Action, repeat: bool },
+    ChangeVt(i32),
+}
+
+impl State {
+    pub(super) fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
+        let keycode = event.key_code();
+        let key_state = event.state();
+        let time = event.time();
+        self.restore_physical_keymap();
+
+        if self.lebedia.key_repeat.as_ref().is_some_and(|r| key_state == KeyState::Released && r.keycode == keycode)
+            || key_state == KeyState::Pressed
+        {
+            self.cancel_key_repeat();
+        }
+
+        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
+        let serial = SERIAL_COUNTER.next_serial();
+        let result = keyboard.input(self, keycode, key_state, serial, time, |state, mods, handle| {
+            state.lebedia.filter_key(keycode, key_state, mods, &handle)
+        });
+        match result {
+            Some(Some(KeyAction::Bind { action, repeat })) => {
+                if repeat {
+                    self.start_key_repeat(keycode, action.clone());
+                }
+                self.do_action(action, time);
+            }
+            Some(Some(KeyAction::ChangeVt(vt))) => self.backend.change_vt(vt),
+            _ => (),
+        }
+    }
+
+    /// A virtual keyboard may have swapped the seat keymap; physical keys bring ours back.
+    fn restore_physical_keymap(&mut self) {
+        if !self.lebedia.virtual_keymap_active {
+            return;
+        }
+        self.lebedia.virtual_keymap_active = false;
+        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
+        let kb = self.lebedia.config.input.keyboard.clone();
+        let config = XkbConfig {
+            rules: &kb.rules,
+            model: &kb.model,
+            layout: &kb.layout,
+            variant: &kb.variant,
+            options: (!kb.options.is_empty()).then(|| kb.options.clone()),
+        };
+        if let Err(err) = keyboard.set_xkb_config(self, config) {
+            tracing::warn!("failed to restore keymap: {err:?}");
+        }
+    }
+
+    fn start_key_repeat(&mut self, keycode: Keycode, action: Action) {
+        let kb = &self.lebedia.config.input.keyboard;
+        let delay = Duration::from_millis(kb.repeat_delay.max(1) as u64);
+        let interval = Duration::from_secs_f64(1.0 / f64::from(kb.repeat_rate.max(1)));
+        let token = self
+            .lebedia
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                state.do_action(action.clone(), InputTime::now());
+                TimeoutAction::ToDuration(interval)
+            })
+            .expect("inserting a timer");
+        self.lebedia.key_repeat = Some(KeyRepeat { keycode, token });
+    }
+
+    fn cancel_key_repeat(&mut self) {
+        if let Some(repeat) = self.lebedia.key_repeat.take() {
+            self.lebedia.loop_handle.remove(repeat.token);
+        }
+    }
+
+    /// Sends Ctrl+`sym` (Ctrl+Shift+`sym` with `shift`) to the focused client as a full key tap,
+    /// whatever modifiers are physically held. The release goes out right away with the real
+    /// modifiers restored, so nothing is left looking pressed to the client.
+    pub fn send_shortcut(&mut self, sym: Keysym, shift: bool, time: InputTime) {
+        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
+        let keycode = keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            let layout = xkb.active_layout();
+            (8..256u32)
+                .map(Keycode::new)
+                .find(|&code| xkb.raw_syms_for_key_in_layout(code, layout).contains(&sym))
+        });
+        let Some(keycode) = keycode else {
+            tracing::warn!("no key produces {sym:?} in the current keymap");
+            return;
+        };
+        let real = keyboard.modifier_state();
+        let mut fake = real;
+        fake.ctrl = true;
+        fake.shift = shift;
+        fake.alt = false;
+        fake.logo = false;
+        keyboard.set_modifier_state(fake);
+        keyboard.input_forward(self, keycode, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, true);
+        keyboard.set_modifier_state(real);
+        keyboard.input_forward(self, keycode, KeyState::Released, SERIAL_COUNTER.next_serial(), time, true);
+    }
+}
+
+impl Lebedia {
+    fn filter_key(
+        &mut self,
+        keycode: Keycode,
+        key_state: KeyState,
+        mods: &ModifiersState,
+        handle: &KeysymHandle<'_>,
+    ) -> FilterResult<Option<KeyAction>> {
+        if key_state == KeyState::Released {
+            if self.suppressed_keys.remove(&keycode) {
+                return FilterResult::Intercept(None);
+            }
+            return FilterResult::Forward;
+        }
+
+        let modified = handle.modified_sym().raw();
+        if (Keysym::XF86_Switch_VT_1.raw()..=Keysym::XF86_Switch_VT_12.raw()).contains(&modified) {
+            self.suppressed_keys.insert(keycode);
+            let vt = (modified - Keysym::XF86_Switch_VT_1.raw() + 1) as i32;
+            return FilterResult::Intercept(Some(KeyAction::ChangeVt(vt)));
+        }
+
+        let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
+            return FilterResult::Forward;
+        };
+        let mods = Mods::from_state(mods);
+        let locked = self.is_locked();
+        let inhibited = !locked && self.shortcuts_inhibited();
+        for bind in &self.config.compiled.binds {
+            if bind.combo.mods != mods || bind.combo.key != sym {
+                continue;
+            }
+            if (locked && !bind.locked) || inhibited {
+                break;
+            }
+            self.suppressed_keys.insert(keycode);
+            return FilterResult::Intercept(Some(KeyAction::Bind {
+                action: bind.action.clone(),
+                repeat: bind.repeat,
+            }));
+        }
+        FilterResult::Forward
+    }
+
+    /// Whether the focused surface asked to receive compositor shortcuts itself (VMs, remote
+    /// desktops).
+    fn shortcuts_inhibited(&self) -> bool {
+        let Some(keyboard) = self.seat.get_keyboard() else { return false };
+        let Some(surface) = keyboard.current_focus() else { return false };
+        self.seat
+            .keyboard_shortcuts_inhibitor_for_surface(&surface)
+            .is_some_and(|inhibitor| inhibitor.is_active())
+    }
+}

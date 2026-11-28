@@ -1,0 +1,789 @@
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use smithay::backend::renderer::element::RenderElementStates;
+use smithay::desktop::utils::{
+    OutputPresentationFeedback, surface_presentation_feedback_flags_from_states,
+    surface_primary_scanout_output, take_presentation_feedback_surface_tree,
+    update_surface_primary_scanout_output,
+};
+use smithay::desktop::{PopupManager, layer_map_for_output};
+use smithay::input::keyboard::{Keycode, XkbConfig};
+use smithay::input::pointer::CursorImageStatus;
+use smithay::input::{Seat, SeatState};
+use smithay::output::Output;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay::reexports::calloop::{LoopHandle, LoopSignal};
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use smithay::utils::{Clock, Logical, Monotonic, Point, Serial};
+use smithay::wayland::dmabuf::DmabufState;
+use smithay::wayland::image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState, ToplevelCaptureSourceState};
+use smithay::wayland::image_copy_capture::ImageCopyCaptureState;
+use smithay::wayland::compositor::{CompositorClientState, CompositorState, SurfaceData};
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
+use smithay::wayland::foreign_toplevel_list::ForeignToplevelListState;
+use smithay::wayland::fractional_scale::{FractionalScaleManagerState, with_fractional_scale};
+use smithay::wayland::idle_inhibit::IdleInhibitManagerState;
+use smithay::wayland::idle_notify::IdleNotifierState;
+use smithay::wayland::input_method::InputMethodManagerState;
+use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState;
+use smithay::wayland::output::OutputManagerState;
+use smithay::wayland::pointer_constraints::PointerConstraintsState;
+use smithay::wayland::pointer_gestures::PointerGesturesState;
+use smithay::wayland::presentation::PresentationState;
+use smithay::wayland::relative_pointer::RelativePointerManagerState;
+use smithay::wayland::selection::data_device::DataDeviceState;
+use smithay::wayland::selection::primary_selection::PrimarySelectionState;
+use smithay::wayland::selection::{ext_data_control, wlr_data_control};
+use smithay::wayland::session_lock::{SessionLockManagerState, SessionLocker};
+use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
+use smithay::wayland::shell::xdg::XdgShellState;
+use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shm::ShmState;
+use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
+use smithay::wayland::text_input::TextInputManagerState;
+use smithay::wayland::viewporter::ViewporterState;
+use smithay::wayland::virtual_keyboard::VirtualKeyboardManagerState;
+use smithay::wayland::xdg_activation::XdgActivationState;
+use tracing::{info, warn};
+
+use crate::backend::{Backend, RenderResult};
+use crate::config::Config;
+use crate::config::keys::ModKey;
+use crate::cursor::CursorManager;
+use crate::input::{GestureState, KeyRepeat};
+use crate::protocols::ext_workspace::ExtWorkspaceState;
+use crate::protocols::foreign_toplevel::ForeignToplevelState;
+use crate::protocols::gamma_control::GammaControlState;
+use crate::protocols::output_management::OutputManagementState;
+use crate::render::Renderables;
+use crate::render::anim::Animations;
+use crate::wm::{FocusTarget, Mapped, OutputState, RedrawState, Unmapped, Workspace, WorkspaceId};
+
+#[derive(Debug, Default)]
+pub struct ClientState {
+    pub compositor_state: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+pub struct State {
+    pub backend: Backend,
+    pub lebedia: Lebedia,
+}
+
+#[derive(Debug)]
+pub enum LockState {
+    Unlocked,
+    /// Waiting until every output has shown a locked frame before confirming.
+    Locking(SessionLocker),
+    Locked,
+}
+
+pub struct Lebedia {
+    pub config: Config,
+    pub config_path: PathBuf,
+    pub mod_override: Option<ModKey>,
+    pub display_handle: DisplayHandle,
+    pub loop_handle: LoopHandle<'static, State>,
+    pub loop_signal: LoopSignal,
+    pub socket_name: OsString,
+    pub clock: Clock<Monotonic>,
+
+    pub compositor_state: CompositorState,
+    pub xdg_shell_state: XdgShellState,
+    pub xdg_decoration_state: XdgDecorationState,
+    pub layer_shell_state: WlrLayerShellState,
+    pub shm_state: ShmState,
+    pub output_manager_state: OutputManagerState,
+    pub seat_state: SeatState<State>,
+    pub data_device_state: DataDeviceState,
+    pub primary_selection_state: PrimarySelectionState,
+    pub wlr_data_control_state: wlr_data_control::DataControlState,
+    pub ext_data_control_state: ext_data_control::DataControlState,
+    pub session_lock_state: SessionLockManagerState,
+    pub idle_notifier_state: IdleNotifierState<State>,
+    pub idle_inhibit_state: IdleInhibitManagerState,
+    pub idle_inhibitors: HashSet<WlSurface>,
+    pub xdg_activation_state: XdgActivationState,
+    pub fractional_scale_state: FractionalScaleManagerState,
+    pub viewporter_state: ViewporterState,
+    pub presentation_state: PresentationState,
+    pub keyboard_shortcuts_inhibit_state: KeyboardShortcutsInhibitState,
+    pub cursor_shape_state: CursorShapeManagerState,
+    pub foreign_toplevel_list_state: ForeignToplevelListState,
+    pub single_pixel_buffer_state: SinglePixelBufferState,
+    pub dmabuf_state: DmabufState,
+    pub image_capture_source_state: ImageCaptureSourceState,
+    pub output_capture_source_state: OutputCaptureSourceState,
+    pub toplevel_capture_source_state: ToplevelCaptureSourceState,
+    pub image_copy_capture_state: ImageCopyCaptureState,
+    pub capture: crate::capture::CaptureState,
+    pub ext_workspace_state: ExtWorkspaceState,
+    pub foreign_toplevel_state: ForeignToplevelState,
+    pub gamma_state: GammaControlState,
+    pub output_management_state: OutputManagementState,
+
+    pub seat: Seat<State>,
+    pub popups: PopupManager,
+
+    pub windows: Vec<Mapped>,
+    pub unmapped: Vec<Unmapped>,
+    pub workspaces: Vec<Workspace>,
+    pub outputs: Vec<OutputState>,
+    pub focused_output: Option<Output>,
+    /// Logical keyboard focus; the seat's focus is derived from it.
+    pub focus: FocusTarget,
+    pub lock: LockState,
+    pub monitors_active: bool,
+    pub next_id: u64,
+
+    pub cursor: CursorManager,
+    pub cursor_status: CursorImageStatus,
+    pub dnd_icon: Option<WlSurface>,
+    /// Keys whose press triggered a bind; their releases are swallowed.
+    pub suppressed_keys: HashSet<Keycode>,
+    pub key_repeat: Option<KeyRepeat>,
+    pub gesture: GestureState,
+    /// Swallow the next release of this button (a thumbnail click).
+    pub swallowed_button: Option<u32>,
+    /// Whether the seat keymap currently comes from a virtual keyboard.
+    pub virtual_keymap_active: bool,
+
+    pub renderables: Renderables,
+    pub animations: Animations,
+    pub xwayland_display: Option<String>,
+    /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
+    pub pending_focus: Option<(Seat<State>, Option<WlSurface>, Serial)>,
+    pub pending_warp: Option<Point<f64, Logical>>,
+    /// Special workspaces waiting for the window their `spawn_on_empty` command opens.
+    pub pending_spawn_targets: Vec<(WorkspaceId, std::time::Instant)>,
+    pub ipc_subscribers: Vec<std::os::unix::net::UnixStream>,
+    pub ipc_last_snapshot: Option<serde_json::Value>,
+}
+
+impl State {
+    pub fn new(
+        backend: Backend,
+        display_handle: DisplayHandle,
+        loop_handle: LoopHandle<'static, State>,
+        loop_signal: LoopSignal,
+        socket_name: OsString,
+        config: Config,
+        config_path: PathBuf,
+        mod_override: Option<ModKey>,
+    ) -> State {
+        let lebedia = Lebedia::new(
+            &backend,
+            display_handle,
+            loop_handle,
+            loop_signal,
+            socket_name,
+            config,
+            config_path,
+            mod_override,
+        );
+        State { backend, lebedia }
+    }
+
+    /// Runs after every event-loop dispatch: housekeeping, then at most one redraw per output.
+    pub fn refresh_and_flush(&mut self) {
+        self.lebedia.refresh();
+        self.output_management_refresh(false);
+        self.apply_pending_focus();
+        self.redraw_queued_outputs();
+        if let Err(err) = self.lebedia.display_handle.flush_clients() {
+            warn!("error flushing clients: {err}");
+        }
+    }
+
+    pub fn redraw_queued_outputs(&mut self) {
+        let queued: Vec<Output> = self
+            .lebedia
+            .outputs
+            .iter()
+            .filter(|o| o.redraw.is_queued())
+            .map(|o| o.output.clone())
+            .collect();
+        for output in queued {
+            self.redraw(&output);
+        }
+    }
+
+    fn redraw(&mut self, output: &Output) {
+        let Some(os) = self.lebedia.output_state(output) else {
+            return;
+        };
+        let now = self.lebedia.clock.now().into();
+        let target = os.frame_clock.next_presentation_time(now);
+
+        let mut result = RenderResult::Skipped;
+        if self.lebedia.monitors_active && self.backend.is_active() {
+            self.lebedia.animations.advance(target);
+            result = self.backend.render(&mut self.lebedia, output, target);
+        }
+
+        let lebedia = &mut self.lebedia;
+        let animating = lebedia.animations.is_running(output);
+        let locked = !matches!(lebedia.lock, LockState::Unlocked);
+        let monitors_active = lebedia.monitors_active;
+        let Some(os) = lebedia.output_state_mut(output) else {
+            return;
+        };
+        os.animations_running = animating;
+        if result != RenderResult::Skipped || !monitors_active {
+            os.lock_rendered = locked;
+        }
+        if result != RenderResult::Submitted {
+            // Keep frame callbacks paced at the refresh rate without submitting a frame.
+            lebedia.queue_estimated_vblank_timer(output.clone(), target);
+        }
+        lebedia.maybe_confirm_lock();
+    }
+
+    pub fn reload_config(&mut self) {
+        match Config::load(&self.lebedia.config_path, self.lebedia.mod_override) {
+            Ok(config) => {
+                info!("config reloaded");
+                self.lebedia.apply_config(config);
+                self.backend.config_changed(&mut self.lebedia);
+            }
+            Err(err) => {
+                warn!("config not reloaded: {err:#}");
+                crate::spawn::notify("lebedia: config error", &format!("{err:#}"));
+            }
+        }
+    }
+}
+
+impl Lebedia {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        backend: &Backend,
+        dh: DisplayHandle,
+        loop_handle: LoopHandle<'static, State>,
+        loop_signal: LoopSignal,
+        socket_name: OsString,
+        config: Config,
+        config_path: PathBuf,
+        mod_override: Option<ModKey>,
+    ) -> Lebedia {
+        let clock = Clock::new();
+
+        let compositor_state = CompositorState::new::<State>(&dh);
+        let xdg_shell_state = XdgShellState::new::<State>(&dh);
+        let xdg_decoration_state = XdgDecorationState::new::<State>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<State>(&dh);
+        let shm_state = ShmState::new::<State>(&dh, vec![]);
+        let output_manager_state = OutputManagerState::new_with_xdg_output::<State>(&dh);
+        let mut seat_state = SeatState::new();
+        let data_device_state = DataDeviceState::new::<State>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<State>(&dh);
+        let wlr_data_control_state =
+            wlr_data_control::DataControlState::new::<State, _>(&dh, Some(&primary_selection_state), |_| true);
+        let ext_data_control_state =
+            ext_data_control::DataControlState::new::<State, _>(&dh, Some(&primary_selection_state), |_| true);
+        let session_lock_state = SessionLockManagerState::new::<State, _>(&dh, |_| true);
+        let idle_notifier_state = IdleNotifierState::new(&dh, loop_handle.clone());
+        let idle_inhibit_state = IdleInhibitManagerState::new::<State>(&dh);
+        let xdg_activation_state = XdgActivationState::new::<State>(&dh);
+        let fractional_scale_state = FractionalScaleManagerState::new::<State>(&dh);
+        let viewporter_state = ViewporterState::new::<State>(&dh);
+        let presentation_state = PresentationState::new::<State>(&dh, clock.id() as u32);
+        let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<State>(&dh);
+        let cursor_shape_state = CursorShapeManagerState::new::<State>(&dh);
+        let foreign_toplevel_list_state = ForeignToplevelListState::new::<State>(&dh);
+        let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&dh);
+        let ext_workspace_state = ExtWorkspaceState::new(&dh);
+        let output_capture_source_state = OutputCaptureSourceState::new::<State>(&dh);
+        let toplevel_capture_source_state = ToplevelCaptureSourceState::new::<State>(&dh);
+        let image_copy_capture_state = ImageCopyCaptureState::new::<State>(&dh);
+        let foreign_toplevel_state = ForeignToplevelState::new(&dh);
+        let gamma_state = GammaControlState::new(&dh);
+        let output_management_state = OutputManagementState::new(&dh);
+        TextInputManagerState::new::<State>(&dh);
+        InputMethodManagerState::new::<State, _>(&dh, |_| true);
+        VirtualKeyboardManagerState::new::<State, _>(&dh, |_| true);
+        PointerConstraintsState::new::<State>(&dh);
+        if backend.has_relative_motion() {
+            RelativePointerManagerState::new::<State>(&dh);
+        }
+        PointerGesturesState::new::<State>(&dh);
+
+        let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
+        seat.add_pointer();
+        let kb = &config.input.keyboard;
+        let xkb = XkbConfig {
+            rules: &kb.rules,
+            model: &kb.model,
+            layout: &kb.layout,
+            variant: &kb.variant,
+            options: (!kb.options.is_empty()).then(|| kb.options.clone()),
+        };
+        if let Err(err) = seat.add_keyboard(xkb, kb.repeat_delay, kb.repeat_rate) {
+            warn!("bad keyboard config ({err:?}), using defaults");
+            seat.add_keyboard(XkbConfig::default(), kb.repeat_delay, kb.repeat_rate)
+                .expect("default keymap");
+        }
+
+        let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
+
+        Lebedia {
+            config,
+            config_path,
+            mod_override,
+            display_handle: dh,
+            loop_handle,
+            loop_signal,
+            socket_name,
+            clock,
+            compositor_state,
+            xdg_shell_state,
+            xdg_decoration_state,
+            layer_shell_state,
+            shm_state,
+            output_manager_state,
+            seat_state,
+            data_device_state,
+            primary_selection_state,
+            wlr_data_control_state,
+            ext_data_control_state,
+            session_lock_state,
+            idle_notifier_state,
+            idle_inhibit_state,
+            idle_inhibitors: HashSet::new(),
+            xdg_activation_state,
+            fractional_scale_state,
+            viewporter_state,
+            presentation_state,
+            keyboard_shortcuts_inhibit_state,
+            cursor_shape_state,
+            foreign_toplevel_list_state,
+            single_pixel_buffer_state,
+            dmabuf_state: DmabufState::new(),
+            image_capture_source_state: ImageCaptureSourceState::new(),
+            output_capture_source_state,
+            toplevel_capture_source_state,
+            image_copy_capture_state,
+            capture: Default::default(),
+            ext_workspace_state,
+            foreign_toplevel_state,
+            gamma_state,
+            output_management_state,
+            seat,
+            popups: PopupManager::default(),
+            windows: Vec::new(),
+            unmapped: Vec::new(),
+            workspaces: Vec::new(),
+            outputs: Vec::new(),
+            focused_output: None,
+            focus: FocusTarget::None,
+            lock: LockState::Unlocked,
+            monitors_active: true,
+            next_id: 1,
+            cursor,
+            cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
+            suppressed_keys: HashSet::new(),
+            key_repeat: None,
+            gesture: GestureState::default(),
+            swallowed_button: None,
+            virtual_keymap_active: false,
+            renderables: Renderables::default(),
+            animations: Animations::default(),
+            xwayland_display: None,
+            pending_focus: None,
+            pending_warp: None,
+            pending_spawn_targets: Vec::new(),
+            ipc_subscribers: Vec::new(),
+            ipc_last_snapshot: None,
+        }
+    }
+
+    pub fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn insert_client(&mut self, stream: std::os::unix::net::UnixStream) {
+        if let Err(err) = self.display_handle.insert_client(stream, Arc::new(ClientState::default())) {
+            warn!("error adding wayland client: {err}");
+        }
+    }
+
+    pub fn output_state(&self, output: &Output) -> Option<&OutputState> {
+        self.outputs.iter().find(|o| &o.output == output)
+    }
+
+    pub fn output_state_mut(&mut self, output: &Output) -> Option<&mut OutputState> {
+        self.outputs.iter_mut().find(|o| &o.output == output)
+    }
+
+    pub fn queue_redraw(&mut self, output: &Output) {
+        if let Some(os) = self.output_state_mut(output) {
+            os.redraw = std::mem::take(&mut os.redraw).queue();
+        }
+    }
+
+    pub fn queue_redraw_all(&mut self) {
+        for os in &mut self.outputs {
+            os.redraw = std::mem::take(&mut os.redraw).queue();
+        }
+    }
+
+    /// Housekeeping that runs once per event-loop iteration.
+    pub fn refresh(&mut self) {
+        self.popups.cleanup();
+        self.idle_inhibitors.retain(|s| s.is_alive());
+        let inhibited = !self.idle_inhibitors.is_empty();
+        self.idle_notifier_state.set_is_inhibited(inhibited);
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status
+            && !surface.is_alive()
+        {
+            self.cursor_status = CursorImageStatus::default_named();
+        }
+        if self.dnd_icon.as_ref().is_some_and(|s| !s.is_alive()) {
+            self.dnd_icon = None;
+        }
+        self.refresh_focus();
+        self.ext_workspace_refresh();
+        self.foreign_toplevel_refresh();
+        self.ipc_broadcast();
+        self.image_copy_capture_state.cleanup();
+        self.prune_render_caches();
+    }
+
+    fn queue_estimated_vblank_timer(&mut self, output: Output, target: Duration) {
+        let Some(os) = self.output_state_mut(&output) else {
+            return;
+        };
+        match std::mem::take(&mut os.redraw) {
+            RedrawState::WaitingForEstimatedVBlank(token)
+            | RedrawState::WaitingForEstimatedVBlankAndQueued(token) => {
+                os.redraw = RedrawState::WaitingForEstimatedVBlank(token);
+                return;
+            }
+            _ => (),
+        }
+        let now: Duration = self.clock.now().into();
+        let mut delay = target.saturating_sub(now);
+        if delay.is_zero() {
+            let os = self.output_state(&output).unwrap();
+            delay = os.frame_clock.refresh_interval().unwrap_or(Duration::from_micros(16_667));
+        }
+        let timer_output = output.clone();
+        let token = self
+            .loop_handle
+            .insert_source(Timer::from_duration(delay), move |_, _, state| {
+                state.lebedia.on_estimated_vblank(&timer_output);
+                TimeoutAction::Drop
+            })
+            .expect("inserting a timer");
+        if let Some(os) = self.output_state_mut(&output) {
+            os.redraw = RedrawState::WaitingForEstimatedVBlank(token);
+        }
+    }
+
+    fn on_estimated_vblank(&mut self, output: &Output) {
+        let Some(os) = self.output_state_mut(output) else {
+            return;
+        };
+        os.frame_callback_sequence = os.frame_callback_sequence.wrapping_add(1);
+        match std::mem::replace(&mut os.redraw, RedrawState::Idle) {
+            RedrawState::WaitingForEstimatedVBlankAndQueued(_) => {
+                os.redraw = RedrawState::Queued;
+                return;
+            }
+            RedrawState::WaitingForEstimatedVBlank(_) => (),
+            other => {
+                warn!("unexpected redraw state at estimated vblank: {other:?}");
+            }
+        }
+        if os.animations_running {
+            self.queue_redraw(output);
+        } else {
+            self.send_frame_callbacks(output);
+        }
+    }
+
+    /// Called by the DRM backend on a real vblank of a submitted frame.
+    pub fn on_vblank(&mut self, output: &Output, presentation_time: Duration) {
+        let Some(os) = self.output_state_mut(output) else {
+            return;
+        };
+        os.frame_clock.presented(presentation_time);
+        let redraw_needed = match std::mem::replace(&mut os.redraw, RedrawState::Idle) {
+            RedrawState::WaitingForVBlank { redraw_needed } => redraw_needed,
+            other => {
+                warn!("unexpected redraw state at vblank: {other:?}");
+                false
+            }
+        };
+        if redraw_needed || os.animations_running {
+            self.queue_redraw(output);
+        } else {
+            self.send_frame_callbacks(output);
+        }
+    }
+
+    /// Bookkeeping after a frame was handed to the display.
+    pub fn frame_submitted(&mut self, output: &Output) {
+        let Some(os) = self.output_state_mut(output) else { return };
+        let previous = std::mem::replace(&mut os.redraw, RedrawState::WaitingForVBlank { redraw_needed: false });
+        // The client buffers of this frame are latched, so new commits wait for the next
+        // vblank: frame callbacks can go out now.
+        os.frame_callback_sequence = os.frame_callback_sequence.wrapping_add(1);
+        if let RedrawState::WaitingForEstimatedVBlankAndQueued(token) | RedrawState::WaitingForEstimatedVBlank(token) =
+            previous
+        {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    /// Sends frame callbacks to the surfaces shown on `output`, at most one per surface per
+    /// refresh cycle, and none to surfaces that aren't visible.
+    pub fn send_frame_callbacks(&mut self, output: &Output) {
+        let Some(os) = self.output_state(output) else {
+            return;
+        };
+        let sequence = os.frame_callback_sequence;
+        let now = self.clock.now();
+        let now_dur: Duration = now.into();
+
+        let should_send = |surface: &WlSurface, states: &SurfaceData| {
+            if surface_primary_scanout_output(surface, states).as_ref() != Some(output) {
+                return None;
+            }
+            throttle(output, sequence, states)
+        };
+        // Thumbnails are drawn from offscreen copies, so their surfaces have no primary scanout
+        // output; they get callbacks at the thumbnail rate instead.
+        let thumbnail_interval =
+            Duration::from_secs_f64(1.0 / f64::from(self.config.layout.stage.thumbnail_fps.max(1)));
+        let thumb_send = |_: &WlSurface, states: &SurfaceData| throttle(output, sequence, states);
+
+        if self.monitors_active {
+            let visible: Vec<WorkspaceId> = self.visible_workspaces_on(output);
+            for id in self.window_ids_on_workspaces(&visible) {
+                let thumbnail_only = self.is_thumbnail_only(id);
+                let Some(mapped) = self.window_mut(id) else { continue };
+                if thumbnail_only {
+                    let due = mapped
+                        .last_thumbnail_frame
+                        .is_none_or(|last| now_dur.saturating_sub(last) >= thumbnail_interval);
+                    if due {
+                        mapped.last_thumbnail_frame = Some(now_dur);
+                        mapped.window.send_frame(output, now, None, thumb_send);
+                    }
+                } else {
+                    mapped.window.send_frame(output, now, None, should_send);
+                }
+            }
+            for layer in layer_map_for_output(output).layers() {
+                layer.send_frame(output, now, None, should_send);
+            }
+        }
+        if let Some(lock) = self.output_state(output).and_then(|o| o.lock_surface.clone()) {
+            smithay::desktop::utils::send_frames_surface_tree(lock.wl_surface(), output, now, None, should_send);
+        }
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            smithay::desktop::utils::send_frames_surface_tree(surface, output, now, None, should_send);
+        }
+        if let Some(icon) = &self.dnd_icon {
+            smithay::desktop::utils::send_frames_surface_tree(icon, output, now, None, should_send);
+        }
+    }
+
+    /// Records which output each visible surface is mostly shown on (for frame callbacks and
+    /// fractional scale) from the element states of the last render.
+    pub fn update_primary_scanout_output(&mut self, output: &Output, states: &RenderElementStates) {
+        let update = |surface: &WlSurface, data: &SurfaceData| {
+            let primary = update_surface_primary_scanout_output(
+                surface,
+                output,
+                data,
+                None,
+                states,
+                smithay::backend::renderer::element::default_primary_scanout_output_compare,
+            );
+            if let Some(primary) = primary {
+                with_fractional_scale(data, |fs| {
+                    fs.set_preferred_scale(primary.current_scale().fractional_scale());
+                });
+            }
+        };
+        for mapped in &self.windows {
+            mapped.window.with_surfaces(update);
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.with_surfaces(update);
+        }
+        if let Some(lock) = self.output_state(output).and_then(|o| o.lock_surface.clone()) {
+            smithay::wayland::compositor::with_surface_tree_downward(
+                lock.wl_surface(),
+                (),
+                |_, _, _| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+                |surface, data, _| update(surface, data),
+                |_, _, _| true,
+            );
+        }
+        if let CursorImageStatus::Surface(surface) = &self.cursor_status {
+            smithay::wayland::compositor::with_surface_tree_downward(
+                surface,
+                (),
+                |_, _, _| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+                |surface, data, _| update(surface, data),
+                |_, _, _| true,
+            );
+        }
+    }
+
+    /// Tells clients which buffer formats can be scanned out directly on `output`.
+    pub fn send_dmabuf_feedback(
+        &self,
+        output: &Output,
+        render: &smithay::wayland::dmabuf::DmabufFeedback,
+        scanout: &smithay::wayland::dmabuf::DmabufFeedback,
+        states: &RenderElementStates,
+    ) {
+        use smithay::backend::renderer::element::utils::select_dmabuf_feedback;
+        let select = |surface: &WlSurface, _: &SurfaceData| select_dmabuf_feedback(surface, states, render, scanout);
+        for mapped in &self.windows {
+            if self.showing_output(mapped.workspace).as_ref() == Some(output) {
+                mapped.window.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
+            }
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.send_dmabuf_feedback(output, surface_primary_scanout_output, select);
+        }
+    }
+
+    pub fn take_presentation_feedback(
+        &mut self,
+        output: &Output,
+        states: &RenderElementStates,
+    ) -> OutputPresentationFeedback {
+        let mut feedback = OutputPresentationFeedback::new(output);
+        for mapped in &self.windows {
+            mapped.window.take_presentation_feedback(
+                &mut feedback,
+                surface_primary_scanout_output,
+                |surface, _| surface_presentation_feedback_flags_from_states(surface, None, states),
+            );
+        }
+        for layer in layer_map_for_output(output).layers() {
+            layer.take_presentation_feedback(
+                &mut feedback,
+                surface_primary_scanout_output,
+                |surface, _| surface_presentation_feedback_flags_from_states(surface, None, states),
+            );
+        }
+        if let Some(lock) = self.output_state(output).and_then(|o| o.lock_surface.clone()) {
+            take_presentation_feedback_surface_tree(
+                lock.wl_surface(),
+                &mut feedback,
+                surface_primary_scanout_output,
+                |surface, _| surface_presentation_feedback_flags_from_states(surface, None, states),
+            );
+        }
+        feedback
+    }
+
+    /// Confirms a pending lock once every output has shown a locked frame.
+    pub fn maybe_confirm_lock(&mut self) {
+        if !matches!(self.lock, LockState::Locking(_)) {
+            return;
+        }
+        let all_locked = self.outputs.iter().all(|o| o.lock_rendered) || !self.monitors_active;
+        if all_locked
+            && let LockState::Locking(locker) = std::mem::replace(&mut self.lock, LockState::Locked)
+        {
+            locker.lock();
+            info!("session locked");
+        }
+    }
+
+    pub fn is_locked(&self) -> bool {
+        !matches!(self.lock, LockState::Unlocked)
+    }
+
+    pub fn pointer_location(&self) -> Point<f64, smithay::utils::Logical> {
+        self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default()
+    }
+
+    pub fn apply_config(&mut self, config: Config) {
+        let old = std::mem::replace(&mut self.config, config);
+        let kb = &self.config.input.keyboard;
+        if kb != &old.input.keyboard
+            && let Some(keyboard) = self.seat.get_keyboard()
+        {
+            let xkb = XkbConfig {
+                rules: &kb.rules,
+                model: &kb.model,
+                layout: &kb.layout,
+                variant: &kb.variant,
+                options: (!kb.options.is_empty()).then(|| kb.options.clone()),
+            };
+            let (delay, rate) = (kb.repeat_delay, kb.repeat_rate);
+            // `set_xkb_config` needs `&mut State`; defer it to an idle callback.
+            let xkb_owned = (
+                xkb.rules.to_string(),
+                xkb.model.to_string(),
+                xkb.layout.to_string(),
+                xkb.variant.to_string(),
+                xkb.options.clone(),
+            );
+            keyboard.change_repeat_info(rate, delay);
+            self.loop_handle.insert_idle(move |state| {
+                let Some(keyboard) = state.lebedia.seat.get_keyboard() else { return };
+                let config = XkbConfig {
+                    rules: &xkb_owned.0,
+                    model: &xkb_owned.1,
+                    layout: &xkb_owned.2,
+                    variant: &xkb_owned.3,
+                    options: xkb_owned.4.clone(),
+                };
+                if let Err(err) = keyboard.set_xkb_config(state, config) {
+                    warn!("bad keyboard config: {err:?}");
+                }
+            });
+        }
+        if self.config.general.cursor_theme != old.general.cursor_theme
+            || self.config.general.cursor_size != old.general.cursor_size
+        {
+            self.cursor = CursorManager::new(&self.config.general.cursor_theme, self.config.general.cursor_size);
+        }
+        let stage = self.config.layout.stage;
+        for ws in &mut self.workspaces {
+            ws.layout.set_config(&stage);
+        }
+        self.animations.configure(&self.config.animations);
+        self.arrange_all();
+        self.queue_redraw_all();
+    }
+}
+
+fn throttle(output: &Output, sequence: u32, states: &SurfaceData) -> Option<Output> {
+    #[derive(Default)]
+    struct LastFrame(std::cell::RefCell<Option<(Output, u32)>>);
+    let last = states.data_map.get_or_insert(LastFrame::default);
+    let mut last = last.0.borrow_mut();
+    if let Some((last_output, last_sequence)) = &*last
+        && last_output == output
+        && *last_sequence == sequence
+    {
+        return None;
+    }
+    *last = Some((output.clone(), sequence));
+    Some(output.clone())
+}
+
