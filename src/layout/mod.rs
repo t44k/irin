@@ -86,6 +86,7 @@ pub struct SlotView {
 /// The tab bar of a grouped tile on the stage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TitlebarView {
+    pub set: SetId,
     pub tile: TileId,
     pub rect: Rect,
     pub tabs: Vec<WindowId>,

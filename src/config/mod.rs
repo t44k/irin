@@ -26,6 +26,7 @@ pub struct Config {
     pub output: Vec<OutputConfig>,
     pub layout: LayoutConfig,
     pub decoration: Decoration,
+    pub ui: UiConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
     pub xwayland: Xwayland,
@@ -49,6 +50,7 @@ impl Default for Config {
             output: Vec::new(),
             layout: LayoutConfig::default(),
             decoration: Decoration::default(),
+            ui: UiConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
             xwayland: Xwayland::default(),
@@ -348,6 +350,41 @@ impl Default for Decoration {
             corner_radius: 10.0,
             dim_special: 0.3,
             background: Color([0.07, 0.07, 0.09, 1.0]),
+        }
+    }
+}
+
+/// lebedia's own UI: titlebars, lebmenu, the launcher and the lock screen.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Pango font description for text.
+    pub font: String,
+    /// A Nerd Font for icons.
+    pub icon_font: String,
+    /// Panel background (lebmenu, launcher).
+    pub bg: Color,
+    pub fg: Color,
+    /// Secondary text.
+    pub dim: Color,
+    /// Selections and highlighted rows; the accent is `decoration.active_border`.
+    pub highlight: Color,
+    /// Tab bar background.
+    pub titlebar: Color,
+    pub radius: f64,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        UiConfig {
+            font: "Noto Sans 10".into(),
+            icon_font: "MesloLGL Nerd Font Propo 11".into(),
+            bg: Color([0.10, 0.09, 0.14, 0.88]),
+            fg: Color([0.88, 0.87, 0.96, 1.0]),
+            dim: Color([0.56, 0.55, 0.67, 1.0]),
+            highlight: Color([1.0, 1.0, 1.0, 0.08]),
+            titlebar: Color([0.12, 0.11, 0.16, 1.0]),
+            radius: 12.0,
         }
     }
 }

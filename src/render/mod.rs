@@ -35,6 +35,7 @@ use crate::layout::stage::thumbnail_box;
 use crate::layout::tiling::TileId;
 use crate::layout::{Placement, TitlebarView, Visual};
 use crate::state::Lebedia;
+use crate::ui::{UiBuffer, UiElement};
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
 render_elements! {
@@ -46,6 +47,7 @@ render_elements! {
     Shader = PixelShaderElement,
     Thumbnail = ThumbnailElement,
     Clipped = ClippedSurfaceElement,
+    Ui = UiElement,
 }
 
 /// Render state that outlives a frame: cached border elements (stable ids keep damage
@@ -55,7 +57,7 @@ pub struct Renderables {
     borders: HashMap<WindowId, CachedBorder>,
     thumbnail_timers: HashSet<String>,
     planes: HashMap<PlaneKey, CachedPlane>,
-    solids: HashMap<(TileId, u8), CachedSolid>,
+    titlebars: HashMap<TileId, UiBuffer>,
     dim_ids: HashMap<String, Id>,
     lock_ids: HashMap<String, Id>,
 }
@@ -68,6 +70,7 @@ enum PlaneKey {
     Preview(WindowId),
     Plate(SetId),
     Outline(SetId),
+    Bar(TileId),
 }
 
 struct CachedPlane {
@@ -76,11 +79,7 @@ struct CachedPlane {
     signature: [f64; 24],
 }
 
-struct CachedSolid {
-    id: Id,
-    commit: CommitCounter,
-    color: [f32; 4],
-}
+
 
 struct CachedBorder {
     element: PixelShaderElement,
@@ -265,6 +264,7 @@ impl Lebedia {
         let placements = workspace.placements.clone();
         let slots = workspace.slots.clone();
         let titlebars = workspace.titlebars.clone();
+        let current_set = set.id;
         let stage = workspace.stage;
 
         for &id in &floating {
@@ -296,8 +296,8 @@ impl Lebedia {
                 Visual::Hidden => (),
             }
         }
-        for titlebar in &titlebars {
-            self.titlebar_elements(titlebar, output, offset, scale, out);
+        for titlebar in titlebars.iter().filter(|t| t.set == current_set) {
+            self.titlebar_elements(renderer, titlebar, output, offset, scale, out);
         }
         for p in tiled.iter().filter(|p| p.is_live() && !morphing.contains(&p.id)) {
             self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out);
@@ -369,6 +369,27 @@ impl Lebedia {
                     scale,
                 )));
             }
+            // Tab bars show up as bands in the preview.
+            for titlebar in titlebars.iter().filter(|t| t.set == slot.set) {
+                let sub = Rectangle::new(
+                    (
+                        (titlebar.rect.loc.x - stage.loc.x) / stage.size.w,
+                        (titlebar.rect.loc.y - stage.loc.y) / stage.size.h,
+                    )
+                        .into(),
+                    (titlebar.rect.size.w / stage.size.w, titlebar.rect.size.h / stage.size.h).into(),
+                );
+                let params = PlaneParams { sub, radius: preview_radius.min(2.0), ..plate };
+                out.push(OutputElements::Thumbnail(plane_element(
+                    &mut self.renderables,
+                    shaders,
+                    PlaneKey::Bar(titlebar.tile),
+                    Fill::Plate { color: self.config.ui.titlebar.premultiplied(), plus: false },
+                    &params,
+                    output_loc,
+                    scale,
+                )));
+            }
             let (border_width, border_color) = match (slot.empty, slot.current) {
                 (true, true) => (deco.border_width.max(1.5), deco.active_border.premultiplied()),
                 (true, false) => (1.5, deco.inactive_border.premultiplied()),
@@ -388,9 +409,11 @@ impl Lebedia {
         }
     }
 
-    /// A plain tab bar until the UI toolkit draws real ones: the bar and the active tab.
+    /// The tab bar of a grouped tile.
+    #[allow(clippy::too_many_arguments)]
     fn titlebar_elements(
         &mut self,
+        renderer: &mut GlesRenderer,
         titlebar: &TitlebarView,
         output: &Output,
         offset: Point<f64, Logical>,
@@ -398,38 +421,49 @@ impl Lebedia {
         out: &mut Vec<OutputElements>,
     ) {
         let output_loc = output_geometry(output).loc.to_f64();
-        let deco = &self.config.decoration;
+        let rect = Rectangle::new(titlebar.rect.loc + offset - output_loc, titlebar.rect.size);
+        let geometry: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
         let focused = self.focused_window().is_some_and(|f| titlebar.tabs.contains(&f));
-        let active_color = if focused { deco.active_border } else { deco.inactive_border };
-        let bar = Rectangle::new(titlebar.rect.loc + offset - output_loc, titlebar.rect.size);
-        let n = titlebar.tabs.len().max(1) as f64;
-        let tab_w = bar.size.w / n;
-        let tab = Rectangle::new(
-            (bar.loc.x + tab_w * titlebar.active as f64, bar.loc.y).into(),
-            (tab_w, bar.size.h).into(),
-        );
-        let parts = [
-            (1u8, tab, active_color.premultiplied()),
-            (0u8, bar, [0.12, 0.12, 0.15, 1.0]),
-        ];
-        for (part, rect, color) in parts {
-            let geometry: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
-            let state = self.renderables.solids.entry((titlebar.tile, part)).or_insert_with(|| CachedSolid {
-                id: Id::new(),
-                commit: CommitCounter::default(),
-                color,
-            });
-            if state.color != color {
-                state.color = color;
-                state.commit.increment();
-            }
-            out.push(OutputElements::Solid(SolidColorRenderElement::new(
-                state.id.clone(),
-                geometry,
-                state.commit,
-                color,
-                Kind::Unspecified,
-            )));
+        let tabs: Vec<(String, String)> = titlebar
+            .tabs
+            .iter()
+            .filter_map(|id| self.window(*id))
+            .map(|w| (w.title.clone(), w.app_id.clone()))
+            .collect();
+        let radius = self.config.decoration.corner_radius;
+        let accent = self.config.decoration.active_border;
+        let ui = &self.config.ui;
+        let key = crate::ui::key_of((
+            geometry.size.w,
+            geometry.size.h,
+            scale.to_bits(),
+            &tabs,
+            titlebar.active,
+            focused,
+            radius.to_bits(),
+            accent.0.map(f32::to_bits),
+            format!("{ui:?}"),
+        ));
+        let buffer = self.renderables.titlebars.entry(titlebar.tile).or_default();
+        buffer.update(renderer, key, geometry.size, |cr| {
+            let tabs: Vec<crate::ui::titlebar::Tab<'_>> = tabs
+                .iter()
+                .map(|(title, app_id)| crate::ui::titlebar::Tab { title, app_id })
+                .collect();
+            crate::ui::titlebar::draw(
+                cr,
+                scale,
+                (rect.size.w, rect.size.h),
+                &tabs,
+                titlebar.active,
+                focused,
+                radius,
+                accent,
+                ui,
+            );
+        });
+        if let Some(element) = buffer.element(geometry.loc, 1.0) {
+            out.push(OutputElements::Ui(element));
         }
     }
 
@@ -468,6 +502,11 @@ impl Lebedia {
         let geo_loc = window_geo.loc.to_f64();
         let loc: Point<i32, Physical> = (rect.loc - output_loc - geo_loc).to_physical_precise_round(scale);
         let radius = self.config.decoration.corner_radius;
+        // Under a tab bar only the bottom corners are rounded.
+        let under_bar = self
+            .workspace(mapped.workspace)
+            .is_some_and(|w| w.titlebars.iter().any(|t| t.tabs.get(t.active) == Some(&id)));
+        let radii = if under_bar { [0.0, 0.0, radius, radius] } else { [radius; 4] };
         let clip = open >= 1.0 && !fullscreen && mapped.border && radius > 0.0;
         if clip && let Some(shaders) = shaders && let Some(surface) = mapped.window.wl_surface() {
             // Popups go on top, unclipped.
@@ -484,12 +523,12 @@ impl Lebedia {
             let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                 render_elements_from_surface_tree(renderer, &surface, loc, scale, alpha, Kind::Unspecified);
             for element in surfaces {
-                if ClippedSurfaceElement::needs_clipping(&element, geometry, radius, scale) {
+                if ClippedSurfaceElement::needs_clipping(&element, geometry, radii, scale) {
                     out.push(OutputElements::Clipped(ClippedSurfaceElement::new(
                         element,
                         shaders.clipped_surface.clone(),
                         geometry,
-                        radius,
+                        radii,
                         scale,
                     )));
                 } else {
@@ -722,8 +761,9 @@ impl Lebedia {
         self.renderables.planes.retain(|key, _| match key {
             PlaneKey::Morph(id) | PlaneKey::Preview(id) => alive.contains(id),
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
+            PlaneKey::Bar(tile) => tiles.contains(tile),
         });
-        self.renderables.solids.retain(|(tile, _), _| tiles.contains(tile));
+        self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
     }
 }
 

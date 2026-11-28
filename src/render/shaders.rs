@@ -114,8 +114,8 @@ void main() {
 }
 "#;
 
-/// Window surfaces clipped to rounded corners. `geo` maps texture coordinates to the window
-/// geometry in logical pixels.
+/// Window surfaces clipped to rounded corners (each with its own radius). `input_to_geo` maps
+/// texture coordinates to the window geometry, `geo_size` is in logical pixels.
 const CLIPPED_SURFACE: &str = r#"
 #version 100
 
@@ -141,13 +141,15 @@ uniform float tint;
 
 uniform mat3 input_to_geo;
 uniform vec2 geo_size;
-uniform float radius;
+// Top-left, top-right, bottom-right, bottom-left.
+uniform vec4 radii;
 uniform float scale;
 
 void main() {
     vec3 coords_geo = input_to_geo * vec3(v_coords, 1.0);
-    vec2 p = coords_geo.xy * geo_size;
-    vec2 q = abs(p - geo_size * 0.5) - (geo_size * 0.5 - vec2(radius));
+    vec2 c = coords_geo.xy * geo_size - geo_size * 0.5;
+    float radius = c.x < 0.0 ? (c.y < 0.0 ? radii.x : radii.w) : (c.y < 0.0 ? radii.y : radii.z);
+    vec2 q = abs(c) - (geo_size * 0.5 - vec2(radius));
     float d = (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius) * scale;
     float clip = clamp(0.5 - d, 0.0, 1.0);
 
@@ -204,7 +206,7 @@ impl Shaders {
             &[
                 UniformName::new("input_to_geo", UniformType::Matrix3x3),
                 UniformName::new("geo_size", UniformType::_2f),
-                f("radius"),
+                UniformName::new("radii", UniformType::_4f),
                 f("scale"),
             ],
         )?;

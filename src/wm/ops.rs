@@ -892,14 +892,13 @@ impl Lebedia {
                 let mut window_rect = rect;
                 if tile.has_tabs() {
                     let h = bar.min(rect.size.h / 2.0).round();
-                    if current {
-                        titlebars.push(TitlebarView {
-                            tile: tile_id,
-                            rect: Rectangle::new(rect.loc, (rect.size.w, h).into()),
-                            tabs: tile.windows.clone(),
-                            active: tile.active,
-                        });
-                    }
+                    titlebars.push(TitlebarView {
+                        set: set.id,
+                        tile: tile_id,
+                        rect: Rectangle::new(rect.loc, (rect.size.w, h).into()),
+                        tabs: tile.windows.clone(),
+                        active: tile.active,
+                    });
                     window_rect =
                         Rectangle::new((rect.loc.x, rect.loc.y + h).into(), (rect.size.w, rect.size.h - h).into());
                 }

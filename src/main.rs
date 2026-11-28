@@ -10,6 +10,7 @@ mod protocols;
 mod render;
 mod spawn;
 mod state;
+mod ui;
 mod wm;
 mod xwayland;
 

@@ -15,7 +15,8 @@ pub struct ClippedSurfaceElement {
     program: GlesTexProgram,
     /// Window geometry in output-local physical pixels.
     geometry: Rectangle<i32, Physical>,
-    radius: f64,
+    /// Logical corner radii: top-left, top-right, bottom-right, bottom-left.
+    radii: [f64; 4],
     scale: f64,
 }
 
@@ -24,25 +25,21 @@ impl ClippedSurfaceElement {
         inner: WaylandSurfaceRenderElement<GlesRenderer>,
         program: GlesTexProgram,
         geometry: Rectangle<i32, Physical>,
-        radius: f64,
+        radii: [f64; 4],
         scale: f64,
     ) -> Self {
-        ClippedSurfaceElement { inner, program, geometry, radius, scale }
+        ClippedSurfaceElement { inner, program, geometry, radii, scale }
     }
 
     /// Whether this element reaches into a rounded corner (otherwise it can be drawn as is).
     pub fn needs_clipping(
         element: &WaylandSurfaceRenderElement<GlesRenderer>,
         geometry: Rectangle<i32, Physical>,
-        radius: f64,
+        radii: [f64; 4],
         scale: f64,
     ) -> bool {
-        let r = (radius * scale).ceil() as i32;
-        if r <= 0 {
-            return false;
-        }
         let elem = element.geometry(Scale::from(scale));
-        corners(geometry, r).into_iter().any(|corner| corner.overlaps(elem))
+        corners(geometry, radii, scale).into_iter().any(|corner| corner.overlaps(elem))
     }
 
     fn uniforms(&self, dst: Rectangle<i32, Physical>) -> Vec<Uniform<'static>> {
@@ -58,20 +55,31 @@ impl ClippedSurfaceElement {
         vec![
             Uniform::new("input_to_geo", UniformValue::Matrix3x3 { matrices: vec![matrix], transpose: false }),
             Uniform::new("geo_size", UniformValue::_2f(geo_size_logical.0 as f32, geo_size_logical.1 as f32)),
-            Uniform::new("radius", UniformValue::_1f(self.radius as f32)),
+            Uniform::new("radii", UniformValue::_4f(
+                self.radii[0] as f32,
+                self.radii[1] as f32,
+                self.radii[2] as f32,
+                self.radii[3] as f32,
+            )),
             Uniform::new("scale", UniformValue::_1f(self.scale as f32)),
         ]
     }
 }
 
-fn corners(geometry: Rectangle<i32, Physical>, r: i32) -> [Rectangle<i32, Physical>; 4] {
+/// The squares of the rounded corners (empty ones are skipped).
+fn corners(geometry: Rectangle<i32, Physical>, radii: [f64; 4], scale: f64) -> Vec<Rectangle<i32, Physical>> {
     let (x, y, w, h) = (geometry.loc.x, geometry.loc.y, geometry.size.w, geometry.size.h);
+    let [tl, tr, br, bl] = radii.map(|r| (r * scale).ceil() as i32);
     [
-        Rectangle::new((x, y).into(), (r, r).into()),
-        Rectangle::new((x + w - r, y).into(), (r, r).into()),
-        Rectangle::new((x, y + h - r).into(), (r, r).into()),
-        Rectangle::new((x + w - r, y + h - r).into(), (r, r).into()),
+        (tl, Rectangle::new((x, y).into(), (tl, tl).into())),
+        (tr, Rectangle::new((x + w - tr, y).into(), (tr, tr).into())),
+        (br, Rectangle::new((x + w - br, y + h - br).into(), (br, br).into())),
+        (bl, Rectangle::new((x, y + h - bl).into(), (bl, bl).into())),
     ]
+    .into_iter()
+    .filter(|(r, _)| *r > 0)
+    .map(|(_, rect)| rect)
+    .collect()
 }
 
 impl Element for ClippedSurfaceElement {
@@ -105,9 +113,8 @@ impl Element for ClippedSurfaceElement {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let elem_loc = self.inner.geometry(scale).loc;
-        let r = (self.radius * self.scale).ceil() as i32;
         // Corners relative to the element.
-        let cut: Vec<Rectangle<i32, Physical>> = corners(self.geometry, r)
+        let cut: Vec<Rectangle<i32, Physical>> = corners(self.geometry, self.radii, self.scale)
             .into_iter()
             .map(|c| Rectangle::new(c.loc - elem_loc, c.size))
             .collect();

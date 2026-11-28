@@ -82,6 +82,18 @@ corner_radius = 10
 dim_special = 0.3
 background = "#121216"
 
+# lebedia's own UI: tab bars, lebmenu, the launcher and the lock screen.
+# Colours are #rrggbb or #rrggbbaa; the accent is decoration.active_border.
+[ui]
+font = "Noto Sans 10"
+icon_font = "MesloLGL Nerd Font Propo 11"
+bg = "#1a1724e0"
+fg = "#e0def4"
+dim = "#908caa"
+highlight = "#ffffff14"
+titlebar = "#1f1c29"
+radius = 12
+
 [animations]
 enabled = true
 windows = { curve = "easy", ms = 150 }

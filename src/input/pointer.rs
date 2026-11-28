@@ -111,7 +111,7 @@ impl Lebedia {
                     return hit;
                 }
             } else {
-                for titlebar in &workspace.titlebars {
+                for titlebar in workspace.titlebars.iter().filter(|t| t.set == set.id) {
                     if titlebar.rect.contains(pos) {
                         let n = titlebar.tabs.len().max(1);
                         let x = (pos.x - titlebar.rect.loc.x) / titlebar.rect.size.w.max(1.0);
