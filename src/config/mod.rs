@@ -26,6 +26,7 @@ pub struct Config {
     pub output: Vec<OutputConfig>,
     pub layout: LayoutConfig,
     pub decoration: Decoration,
+    pub background: BackgroundConfig,
     pub ui: UiConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
@@ -50,6 +51,7 @@ impl Default for Config {
             output: Vec::new(),
             layout: LayoutConfig::default(),
             decoration: Decoration::default(),
+            background: BackgroundConfig::default(),
             ui: UiConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
@@ -352,6 +354,29 @@ impl Default for Decoration {
             background: Color([0.07, 0.07, 0.09, 1.0]),
         }
     }
+}
+
+/// The wallpaper, drawn under everything (layer-shell backgrounds included).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackgroundConfig {
+    /// A png, jpeg or webp file; `~/` is the home directory. Without one, the background is
+    /// `decoration.background`, which also fills around the image.
+    pub image: Option<String>,
+    pub mode: WallpaperMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WallpaperMode {
+    /// Cover the output, cropping what doesn't fit.
+    #[default]
+    Fill,
+    /// Show the whole image, letterboxed.
+    Fit,
+    Center,
+    Stretch,
+    Tile,
 }
 
 /// lebedia's own UI: titlebars, lebmenu, the launcher and the lock screen.

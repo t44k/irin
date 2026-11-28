@@ -82,6 +82,12 @@ corner_radius = 10
 dim_special = 0.3
 background = "#121216"
 
+# The wallpaper: png, jpeg or webp; mode is fill, fit, center, stretch or tile.
+# decoration.background fills around it (and everything without one).
+[background]
+# image = "~/Pictures/wallpaper.jpg"
+mode = "fill"
+
 # lebedia's own UI: tab bars, lebmenu, the launcher and the lock screen.
 # Colours are #rrggbb or #rrggbbaa; the accent is decoration.active_border.
 [ui]

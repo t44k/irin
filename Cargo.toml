@@ -8,6 +8,7 @@ description = "A small Wayland compositor built around a Stage Manager-style lay
 [dependencies]
 anyhow = "1"
 cairo-rs = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 inotify = { version = "0.11", default-features = false }
 pango = "0.22"
 pangocairo = "0.22"

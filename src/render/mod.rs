@@ -4,6 +4,7 @@ pub mod anim;
 pub mod clipped;
 pub mod shaders;
 pub mod thumbnail;
+pub mod wallpaper;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -34,6 +35,7 @@ use crate::layout::set::SetId;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tiling::TileId;
 use crate::layout::{Placement, TitlebarView, Visual};
+use crate::config::Color;
 use crate::state::Lebedia;
 use crate::ui::{UiBuffer, UiElement};
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
@@ -181,6 +183,10 @@ impl Lebedia {
 
         layer_elements(renderer, output, Layer::Bottom, scale, &mut elements);
         layer_elements(renderer, output, Layer::Background, scale, &mut elements);
+        let size = output_geo.size.to_physical_precise_round(scale);
+        if let Some(wallpaper) = self.wallpaper_element(renderer, output, size) {
+            elements.push(OutputElements::Ui(wallpaper));
+        }
         elements
     }
 
@@ -395,7 +401,9 @@ impl Lebedia {
                 (true, false) => (1.5, deco.inactive_border.premultiplied()),
                 (false, _) => (0.0, [0.0; 4]),
             };
-            let fill = if slot.empty { [0.03; 4] } else { [0.06; 4] };
+            // The panel colour keeps plates visible over bright wallpapers.
+            let bg = self.config.ui.bg.0;
+            let fill = Color([bg[0], bg[1], bg[2], bg[3] * if slot.empty { 0.55 } else { 0.8 }]).premultiplied();
             let params = PlaneParams { border_width, border_color, ..plate };
             out.push(OutputElements::Thumbnail(plane_element(
                 &mut self.renderables,

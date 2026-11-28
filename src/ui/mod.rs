@@ -81,6 +81,7 @@ impl UiBuffer {
             geometry: Rectangle::new(location, (size.w, size.h).into()),
             texture,
             alpha,
+            opaque: false,
         })
     }
 }
@@ -111,6 +112,23 @@ pub struct UiElement {
     texture: GlesTexture,
     geometry: Rectangle<i32, Physical>,
     alpha: f32,
+    /// Fully opaque content (lets damage tracking skip what's below).
+    opaque: bool,
+}
+
+impl UiElement {
+    pub fn from_texture(
+        id: Id,
+        commit: CommitCounter,
+        texture: GlesTexture,
+        location: Point<i32, Physical>,
+        alpha: f32,
+        opaque: bool,
+    ) -> UiElement {
+        let size = texture.size();
+        let geometry = Rectangle::new(location, (size.w, size.h).into());
+        UiElement { id, commit, texture, geometry, alpha, opaque }
+    }
 }
 
 impl Element for UiElement {
@@ -140,7 +158,11 @@ impl Element for UiElement {
     }
 
     fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
-        OpaqueRegions::default()
+        if self.opaque && self.alpha >= 1.0 {
+            OpaqueRegions::from_slice(&[Rectangle::from_size(self.geometry.size)])
+        } else {
+            OpaqueRegions::default()
+        }
     }
 
     fn alpha(&self) -> f32 {

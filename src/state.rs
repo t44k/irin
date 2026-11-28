@@ -159,6 +159,7 @@ pub struct Lebedia {
     pub virtual_keymap_active: bool,
 
     pub renderables: Renderables,
+    pub wallpapers: crate::render::wallpaper::Wallpapers,
     pub animations: Animations,
     pub xwayland_display: Option<String>,
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
@@ -335,6 +336,7 @@ impl Lebedia {
         }
 
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
+        let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
 
         Lebedia {
             config,
@@ -398,6 +400,7 @@ impl Lebedia {
             swallowed_button: None,
             virtual_keymap_active: false,
             renderables: Renderables::default(),
+            wallpapers,
             animations: Animations::default(),
             xwayland_display: None,
             pending_focus: None,
