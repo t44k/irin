@@ -642,7 +642,7 @@ impl Default for MenuConfig {
             top: ids(&["workspace", "keep-awake", "cpu"]),
             bottom: ids(&["notifications", "bluetooth", "wifi", "battery"]),
             temporary: ids(&["volume", "mic", "brightness", "media"]),
-            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "settings", "power"]),
+            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "clipboard", "settings", "power"]),
             flash_ms: 2000,
         }
     }
@@ -807,23 +807,34 @@ impl Default for Xwayland {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Clipboard {
-    /// App ids that get Ctrl+Shift+key instead of Ctrl+key from `send-shortcut`.
+    /// App ids that get Ctrl+Shift+key instead of Ctrl+key from `send-shortcut`, besides the
+    /// terminals lebedia recognises by themselves (their .desktop files, and the usual ones).
     pub terminals: Vec<String>,
+    /// Keep a history of what's copied, and hold the clipboard so it outlives the app.
+    pub history: bool,
+    /// Copies kept.
+    pub keep: usize,
+    /// Seconds the latest copies show under the menubar after something's copied.
+    pub show_seconds: f64,
+    /// Keep the history (text and pictures) across restarts, in the state directory.
+    pub persist: bool,
+    /// Copies bigger than this many MiB (in one type) aren't kept.
+    pub max_size: usize,
+    /// Apps whose copies are left alone: not kept, not held (password managers).
+    pub ignore: Vec<String>,
 }
 
 impl Default for Clipboard {
     fn default() -> Self {
+        let strings = |list: &[&str]| list.iter().map(|s| s.to_string()).collect();
         Clipboard {
-            terminals: [
-                "Alacritty",
-                "kitty",
-                "com.mitchellh.ghostty",
-                "org.kde.konsole",
-                "org.gnome.Terminal",
-                "foot",
-            ]
-            .map(String::from)
-            .to_vec(),
+            terminals: strings(&["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]),
+            history: true,
+            keep: 50,
+            show_seconds: 4.0,
+            persist: true,
+            max_size: 16,
+            ignore: strings(&["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]),
         }
     }
 }

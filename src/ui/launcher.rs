@@ -68,7 +68,7 @@ pub struct Launcher {
     selected: usize,
     scroll: usize,
     hover: Option<usize>,
-    index: AppIndex,
+    pub index: AppIndex,
     usage: Option<HashMap<String, u32>>,
     buffer: crate::ui::UiBuffer,
     /// Scrolling not yet turned into whole rows.
@@ -548,6 +548,8 @@ mod tests {
             exec: exec.into(),
             icon: None,
             terminal: false,
+            categories: Vec::new(),
+            wm_class: None,
         }
     }
 

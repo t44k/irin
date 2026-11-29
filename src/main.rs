@@ -1,5 +1,6 @@
 mod backend;
 mod capture;
+mod clipboard;
 mod config;
 mod cursor;
 mod handlers;
@@ -232,8 +233,9 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
-    // Whatever the reason for leaving, the notification history gets written.
+    // Whatever the reason for leaving, the notification and clipboard histories get written.
     state.lebedia.save_history();
+    state.lebedia.save_clipboard();
 
     if let Some(path) = ipc_path {
         let _ = std::fs::remove_file(path);

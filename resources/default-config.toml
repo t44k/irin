@@ -121,7 +121,7 @@ icon_theme = "breeze-dark"   # for the launcher
 # when they change. Clicking one opens its page in the control center; Settings rearranges
 # them. Notifications pop up under the card, and while the pointer is on it the toolbar folds
 # out along its bottom: launcher, screenshot, wifi, bluetooth, keep-awake, notifications,
-# dnd, settings, power, lock (and `<plugin>:<tool>`).
+# dnd, clipboard, settings, power, lock (and `<plugin>:<tool>`).
 [menu]
 enabled = true
 height = 64
@@ -130,7 +130,7 @@ date_format = "%a %d %b"
 top = ["workspace", "keep-awake", "cpu"]
 bottom = ["notifications", "bluetooth", "wifi", "battery"]
 temporary = ["volume", "mic", "brightness", "media"]
-toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "settings", "power"]
+toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "clipboard", "settings", "power"]
 
 # Desktop notifications. lebedia never takes them from another server (noctalia, mako): it
 # waits for that one to quit, or the notifications page's Take over asks it to let go. The
@@ -198,9 +198,20 @@ strip = false
 enabled = true
 path = "xwayland-satellite"
 
+# The clipboard. Copies are kept with the app they came from and the apps they were pasted
+# into (the Clipboard page, `lebedia msg clipboard`), and the latest show under the menubar
+# for a moment after a copy; lebedia holds the clipboard, so a copy outlives its app.
+# Passwords marked by password managers, and copies from the apps in `ignore`, are left alone.
+# send-shortcut (Mod+C/X/V below) sends Ctrl+Shift+C/V to terminals (recognised by their
+# .desktop files and the usual app ids, plus `terminals`) and Ctrl+C/X/V elsewhere.
 [clipboard]
-# send-shortcut sends Ctrl+Shift+<key> to these app ids and Ctrl+<key> elsewhere.
 terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]
+history = true
+keep = 50
+show_seconds = 4
+persist = true        # in ~/.local/state/lebedia/clipboard.json
+max_size = 16         # MiB; bigger copies aren't kept
+ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]
 
 [binds]
 "Mod+Return" = "spawn alacritty"

@@ -166,6 +166,8 @@ pub struct Cx<'a> {
     pub tools: &'a [ToolEntry],
     /// Pictures that came with notifications (drawn as `notif:<id>`).
     pub notification_images: &'a std::collections::HashMap<u32, cairo::ImageSurface>,
+    /// The clipboard history (pictures drawn as `clip:<id>`).
+    pub clipboard: &'a crate::clipboard::Clipboard,
 }
 
 /// What plugins ask for.

@@ -2,6 +2,7 @@
 
 mod audio;
 mod bluetooth;
+mod clipboard;
 mod clock;
 mod display;
 mod home;
@@ -30,6 +31,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(media::Media::new()),
         Box::new(weather::Weather::new()),
         Box::new(notifications::Notifications::new()),
+        Box::new(clipboard::Clipboard::new()),
         Box::new(audio::Audio::new()),
         Box::new(display::Display::new()),
         Box::new(system::System::new()),
@@ -47,7 +49,7 @@ pub const BUILTIN_WIDGETS: &[&str] = &[
 
 /// Ids of the built-in toolbar buttons, for checking `[menu] toolbar`.
 pub const BUILTIN_TOOLS: &[&str] =
-    &["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "dnd", "settings", "power", "lock"];
+    &["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "dnd", "clipboard", "settings", "power", "lock"];
 
 /// A glyph from a ramp, by percent.
 pub(super) fn ramp(glyphs: &[&'static str], percent: u8) -> &'static str {

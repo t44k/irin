@@ -32,7 +32,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::{
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::pointer_constraints::{PointerConstraintsHandler, with_pointer_constraint};
 use smithay::wayland::seat::WaylandFocus;
-use smithay::wayland::selection::SelectionHandler;
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::selection::data_device::{
     DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus,
 };
@@ -158,7 +158,30 @@ impl DndGrabHandler for State {
 }
 
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    /// The copy lebedia holds as the clipboard.
+    type SelectionUserData = std::sync::Arc<crate::clipboard::Payload>;
+
+    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        if ty == SelectionTarget::Clipboard {
+            match source {
+                Some(source) => self.lebedia.clipboard_copied(source.mime_types()),
+                None => self.lebedia.clipboard_cleared(),
+            }
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        ty: SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: Seat<Self>,
+        payload: &Self::SelectionUserData,
+    ) {
+        if ty == SelectionTarget::Clipboard {
+            self.lebedia.clipboard_send(&mime_type, fd, payload);
+        }
+    }
 }
 
 impl PrimarySelectionHandler for State {

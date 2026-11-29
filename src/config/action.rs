@@ -136,6 +136,24 @@ impl Toggle {
     }
 }
 
+/// A copy in the clipboard history: the n-th newest (from 1), or by id.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClipRef {
+    Nth(usize),
+    Id(u64),
+}
+
+/// What `clipboard …` does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClipAction {
+    /// Puts it on the clipboard again.
+    Copy(ClipRef),
+    /// Puts it on the clipboard and pastes it into the focused window.
+    Paste(ClipRef),
+    Remove(ClipRef),
+    Clear,
+}
+
 /// What `notifications …` does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotifyAction {
@@ -204,6 +222,8 @@ pub enum Action {
     /// `notifications dnd [on|off|toggle]`, `clear`, `dismiss [id]`, `invoke <id> [action]`,
     /// `take-over`.
     Notifications(NotifyAction),
+    /// `clipboard copy|paste|remove [n]` (the n-th newest copy, 1 by default) or `clipboard clear`.
+    Clipboard(ClipAction),
     /// `player play-pause|play|pause|next|previous|stop`: the active media player.
     Player(crate::services::PlayerCmd),
     /// `weather refresh`, or `weather place <name>` to look a place up and use it.
@@ -480,6 +500,19 @@ impl Action {
                 }),
                 _ => bail!("`pointer` takes move <x> <y> or click [left|right|middle]"),
             },
+            "clipboard" => {
+                let nth = || -> anyhow::Result<ClipRef> {
+                    let n = arg(1).map_or(Ok(1), |n| n.parse::<usize>()).context("`clipboard` takes a position (1 is the newest)")?;
+                    Ok(ClipRef::Nth(n))
+                };
+                Action::Clipboard(match arg(0) {
+                    Some("copy") => ClipAction::Copy(nth()?),
+                    Some("paste") => ClipAction::Paste(nth()?),
+                    Some("remove") => ClipAction::Remove(nth()?),
+                    Some("clear") => ClipAction::Clear,
+                    _ => bail!("`clipboard` takes copy, paste, remove or clear"),
+                })
+            }
             "notifications" => Action::Notifications(match arg(0) {
                 Some("dnd") => NotifyAction::Dnd(match arg(1).unwrap_or("toggle") {
                     "on" => Some(true),

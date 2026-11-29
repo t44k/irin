@@ -18,6 +18,9 @@ pub struct App {
     pub exec: String,
     pub icon: Option<String>,
     pub terminal: bool,
+    pub categories: Vec<String>,
+    /// The app id its windows get, when it differs from the file name.
+    pub wm_class: Option<String>,
 }
 
 impl App {
@@ -57,6 +60,15 @@ pub struct AppIndex {
 }
 
 impl AppIndex {
+    /// The app whose windows have `app_id`: by its desktop file name, StartupWMClass or program.
+    pub fn find(&self, app_id: &str) -> Option<&App> {
+        let wanted = app_id.to_lowercase();
+        let by = |f: &dyn Fn(&App) -> bool| self.apps.iter().find(|a| f(a));
+        by(&|a| a.id.trim_end_matches(".desktop").to_lowercase() == wanted)
+            .or_else(|| by(&|a| a.wm_class.as_ref().is_some_and(|c| c.to_lowercase() == wanted)))
+            .or_else(|| by(&|a| a.binary().to_lowercase() == wanted))
+    }
+
     /// Rescans if any application directory changed since the last scan. Returns whether it did.
     pub fn refresh(&mut self) -> bool {
         let dirs = application_dirs();
@@ -200,6 +212,8 @@ pub fn parse_entry(id: &str, text: &str, desktops: &[String], locales: &[String]
         exec,
         icon: get("Icon").filter(|i| !i.is_empty()).map(str::to_string),
         terminal: flag("Terminal"),
+        categories: list(get("Categories")),
+        wm_class: get("StartupWMClass").filter(|c| !c.is_empty()).map(str::to_string),
     })
 }
 

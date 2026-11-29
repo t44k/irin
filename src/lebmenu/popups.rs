@@ -93,24 +93,24 @@ pub struct Popup {
 
 /// The pop-up area's height on the card, growing and shrinking as pop-ups come and go.
 #[derive(Debug, Clone, Copy, Default)]
-struct Height {
+pub(crate) struct Height {
     from: f64,
-    to: f64,
+    pub(crate) to: f64,
     since: Option<Instant>,
 }
 
 impl Height {
-    fn at(&self, now: Instant) -> f64 {
+    pub(crate) fn at(&self, now: Instant) -> f64 {
         let Some(since) = self.since else { return self.to };
         let t = (now.saturating_duration_since(since).as_secs_f64() / GROW.as_secs_f64()).clamp(0.0, 1.0);
         self.from + (self.to - self.from) * (1.0 - (1.0 - t).powi(3))
     }
 
-    fn running(&self, now: Instant) -> bool {
+    pub(crate) fn running(&self, now: Instant) -> bool {
         self.since.is_some_and(|since| now.saturating_duration_since(since) < GROW)
     }
 
-    fn set(&mut self, to: f64, now: Instant, animate: bool) {
+    pub(crate) fn set(&mut self, to: f64, now: Instant, animate: bool) {
         if (to - self.to).abs() < 0.5 {
             return;
         }
@@ -188,7 +188,7 @@ fn sound_player() -> Option<&'static str> {
 }
 
 /// Pixels as a cairo surface.
-fn surface(width: u32, height: u32, data: Vec<u8>) -> Option<cairo::ImageSurface> {
+pub(crate) fn surface(width: u32, height: u32, data: Vec<u8>) -> Option<cairo::ImageSurface> {
     let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
     let stride = cairo::Format::ARgb32.stride_for_width(width).ok()?;
     (stride == w * 4 && data.len() == (w * h * 4) as usize).then_some(())?;
@@ -469,7 +469,7 @@ impl Lebedia {
 
     /// Where pop-ups show now: nowhere while locked or under the control center or the
     /// launcher (they wait), else the focused output's card when it's drawn.
-    fn popups_showing(&self) -> Option<Output> {
+    pub(crate) fn popups_showing(&self) -> Option<Output> {
         if self.is_locked() || self.lebmenu.panel.is_open() || self.launcher.output.is_some() {
             return None;
         }

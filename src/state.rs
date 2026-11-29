@@ -190,6 +190,8 @@ pub struct Lebedia {
     pub services_state: crate::services::state::ServicesState,
     /// Notification pop-ups on the menubar card.
     pub notify_popups: crate::lebmenu::popups::Popups,
+    /// The clipboard history, and the copy lebedia holds as the clipboard.
+    pub clipboard: crate::clipboard::Clipboard,
     pub art: crate::services::art::ArtCache,
     pub weather: crate::services::weather::Weather,
     pub config_writer: crate::config::edit::ConfigWriter,
@@ -401,6 +403,7 @@ impl Lebedia {
         let headless = matches!(backend, Backend::Headless(_));
         let real = matches!(backend, Backend::Udev(_));
         let loop_handle_for_art = loop_handle.clone();
+        let loop_handle_for_clipboard = loop_handle.clone();
         let notify = &config.notifications;
         // The saved notifications, so ids go on from theirs.
         let history = crate::lebmenu::history::load();
@@ -492,6 +495,7 @@ impl Lebedia {
             services,
             services_state: Default::default(),
             notify_popups: Default::default(),
+            clipboard: crate::clipboard::Clipboard::new(&loop_handle_for_clipboard),
             art: crate::services::art::ArtCache::new(&loop_handle_for_art),
             weather: crate::services::weather::Weather::new(&loop_handle_for_art),
             config_writer: crate::config::edit::ConfigWriter::new(),
@@ -506,6 +510,7 @@ impl Lebedia {
             ipc_last_snapshot: None,
         };
         lebedia.restore_history(history);
+        lebedia.restore_clipboard();
         lebedia
     }
 

@@ -248,6 +248,7 @@ macro_rules! cx {
             widgets: &$lb.lebmenu.widgets,
             tools: &$lb.lebmenu.tools,
             notification_images: &$lb.notify_popups.images,
+            clipboard: &$lb.clipboard,
         }
     };
 }
@@ -501,8 +502,13 @@ impl Lebedia {
         // Images are loaded asynchronously: ask for them now, draw what's ready.
         let mut ready: HashMap<String, cairo::ImageSurface> = HashMap::new();
         let sent = &self.notify_popups.images;
+        let clips = &self.clipboard.thumbs;
         collect_images(&page, &mut |src, size| {
             if let Some(image) = src.strip_prefix("notif:").and_then(|id| id.parse::<u32>().ok()).and_then(|id| sent.get(&id)) {
+                ready.insert(src.to_string(), image.clone());
+                return;
+            }
+            if let Some(image) = src.strip_prefix("clip:").and_then(|id| id.parse::<u64>().ok()).and_then(|id| clips.get(&id)) {
                 ready.insert(src.to_string(), image.clone());
                 return;
             }

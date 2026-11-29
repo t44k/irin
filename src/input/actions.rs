@@ -96,17 +96,16 @@ impl State {
             }
             Action::FocusOutput(target) => lb.focus_output(&target),
             Action::MoveToOutput(target) => lb.move_to_output(&target),
-            Action::SendShortcut(shortcut) => {
-                let sym = match shortcut {
-                    Shortcut::Copy => Keysym::c,
-                    Shortcut::Cut => Keysym::x,
-                    Shortcut::Paste => Keysym::v,
-                };
-                let terminal = lb
-                    .focused_window()
-                    .and_then(|id| lb.window(id))
-                    .is_some_and(|w| lb.config.clipboard.terminals.iter().any(|t| *t == w.app_id));
-                self.send_shortcut(sym, terminal, time);
+            Action::SendShortcut(shortcut) => self.send_clipboard_key(shortcut, time),
+            Action::Clipboard(action) => {
+                let paste = matches!(action, crate::config::action::ClipAction::Paste(_));
+                // A paste goes into the window behind the control center.
+                if paste && lb.lebmenu.panel.is_open() {
+                    lb.close_panel();
+                }
+                if lb.clip_action(action) && paste {
+                    self.send_clipboard_key(Shortcut::Paste, time);
+                }
             }
             Action::Dpms(toggle) => {
                 let on = match toggle {

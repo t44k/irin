@@ -21,7 +21,7 @@ use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point};
 
-use self::menubar::{BarContent, BarLayout, PopupTarget};
+use self::menubar::{BarContent, BarLayout, ClipTarget, PopupTarget};
 use self::panel::{Panel, cx};
 use self::plugin::{Cx, Effect, Levels, OutputCx, Plugin, ToolEntry, ToolView, WidgetEntry, WidgetInput, WidgetView, WorkspaceLabel};
 use crate::state::{Lebedia, State};
@@ -48,6 +48,8 @@ pub struct MenuHover {
     pub tool: Option<String>,
     /// The pop-up part under it.
     pub popup: Option<PopupTarget>,
+    /// The copy under it.
+    pub clip: Option<ClipTarget>,
 }
 
 /// The toolbar folding out (to 1) or in (to 0).
@@ -267,7 +269,7 @@ impl Lebedia {
         } else {
             self.lebmenu.folds.get(&output.name()).map_or(0.0, |f| f.at(Instant::now())) * TOOLBAR_H
         };
-        self.popup_extension(output) + toolbar
+        self.popup_extension(output) + self.clip_extension(output) + toolbar
     }
 
     /// The whole card on `output`, with what folded out under the menubar.
@@ -279,7 +281,9 @@ impl Lebedia {
 
     /// The card is changing size on `output` (keep drawing frames).
     pub fn menu_animating(&self, output: &Output) -> bool {
-        self.lebmenu.folds.get(&output.name()).is_some_and(|f| f.running(Instant::now())) || self.popups_animating(output)
+        self.lebmenu.folds.get(&output.name()).is_some_and(|f| f.running(Instant::now()))
+            || self.popups_animating(output)
+            || self.clips_animating(output)
     }
 
     /// Folds `output`'s toolbar out or in (at once, without `animate`).
@@ -323,7 +327,8 @@ impl Lebedia {
                 layout.tools.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, id)| id.clone())
             });
             let popup = layout.zip(local).and_then(|((_, layout), local)| layout.popup_at(local.x, local.y).cloned());
-            MenuHover { output: output.name(), tool, popup }
+            let clip = layout.zip(local).and_then(|((_, layout), local)| layout.clip_at(local.x, local.y).cloned());
+            MenuHover { output: output.name(), tool, popup, clip }
         });
         if hover == self.lebmenu.hover {
             return;
@@ -415,11 +420,17 @@ impl Lebedia {
         };
         let tools = self.tool_views(output);
         let (popups, more) = self.card_popups(output);
+        let clips = self.card_clips(output);
         let hovered = self.lebmenu.hover.as_ref().filter(|h| h.output == output.name());
         let hover_popup = hovered.and_then(|h| h.popup.clone());
         let hover_tool = hovered.and_then(|h| h.tool.clone());
-        // The hovered button's name shows where the date is.
-        let hint = hover_tool.as_ref().and_then(|t| self.lebmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone());
+        let hover_clip = hovered.and_then(|h| h.clip.clone());
+        // The hovered button's name (or what a click on a copy does) shows where the date is.
+        let hint = match &hover_clip {
+            Some(ClipTarget::Item(_)) => Some("Click: paste · right: copy".to_string()),
+            Some(ClipTarget::More) => Some("The whole clipboard".to_string()),
+            None => hover_tool.as_ref().and_then(|t| self.lebmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone()),
+        };
         BarContent {
             clock: menu.clock.then(|| self.widget_view("clock", Some(output))).flatten().and_then(|v| v.text),
             date: menu.clock.then(|| self.widget_view("date", Some(output))).flatten().and_then(|v| v.text),
@@ -432,6 +443,8 @@ impl Lebedia {
             popups,
             more,
             hover_popup,
+            clips,
+            hover_clip,
         }
     }
 
@@ -480,6 +493,7 @@ impl Lebedia {
     /// Queues a redraw where a menubar's content changed.
     pub fn refresh_menu(&mut self) {
         self.plan_popups();
+        self.plan_clips();
         self.flash_changes();
         let outputs: Vec<Output> = self.outputs.iter().map(|o| o.output.clone()).collect();
         for output in outputs {
@@ -535,6 +549,20 @@ impl Lebedia {
                 PopupTarget::Action(id, key) => self.notify_action(NotifyAction::Invoke(id, key)),
                 PopupTarget::More => self.pending_effects.push((None, Effect::OpenPage("notifications".into()))),
             }
+            return;
+        }
+        let clip = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
+            let local = pos - *origin;
+            layout.clip_at(local.x, local.y).cloned()
+        });
+        if let Some(target) = clip {
+            use crate::config::action::{ClipAction, ClipRef};
+            let effect = match target {
+                ClipTarget::Item(id) if button == 0x111 => Effect::Action(crate::config::Action::Clipboard(ClipAction::Copy(ClipRef::Id(id)))),
+                ClipTarget::Item(id) => Effect::Action(crate::config::Action::Clipboard(ClipAction::Paste(ClipRef::Id(id)))),
+                ClipTarget::More => Effect::OpenPage("clipboard".into()),
+            };
+            self.pending_effects.push((None, effect));
             return;
         }
         let tool = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
@@ -729,6 +757,7 @@ mod tests {
             widgets: &[],
             tools: &[],
             notification_images: &HashMap::new(),
+            clipboard: &Default::default(),
         };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();

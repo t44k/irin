@@ -8,6 +8,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat
 
 use super::KeyRepeat;
 use crate::config::Action;
+use crate::config::action::Shortcut;
 use crate::config::keys::Mods;
 use crate::lebmenu::panel::{MenuCmd, PanelKey};
 use crate::state::{Lebedia, State};
@@ -89,6 +90,23 @@ impl State {
         }
     }
 
+    /// Copy, cut or paste in the focused app, the way it takes them: Ctrl+C/X/V, or in a terminal
+    /// Ctrl+Shift+C/V (a terminal can't cut, so cut copies there).
+    pub fn send_clipboard_key(&mut self, shortcut: Shortcut, time: InputTime) {
+        let lb = &mut self.lebedia;
+        let app = lb.focused_window().and_then(|id| lb.window(id)).map(|w| w.app_id.clone());
+        let terminal = app.is_some_and(|app| lb.is_terminal(&app));
+        let sym = match (shortcut, terminal) {
+            (Shortcut::Copy, _) | (Shortcut::Cut, true) => Keysym::c,
+            (Shortcut::Cut, false) => Keysym::x,
+            (Shortcut::Paste, _) => {
+                lb.paste_asked();
+                Keysym::v
+            }
+        };
+        self.send_shortcut(sym, terminal, time);
+    }
+
     /// Sends Ctrl+`sym` (Ctrl+Shift+`sym` with `shift`) to the focused client as a full key tap,
     /// whatever modifiers are physically held. The release goes out right away with the real
     /// modifiers restored, so nothing is left looking pressed to the client.
@@ -112,7 +130,10 @@ impl State {
         fake.alt = false;
         fake.logo = false;
         keyboard.set_modifier_state(fake);
-        keyboard.input_forward(self, keycode, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, true);
+        // Announced before the key: smithay sends a key's modifiers after the key, which suits real
+        // typing (they went out when the modifier keys went down) but made this a bare key.
+        keyboard.advertise_modifier_state(self);
+        keyboard.input_forward(self, keycode, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, false);
         keyboard.set_modifier_state(real);
         keyboard.input_forward(self, keycode, KeyState::Released, SERIAL_COUNTER.next_serial(), time, true);
     }
@@ -174,6 +195,9 @@ impl Lebedia {
             return FilterResult::Forward;
         };
         let held = mods.ctrl || mods.alt || mods.logo;
+        // Ctrl+V, Ctrl+Shift+V or Shift+Insert typed into an app: the clipboard read that follows
+        // is a paste into it.
+        let pasting = (mods.ctrl && sym == Keysym::v) || (mods.shift && !mods.ctrl && sym == Keysym::Insert);
         let mods = Mods::from_state(mods);
         let locked = self.is_locked();
         let inhibited = !locked && self.shortcuts_inhibited();
@@ -195,6 +219,9 @@ impl Lebedia {
             self.suppressed_keys.insert(keycode);
             self.lock_key(handle.modified_sym(), held);
             return FilterResult::Intercept(None);
+        }
+        if pasting {
+            self.paste_asked();
         }
         FilterResult::Forward
     }

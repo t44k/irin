@@ -64,6 +64,7 @@ mod tests {
                 widgets: &[],
                 tools: &[],
                 notification_images: &Default::default(),
+                clipboard: &Default::default(),
             };
             Workspace::new().widget("workspace", &cx).unwrap()
         };

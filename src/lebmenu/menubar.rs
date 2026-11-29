@@ -1,6 +1,7 @@
 //! The menubar card: the clock with the date (or a temporary widget) under it on the left, and
-//! two right-aligned lanes of compact widgets. Notification pop-ups stack under it, and while
-//! the pointer is on it a row of toolbar buttons folds out along its bottom.
+//! two right-aligned lanes of compact widgets. Notification pop-ups stack under it, then the
+//! latest copies for a moment after something's copied, and while the pointer is on it a row
+//! of toolbar buttons folds out along its bottom.
 
 use crate::config::{Color, UiConfig};
 use crate::lebmenu::TOOLBAR_H;
@@ -33,6 +34,33 @@ pub struct BarContent {
     pub popups: Vec<PopupView>,
     pub more: usize,
     pub hover_popup: Option<PopupTarget>,
+    /// The latest copies, newest first (shown after a copy).
+    pub clips: Vec<ClipView>,
+    pub hover_clip: Option<ClipTarget>,
+}
+
+/// A copy as drawn under the menubar.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClipView {
+    pub id: u64,
+    /// One line of its text ("A picture" for a picture alone).
+    pub text: Option<String>,
+    /// `clip:<id>`: its picture's preview.
+    pub image: Option<String>,
+    /// "Alacritty · 2 min · → Firefox".
+    pub detail: String,
+    /// It's on the clipboard now.
+    pub current: bool,
+    pub height: u32,
+}
+
+/// What a click on the copies does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClipTarget {
+    /// The copy: pasted (right click: put on the clipboard).
+    Item(u64),
+    /// "All": the clipboard page.
+    More,
 }
 
 /// A notification pop-up as drawn.
@@ -64,13 +92,14 @@ pub enum PopupTarget {
     More,
 }
 
-/// The card's shape: `base` logical pixels of menubar, then `popups` of pop-ups, then the
-/// toolbar in what's left of `height`.
+/// The card's shape: `base` logical pixels of menubar, then `popups` of pop-ups and `clips` of
+/// copies, then the toolbar in what's left of `height`.
 pub struct Card<'a> {
     pub width: f64,
     pub height: f64,
     pub base: f64,
     pub popups: f64,
+    pub clips: f64,
     /// Pictures by source.
     pub images: &'a dyn Fn(&str) -> Option<cairo::ImageSurface>,
 }
@@ -82,11 +111,16 @@ pub struct BarLayout {
     pub tools: Vec<(Bounds, String)>,
     /// Later entries lie on top of earlier ones (a pop-up's buttons on the pop-up).
     pub popups: Vec<(Bounds, PopupTarget)>,
+    pub clips: Vec<(Bounds, ClipTarget)>,
 }
 
 impl BarLayout {
     pub fn popup_at(&self, x: f64, y: f64) -> Option<&PopupTarget> {
         self.popups.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, t)| t)
+    }
+
+    pub fn clip_at(&self, x: f64, y: f64) -> Option<&ClipTarget> {
+        self.clips.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, t)| t)
     }
 }
 
@@ -202,7 +236,15 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         out.popups = draw_popups(cr, width, base, content, card.images, &style);
         let _ = cr.restore();
     }
-    let toolbar_top = base + card.popups;
+    let clips_top = base + card.popups;
+    if card.clips > 0.5 && !content.clips.is_empty() {
+        let _ = cr.save();
+        cr.rectangle(0.0, clips_top, width, card.clips);
+        cr.clip();
+        out.clips = draw_clips(cr, width, clips_top, content, card.images, &style);
+        let _ = cr.restore();
+    }
+    let toolbar_top = clips_top + card.clips;
     if !content.tools.is_empty() && card_h > toolbar_top + 0.5 {
         let reveal = ((card_h - toolbar_top) / TOOLBAR_H).clamp(0.0, 1.0);
         let _ = cr.save();
@@ -215,6 +257,88 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         let _ = cr.restore();
     }
     out
+}
+
+/// The latest copies, from `top`: a "Clipboard" heading with an "All" link, then a row each.
+/// Returns their boxes.
+fn draw_clips(
+    cr: &cairo::Context,
+    width: f64,
+    top: f64,
+    content: &BarContent,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
+    style: &Style<'_>,
+) -> Vec<(Bounds, ClipTarget)> {
+    use crate::clipboard::{GAP, HEADER_H};
+    let colors = style.colors;
+    let hover = content.hover_clip.as_ref();
+    let mut boxes = Vec::new();
+    cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
+    set_color(cr, colors.highlight);
+    let _ = cr.fill();
+    let (heading_font, text_font, detail_font) = (style.fonts.scaled(0.8, true), style.fonts.scaled(0.92, false), style.fonts.scaled(0.78, false));
+    let heading = layout_on(cr, &heading_font, "Clipboard", None, false);
+    let (_, hh) = layout_size(&heading);
+    cr.move_to(PAD, top + (HEADER_H - hh) / 2.0);
+    set_color(cr, colors.dim);
+    pangocairo::functions::show_layout(cr, &heading);
+    let all = layout_on(cr, &heading_font, "All", None, false);
+    let (aw, ah) = layout_size(&all);
+    let link = Bounds::new(width - PAD - aw - 12.0, top + 2.0, aw + 12.0, HEADER_H - 4.0);
+    if hover == Some(&ClipTarget::More) {
+        rounded_rect(cr, link.x, link.y, link.w, link.h, [link.h / 2.0; 4]);
+        set_color(cr, colors.fg.with_alpha(0.08));
+        let _ = cr.fill();
+    }
+    cr.move_to(link.x + 6.0, top + (HEADER_H - ah) / 2.0);
+    set_color(cr, colors.accent);
+    pangocairo::functions::show_layout(cr, &all);
+    boxes.push((link, ClipTarget::More));
+
+    let mut y = top + HEADER_H;
+    for clip in &content.clips {
+        let (x, w, h) = (MARGIN, width - 2.0 * MARGIN, f64::from(clip.height));
+        let target = ClipTarget::Item(clip.id);
+        rounded_rect(cr, x, y, w, h, [10.0; 4]);
+        set_color(cr, colors.fg.with_alpha(if hover == Some(&target) { 0.10 } else { 0.05 }));
+        let _ = cr.fill();
+        // What's on the clipboard now has a mark.
+        if clip.current {
+            rounded_rect(cr, x + 4.0, y + 8.0, 3.0, h - 16.0, [1.5; 4]);
+            set_color(cr, colors.accent);
+            let _ = cr.fill();
+        }
+        let mut tx = x + 14.0;
+        if let Some(image) = clip.image.as_deref().and_then(images) {
+            let side = h - 12.0;
+            let (iw, ih) = (f64::from(image.width().max(1)), f64::from(image.height().max(1)));
+            let k = side / iw.max(ih);
+            let _ = cr.save();
+            rounded_rect(cr, tx, y + 6.0, side, side, [6.0; 4]);
+            cr.clip();
+            cr.translate(tx + (side - iw * k) / 2.0, y + 6.0 + (side - ih * k) / 2.0);
+            cr.scale(k, k);
+            let _ = cr.set_source_surface(&image, 0.0, 0.0);
+            cr.source().set_filter(cairo::Filter::Good);
+            let _ = cr.paint();
+            let _ = cr.restore();
+            tx += side + 10.0;
+        }
+        let room = (x + w - 10.0 - tx).max(20.0);
+        let text = layout_on(cr, &text_font, clip.text.as_deref().unwrap_or(""), Some(room), false);
+        let detail = layout_on(cr, &detail_font, &clip.detail, Some(room), false);
+        let ((_, th), (_, dh)) = (layout_size(&text), layout_size(&detail));
+        let ty = y + (h - th - dh) / 2.0;
+        cr.move_to(tx, ty);
+        set_color(cr, colors.fg);
+        pangocairo::functions::show_layout(cr, &text);
+        cr.move_to(tx, ty + th);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, &detail);
+        boxes.push((Bounds::new(x, y, w, h), target));
+        y += h + GAP;
+    }
+    boxes
 }
 
 /// The notification pop-ups under the menubar part, from `top`. Returns their parts' boxes.
@@ -371,9 +495,10 @@ fn draw_toolbar(cr: &cairo::Context, width: f64, top: f64, content: &BarContent,
     cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
     set_color(cr, colors.highlight);
     let _ = cr.fill();
-    let size = 32.0;
     let n = content.tools.len() as f64;
-    let step = ((width - 2.0 * PAD) / n).min(size + 14.0);
+    let step = ((width - 2.0 * PAD) / n).min(46.0);
+    // Many buttons on a narrow card get a little smaller rather than overlap.
+    let size = (step - 4.0).clamp(22.0, 32.0);
     let x0 = (width - step * n) / 2.0;
     let cy = top + TOOLBAR_H / 2.0;
     let icon_font = style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 1.15));

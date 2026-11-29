@@ -285,11 +285,18 @@ impl Lebedia {
         let local = Rectangle::new(rect.loc - output_loc, rect.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
         let popups = self.popup_extension(output);
+        let clips = self.clip_extension(output);
         let content = self.bar_content(output);
         // Pop-up pictures: sent along, or icons (which load in the background).
         let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
         let px = (crate::lebmenu::popups::ICON * scale).round() as u32;
-        for src in content.popups.iter().filter_map(|p| p.image.as_deref()) {
+        for src in content.popups.iter().filter_map(|p| p.image.as_deref()).chain(content.clips.iter().filter_map(|c| c.image.as_deref())) {
+            if let Some(id) = src.strip_prefix("clip:") {
+                if let Some(image) = id.parse().ok().and_then(|id: u64| self.clipboard.thumbs.get(&id)) {
+                    images.insert(src.to_string(), image.clone());
+                }
+                continue;
+            }
             let image = match src.strip_prefix("notif:") {
                 Some(id) => id.parse().ok().and_then(|id: u32| self.notify_popups.images.get(&id)).cloned(),
                 None => src
@@ -306,7 +313,7 @@ impl Lebedia {
         let ui = &self.config.ui;
         let (colors, palette) = (&self.theme.colors, &self.theme.palette);
         let key = crate::ui::key_of((
-            (geometry.size.w, geometry.size.h, scale.to_bits(), popups.to_bits()),
+            (geometry.size.w, geometry.size.h, scale.to_bits(), popups.to_bits(), clips.to_bits()),
             &content,
             ready,
             self.theme.generation,
@@ -315,7 +322,7 @@ impl Lebedia {
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         let mut drawn = None;
         let lookup = |src: &str| images.get(src).cloned();
-        let card = crate::lebmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, images: &lookup };
+        let card = crate::lebmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, clips, images: &lookup };
         buffer.update(renderer, key, geometry.size, |cr| {
             drawn = Some(crate::lebmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette));
         });
