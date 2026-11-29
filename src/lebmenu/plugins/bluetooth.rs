@@ -1,8 +1,9 @@
-//! Bluetooth: a widget, a home tile and the page with connected, paired and nearby devices.
+//! Bluetooth: a widget, a home tile and the page with connected, paired and nearby devices, and
+//! the questions pairing asks (a PIN, a passkey, "does it show 123456?").
 
 use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
-use crate::services::state::{BluetoothDevice, BluetoothState};
-use crate::services::{BluetoothCmd, ServiceCmd};
+use crate::services::state::{AgentRequest, AgentRequestKind, BluetoothDevice, BluetoothState, passkey_label};
+use crate::services::{AgentAnswer, BluetoothCmd, ServiceCmd};
 use crate::theme::Role;
 use crate::ui::node::{Align, Item, Node, Num, TextStyle, UiEvent, Variant};
 
@@ -28,6 +29,91 @@ fn button(id: String, label: &str, variant: Variant) -> Node {
     Node::Button { id, label: Some(label.into()), glyph: None, variant, vertical: false, enabled: true, countdown: None, submit: None }
 }
 
+fn disabled(node: Node) -> Node {
+    match node {
+        Node::Button { id, label, glyph, variant, vertical, countdown, submit, .. } => {
+            Node::Button { id, label, glyph, variant, vertical, enabled: false, countdown, submit }
+        }
+        other => other,
+    }
+}
+
+/// "Does Phone show 004 821?": a passkey grouped as devices tend to show it.
+fn spaced(passkey: u32) -> String {
+    let digits = passkey_label(passkey);
+    format!("{} {}", &digits[..3], &digits[3..])
+}
+
+/// The card for a pairing question.
+fn request_card(request: &AgentRequest) -> Node {
+    let text = |t: String| Node::Label { text: t, style: TextStyle::Body, color: None, wrap: true };
+    let big = |t: String| Node::styled(t, TextStyle::Big);
+    let answer = |id: &str, label: &str, variant: Variant, submit: Option<&str>| Node::Button {
+        id: id.into(),
+        label: Some(label.into()),
+        glyph: None,
+        variant,
+        vertical: false,
+        enabled: true,
+        countdown: None,
+        submit: submit.map(str::to_string),
+    };
+    let name = &request.name;
+    let mut children = vec![Node::styled(format!("Pairing with {name}"), TextStyle::Title)];
+    let cancel = answer("answer:no", "Cancel", Variant::Normal, None);
+    match &request.kind {
+        AgentRequestKind::PinCode => {
+            children.push(text(format!("Type the PIN for {name}. Older devices often use 0000 or 1234.")));
+            children.push(Node::Input { id: "pin".into(), placeholder: "PIN".into(), secret: false });
+            children.push(Node::row(vec![Node::spacer(), cancel, answer("answer:pin", "Pair", Variant::Primary, Some("pin"))]));
+        }
+        AgentRequestKind::Passkey => {
+            children.push(text(format!("Type the 6-digit passkey {name} shows.")));
+            children.push(Node::Input { id: "passkey".into(), placeholder: "Passkey".into(), secret: false });
+            children.push(Node::row(vec![Node::spacer(), cancel, answer("answer:passkey", "Pair", Variant::Primary, Some("passkey"))]));
+        }
+        AgentRequestKind::DisplayPinCode { pin } => {
+            children.push(text(format!("Type this PIN on {name}, then press Enter:")));
+            children.push(big(pin.clone()));
+            children.push(Node::row(vec![Node::spacer(), cancel]));
+        }
+        AgentRequestKind::DisplayPasskey { passkey, entered } => {
+            children.push(text(format!("Type this on {name}, then press Enter:")));
+            children.push(big(spaced(*passkey)));
+            if *entered > 0 {
+                children.push(Node::styled(format!("{entered} of 6 typed"), TextStyle::Small));
+            }
+            children.push(Node::row(vec![Node::spacer(), cancel]));
+        }
+        AgentRequestKind::Confirm { passkey } => {
+            children.push(text(format!("Does {name} show this code?")));
+            children.push(big(spaced(*passkey)));
+            children.push(Node::row(vec![
+                Node::spacer(),
+                answer("answer:no", "No", Variant::Normal, None),
+                answer("answer:yes", "Yes, pair", Variant::Primary, None),
+            ]));
+        }
+        AgentRequestKind::Authorize => {
+            children.push(text(format!("{name} wants to pair with this computer.")));
+            children.push(Node::row(vec![
+                Node::spacer(),
+                answer("answer:no", "Deny", Variant::Normal, None),
+                answer("answer:yes", "Allow", Variant::Primary, None),
+            ]));
+        }
+        AgentRequestKind::AuthorizeService { uuid } => {
+            children.push(text(format!("{name} wants to use a service ({uuid}).")));
+            children.push(Node::row(vec![
+                Node::spacer(),
+                answer("answer:no", "Deny", Variant::Normal, None),
+                answer("answer:yes", "Allow", Variant::Primary, None),
+            ]));
+        }
+    }
+    Node::Card { child: Box::new(Node::Column { gap: Some(Num(10.0)), align: Align::Default, children }), fill: None, padding: None }
+}
+
 pub struct Bluetooth {
     info: PluginInfo,
     /// The device whose row is open (its address).
@@ -48,8 +134,10 @@ impl Bluetooth {
         }
     }
 
-    fn item(&self, device: &BluetoothDevice) -> Item {
-        let state = if device.connected {
+    fn item(&self, device: &BluetoothDevice, busy: Option<&str>) -> Item {
+        let state = if let Some(busy) = busy {
+            busy
+        } else if device.connected {
             "Connected"
         } else if device.paired {
             "Paired"
@@ -67,6 +155,9 @@ impl Bluetooth {
                 (false, true) => button(format!("connect:{address}"), "Connect", Variant::Primary),
                 (false, false) => button(format!("pair:{address}"), "Pair", Variant::Primary),
             });
+            if busy.is_some() {
+                actions = actions.into_iter().map(disabled).collect();
+            }
             Box::new(Node::row(actions))
         });
         Item {
@@ -90,10 +181,16 @@ impl Bluetooth {
         if !bt.powered {
             return children;
         }
+        if let Some(request) = &bt.request {
+            children.push(request_card(request));
+        }
         let section = |title: &str, devices: Vec<&BluetoothDevice>, children: &mut Vec<Node>| {
             if !devices.is_empty() {
                 children.push(Node::styled(title, TextStyle::Title));
-                children.push(Node::List { id: "devices".into(), items: devices.into_iter().map(|d| self.item(d)).collect() });
+                children.push(Node::List {
+                    id: "devices".into(),
+                    items: devices.into_iter().map(|d| self.item(d, bt.busy(&d.address))).collect(),
+                });
             }
         };
         section("Connected", bt.devices.iter().filter(|d| d.connected).collect(), &mut children);
@@ -171,10 +268,23 @@ impl Plugin for Bluetooth {
         out.push(Effect::Service(ServiceCmd::Bluetooth(BluetoothCmd::Visible(visible))));
     }
 
-    fn event(&mut self, event: UiEvent, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+    fn event(&mut self, event: UiEvent, cx: &Cx<'_>, out: &mut Vec<Effect>) {
         let bt = |cmd| Effect::Service(ServiceCmd::Bluetooth(cmd));
+        let request = cx.services.bluetooth.as_ref().and_then(|b| b.request.as_ref()).map(|r| r.id);
+        let answer = |answer| request.map(|id| bt(BluetoothCmd::Answer { id, answer }));
         match event {
             UiEvent::Toggle { id, value } if id == "power" => out.push(bt(BluetoothCmd::Power(value))),
+            UiEvent::Submit { id, text } if id == "pin" => out.extend(answer(AgentAnswer::Pin(text))),
+            UiEvent::Submit { id, text } if id == "passkey" => {
+                // Six digits at most; anything else leaves the question open.
+                if let Ok(passkey) = text.expose().trim().parse::<u32>()
+                    && passkey <= 999_999
+                {
+                    out.extend(answer(AgentAnswer::Passkey(passkey)));
+                }
+            }
+            UiEvent::Click { id } if id == "answer:yes" => out.extend(answer(AgentAnswer::Yes)),
+            UiEvent::Click { id } if id == "answer:no" => out.extend(answer(AgentAnswer::No)),
             UiEvent::Click { id } if id == "tile" => out.push(Effect::OpenPage("bluetooth".into())),
             UiEvent::Item { key, .. } => {
                 self.selected = if self.selected.as_deref() == Some(key.as_str()) { None } else { Some(key) };

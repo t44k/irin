@@ -18,13 +18,14 @@ pub mod state;
 mod upower;
 pub mod weather;
 
-pub use bluez::BluetoothCmd;
+pub use bluez::{AgentAnswer, BluetoothCmd};
 pub use logind::LogindCmd;
 pub use mpris::{MediaCmd, PlayerCmd};
 pub use nm::{WifiCmd, signal_bars, ssid_from_key};
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures_lite::FutureExt;
@@ -139,8 +140,11 @@ impl Services {
 }
 
 async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::Receiver<ServiceCmd>, real: bool) {
-    let ex = async_executor::LocalExecutor::new();
-    ex.run(async {
+    let ex = Rc::new(async_executor::LocalExecutor::new());
+    // Services spawn their slow operations onto it too.
+    let spawner = ex.clone();
+    ex.run(async move {
+        let ex = spawner;
         let system = match zbus::Connection::system().await {
             Ok(connection) => connection,
             Err(err) => {
@@ -164,9 +168,11 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
             }
         }
         {
-            let (system, events) = (system.clone(), events.clone());
-            ex.spawn(supervise("bluez", events.clone(), move || bluez::run(system.clone(), events.clone(), bluetooth_rx.clone())))
-                .detach();
+            let (system, events, spawner) = (system.clone(), events.clone(), ex.clone());
+            ex.spawn(supervise("bluez", events.clone(), move || {
+                bluez::run(system.clone(), events.clone(), bluetooth_rx.clone(), spawner.clone())
+            }))
+            .detach();
         }
         {
             let (system, events) = (system.clone(), events.clone());
@@ -320,6 +326,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                         d.connected = true;
                     }),
                     BluetoothCmd::Forget(a) => bt.devices.retain(|d| d.address != a),
+                    BluetoothCmd::Answer { .. } => bt.request = None,
                 }
                 let _ = events.send(ServiceEvent::Bluetooth(bt.clone()));
             }
@@ -380,11 +387,17 @@ impl Lebedia {
 
     fn service_event(&mut self, event: ServiceEvent) {
         let state = &mut self.services_state;
+        // Pairing asked something new: show the question.
+        let mut ask = false;
         match event {
             ServiceEvent::Battery(battery) => state.battery = Some(battery),
             ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
             ServiceEvent::Wifi(wifi) => state.wifi = Some(wifi),
-            ServiceEvent::Bluetooth(bluetooth) => state.bluetooth = Some(bluetooth),
+            ServiceEvent::Bluetooth(bluetooth) => {
+                let id = |bt: Option<&BluetoothState>| bt.and_then(|b| b.request.as_ref()).map(|r| r.id);
+                ask = id(Some(&bluetooth)).is_some() && id(Some(&bluetooth)) != id(state.bluetooth.as_ref());
+                state.bluetooth = Some(bluetooth);
+            }
             ServiceEvent::Players(players) => self.players_changed(players),
             ServiceEvent::Weather(weather) => state.weather = Some(weather),
             ServiceEvent::Logind(logind) => {
@@ -409,6 +422,9 @@ impl Lebedia {
                 tracing::info!("{service} unavailable: {reason}");
             }
             ServiceEvent::Failed { what, error } => self.panel_error(format!("{what}: {error}")),
+        }
+        if ask && !self.is_locked() && !(self.lebmenu.panel.is_open() && self.lebmenu.panel.page == "bluetooth") {
+            self.open_panel(None, Some("bluetooth".into()));
         }
         self.refresh_menu();
         self.refresh_panel();

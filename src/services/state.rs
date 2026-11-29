@@ -170,8 +170,58 @@ pub struct BluetoothState {
     pub adapter: Option<String>,
     pub powered: bool,
     pub discovering: bool,
-    /// Connected first, then paired, then the rest by signal.
+    /// Connected first, then paired, then the rest, each by name.
     pub devices: Vec<BluetoothDevice>,
+    /// Devices with something under way, by address: "Connecting…", "Pairing…".
+    pub busy: Vec<(String, String)>,
+    /// What pairing asks of the user right now.
+    pub request: Option<AgentRequest>,
+}
+
+impl BluetoothState {
+    pub fn busy(&self, address: &str) -> Option<&str> {
+        self.busy.iter().find(|(a, _)| a == address).map(|(_, what)| what.as_str())
+    }
+}
+
+/// A question from BlueZ while pairing, answered on the Bluetooth page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AgentRequest {
+    pub id: u32,
+    pub address: String,
+    pub name: String,
+    pub kind: AgentRequestKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum AgentRequestKind {
+    /// Type the device's PIN (older devices).
+    PinCode,
+    /// Type the 6-digit passkey the device shows.
+    Passkey,
+    /// Type this PIN on the device.
+    DisplayPinCode { pin: String },
+    /// Type this passkey on the device; `entered` keys so far.
+    DisplayPasskey { passkey: u32, entered: u16 },
+    /// Does the device show this passkey?
+    Confirm { passkey: u32 },
+    /// May the device pair?
+    Authorize,
+    /// May the device use a service?
+    AuthorizeService { uuid: String },
+}
+
+impl AgentRequestKind {
+    /// Shown, not asked: nothing to answer but Cancel.
+    pub fn display_only(&self) -> bool {
+        matches!(self, AgentRequestKind::DisplayPinCode { .. } | AgentRequestKind::DisplayPasskey { .. })
+    }
+}
+
+/// A passkey as devices show it: six digits.
+pub fn passkey_label(passkey: u32) -> String {
+    format!("{passkey:06}")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
