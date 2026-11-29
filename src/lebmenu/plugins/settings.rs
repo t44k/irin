@@ -113,7 +113,7 @@ impl Settings {
 }
 
 fn icon_button(id: String, glyph: &str, enabled: bool) -> Node {
-    Node::Button { id, label: None, glyph: Some(glyph.into()), variant: Variant::Ghost, vertical: false, enabled, countdown: None }
+    Node::Button { id, label: None, glyph: Some(glyph.into()), variant: Variant::Ghost, vertical: false, enabled, countdown: None, submit: None }
 }
 
 fn widget_row(config: &Config, widget: &WidgetEntry) -> Node {

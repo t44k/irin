@@ -175,6 +175,7 @@ impl Plugin for Home {
                 vertical: false,
                 enabled: true,
                 countdown: None,
+                submit: None,
             },
         ]);
         let buttons = Session::ALL
@@ -192,6 +193,7 @@ impl Plugin for Home {
                     vertical: true,
                     enabled: session.available(cx),
                     countdown,
+                    submit: None,
                 }
             })
             .collect();

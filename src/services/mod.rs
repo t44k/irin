@@ -9,11 +9,13 @@
 //! for screenshots). Headless runs default to `off`, so a test can't change the real machine.
 
 mod logind;
+mod nm;
 mod profiles;
 pub mod state;
 mod upower;
 
 pub use logind::LogindCmd;
+pub use nm::{WifiCmd, ssid_from_key};
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 use futures_lite::FutureExt;
 use smithay::reexports::calloop::{LoopHandle, channel};
 
-use self::state::{BatteryState, LogindState, ProfilesState, ServicesState};
+use self::state::{BatteryState, LogindState, ProfilesState, ServicesState, WifiState};
 use crate::state::{Lebedia, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +59,7 @@ impl ServicesMode {
 pub enum ServiceCmd {
     SetProfile(String),
     Logind(LogindCmd),
+    Wifi(WifiCmd),
 }
 
 /// What services report.
@@ -65,6 +68,7 @@ pub enum ServiceEvent {
     Battery(BatteryState),
     Profiles(ProfilesState),
     Logind(LogindState),
+    Wifi(WifiState),
     /// The machine is about to sleep (`true`) or just woke up.
     PrepareForSleep(bool),
     /// `loginctl lock-session`.
@@ -134,6 +138,12 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
         };
         let (profiles_tx, profiles_rx) = async_channel::unbounded::<String>();
         let (logind_tx, logind_rx) = async_channel::unbounded::<LogindCmd>();
+        let (wifi_tx, wifi_rx) = async_channel::unbounded::<WifiCmd>();
+        {
+            let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("networkmanager", events.clone(), move || nm::run(system.clone(), events.clone(), wifi_rx.clone())))
+                .detach();
+        }
         {
             let (system, events) = (system.clone(), events.clone());
             ex.spawn(supervise("logind", events.clone(), move || {
@@ -160,6 +170,9 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
                 }
                 ServiceCmd::Logind(cmd) => {
                     let _ = logind_tx.send(cmd).await;
+                }
+                ServiceCmd::Wifi(cmd) => {
+                    let _ = wifi_tx.send(cmd).await;
                 }
             }
         }
@@ -203,7 +216,10 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles, logind } = state;
+    let ServicesState { battery, mut profiles, logind, mut wifi } = state;
+    if let Some(wifi) = &wifi {
+        let _ = events.send(ServiceEvent::Wifi(wifi.clone()));
+    }
     if let Some(battery) = battery {
         let _ = events.send(ServiceEvent::Battery(battery));
     }
@@ -223,6 +239,26 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                 }
             }
             ServiceCmd::Logind(cmd) => tracing::info!("fixture: ignoring {cmd:?}"),
+            ServiceCmd::Wifi(cmd) => {
+                let Some(wifi) = &mut wifi else { continue };
+                match cmd {
+                    WifiCmd::Enabled(on) => wifi.enabled = on,
+                    WifiCmd::Connect { ssid, .. } => {
+                        let name = String::from_utf8_lossy(&ssid).into_owned();
+                        for network in &mut wifi.networks {
+                            network.active = network.name == name;
+                        }
+                        wifi.connected = Some(name);
+                    }
+                    WifiCmd::Disconnect => {
+                        wifi.connected = None;
+                        wifi.networks.iter_mut().for_each(|n| n.active = false);
+                    }
+                    WifiCmd::Forget { uuid } => wifi.saved.retain(|s| s.uuid != uuid),
+                    WifiCmd::Visible(_) => {}
+                }
+                let _ = events.send(ServiceEvent::Wifi(wifi.clone()));
+            }
         }
     }
 }
@@ -233,6 +269,7 @@ impl Lebedia {
         match event {
             ServiceEvent::Battery(battery) => state.battery = Some(battery),
             ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
+            ServiceEvent::Wifi(wifi) => state.wifi = Some(wifi),
             ServiceEvent::Logind(logind) => {
                 state.logind = Some(logind);
                 // A (re)started logind service holds nothing yet.
@@ -247,6 +284,7 @@ impl Lebedia {
                     "upower" => state.battery = None,
                     "power-profiles" => state.profiles = None,
                     "logind" => state.logind = None,
+                    "networkmanager" => state.wifi = None,
                     _ => {}
                 }
                 tracing::info!("{service} unavailable: {reason}");

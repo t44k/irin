@@ -174,6 +174,9 @@ pub enum Node {
         /// 0..1 of a running countdown, drawn as a ring.
         #[serde(default)]
         countdown: Option<Num>,
+        /// Submits this input (its typed text) instead of sending a click.
+        #[serde(default)]
+        submit: Option<String>,
     },
     /// A shortcut on the home page: a glyph, a label, a detail line; `active` lights it up.
     Tile {
@@ -286,6 +289,7 @@ impl Node {
             vertical: false,
             enabled: true,
             countdown: None,
+            submit: None,
         }
     }
 

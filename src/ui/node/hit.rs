@@ -6,6 +6,8 @@ use super::layout::{Bounds, Laid};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Target {
     Button { id: String },
+    /// A button that submits an input's text.
+    Submit { id: String, input: String },
     Tile { id: String },
     Toggle { id: String, value: bool },
     Segment { id: String, index: usize },
@@ -20,7 +22,7 @@ impl Target {
     /// Identifies the region across re-layouts (for hover and press state).
     pub fn key(&self) -> String {
         match self {
-            Target::Button { id } => format!("button:{id}"),
+            Target::Button { id } | Target::Submit { id, .. } => format!("button:{id}"),
             Target::Tile { id } => format!("tile:{id}"),
             Target::Toggle { id, .. } => format!("toggle:{id}"),
             Target::Segment { id, index } => format!("segment:{id}:{index}"),
@@ -94,7 +96,13 @@ fn push(out: &mut Regions, clip: Option<Bounds>, bounds: Bounds, target: Target,
 fn collect(laid: &Laid<'_>, clip: Option<Bounds>, out: &mut Regions) {
     let b = laid.bounds;
     match laid.node {
-        Node::Button { id, enabled, .. } => push(out, clip, b, Target::Button { id: id.clone() }, *enabled),
+        Node::Button { id, enabled, submit, .. } => {
+            let target = match submit {
+                Some(input) => Target::Submit { id: id.clone(), input: input.clone() },
+                None => Target::Button { id: id.clone() },
+            };
+            push(out, clip, b, target, *enabled);
+        }
         Node::Tile { id, .. } => push(out, clip, b, Target::Tile { id: id.clone() }, true),
         Node::Toggle { id, value, enabled, .. } => {
             push(out, clip, b, Target::Toggle { id: id.clone(), value: *value }, *enabled);

@@ -108,7 +108,7 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
             pangocairo::functions::show_layout(cr, &layout);
         }
         Node::Image { src, round, .. } => draw_image(cr, b, src, *round, look, ia),
-        Node::Button { id, label, glyph, variant, vertical, enabled, countdown } => {
+        Node::Button { id, label, glyph, variant, vertical, enabled, countdown, .. } => {
             let key = format!("button:{id}");
             let (fill, ink) = match variant {
                 Variant::Normal => (Some(look.role(Role::SurfaceContainerHighest)), look.colors.fg),
@@ -551,7 +551,7 @@ mod tests {
             Node::row(vec![
                 Node::Image { src: "none".into(), size: Num(44.0), round: true },
                 Node::column(vec![Node::styled("t44k", TextStyle::Title), Node::styled("up 3 h 12 min", TextStyle::Small)]),
-                Node::Button { id: "settings".into(), label: None, glyph: Some("\u{f0493}".into()), variant: Variant::Ghost, vertical: false, enabled: true, countdown: None },
+                Node::Button { id: "settings".into(), label: None, glyph: Some("\u{f0493}".into()), variant: Variant::Ghost, vertical: false, enabled: true, countdown: None, submit: None },
             ]),
             Node::Grid {
                 columns: 5,
@@ -567,6 +567,7 @@ mod tests {
                         vertical: true,
                         enabled: true,
                         countdown: (i == 3).then_some(Num(0.6)),
+                        submit: None,
                     })
                     .collect(),
             },

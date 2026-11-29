@@ -146,6 +146,14 @@ impl Panel {
         self.focus.is_some()
     }
 
+    /// Takes what was typed into an input (it's gone from the panel afterwards).
+    fn take_draft(&mut self, input: &str) -> Secret {
+        if self.focus.as_deref().is_some_and(|f| f.strip_prefix("input:") == Some(input)) {
+            self.focus = None;
+        }
+        self.drafts.remove(input).unwrap_or_default()
+    }
+
     /// Forgets everything typed and any interaction in progress.
     fn reset(&mut self) {
         self.hover = None;
@@ -174,8 +182,13 @@ fn namespace(node: &mut Node, plugin: &str) {
             prefix(id);
             namespace(child, plugin);
         }
-        Node::Button { id, .. }
-        | Node::Tile { id, .. }
+        Node::Button { id, submit, .. } => {
+            prefix(id);
+            if let Some(input) = submit {
+                prefix(input);
+            }
+        }
+        Node::Tile { id, .. }
         | Node::Toggle { id, .. }
         | Node::Segmented { id, .. }
         | Node::Slider { id, .. }
@@ -669,6 +682,10 @@ impl Lebedia {
         };
         let (id, event) = match region.target {
             Target::Button { id } | Target::Tile { id } => (id.clone(), UiEvent::Click { id }),
+            Target::Submit { input, .. } => {
+                let text = self.lebmenu.panel.take_draft(&input);
+                (input.clone(), UiEvent::Submit { id: input, text })
+            }
             Target::Toggle { id, value } => (id.clone(), UiEvent::Toggle { id, value: !value }),
             Target::Segment { id, index } => (id.clone(), UiEvent::Select { id, index }),
             Target::Step { id, delta } => (id.clone(), UiEvent::Step { id, delta }),

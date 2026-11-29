@@ -75,6 +75,77 @@ pub struct LogindState {
     pub can_poweroff: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Security {
+    #[default]
+    Open,
+    Wep,
+    /// WPA/WPA2 with a password.
+    Wpa,
+    /// WPA3 (SAE) only.
+    Wpa3,
+    /// 802.1X: needs a username and certificates.
+    Enterprise,
+}
+
+impl Security {
+    pub fn label(self) -> &'static str {
+        match self {
+            Security::Open => "Open",
+            Security::Wep => "WEP",
+            Security::Wpa => "WPA2",
+            Security::Wpa3 => "WPA3",
+            Security::Enterprise => "Enterprise",
+        }
+    }
+
+    pub fn needs_password(self) -> bool {
+        !matches!(self, Security::Open)
+    }
+}
+
+/// A network in range (access points of one SSID, the strongest one's details).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Network {
+    /// The SSID's bytes in hex: SSIDs needn't be text.
+    pub key: String,
+    pub name: String,
+    pub strength: u8,
+    pub security: Security,
+    pub saved: bool,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedNetwork {
+    pub key: String,
+    pub name: String,
+    pub uuid: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WifiState {
+    /// The radio is on.
+    pub enabled: bool,
+    /// Not blocked by a hardware switch.
+    pub hardware: bool,
+    /// The Wi-Fi interface, if there is one.
+    pub device: Option<String>,
+    pub connected: Option<String>,
+    pub connecting: bool,
+    /// Signal of the current network, in percent.
+    pub signal: Option<u8>,
+    /// Filled in while the Wi-Fi page is open.
+    pub networks: Vec<Network>,
+    pub saved: Vec<SavedNetwork>,
+    /// Whether `networks` and `saved` are current.
+    pub listed: bool,
+}
+
 /// Everything known about the services; `None` while a service hasn't reported (or is down).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -82,6 +153,7 @@ pub struct ServicesState {
     pub battery: Option<BatteryState>,
     pub profiles: Option<ProfilesState>,
     pub logind: Option<LogindState>,
+    pub wifi: Option<WifiState>,
 }
 
 /// "3 h 12 min" or "45 min".
