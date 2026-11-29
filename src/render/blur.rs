@@ -20,7 +20,7 @@ use super::blur_gl::{self, BlurGl};
 use super::shaders::Shaders;
 
 /// How far each pass reaches, in pixels of the level it draws.
-const OFFSET: f32 = 2.5;
+pub(super) const OFFSET: f32 = 2.5;
 
 /// `LEBEDIA_BLUR_TIMING=<n>` logs how long the GPU spends on the blur, every `n` frames (it
 /// waits for the GPU to finish each one, so it's for measuring only).
@@ -66,7 +66,7 @@ pub struct Blur {
 }
 
 /// Lets `texture` be sampled smoothly from unit 1 (and unit 0 is left active).
-unsafe fn bind_source(gl: &ffi::Gles2, texture: &GlesTexture) {
+pub(super) unsafe fn bind_source(gl: &ffi::Gles2, texture: &GlesTexture) {
     unsafe {
         gl.ActiveTexture(ffi::TEXTURE1);
         gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
@@ -78,7 +78,7 @@ unsafe fn bind_source(gl: &ffi::Gles2, texture: &GlesTexture) {
     }
 }
 
-unsafe fn unbind_source(gl: &ffi::Gles2) {
+pub(super) unsafe fn unbind_source(gl: &ffi::Gles2) {
     unsafe {
         gl.ActiveTexture(ffi::TEXTURE1);
         gl.BindTexture(ffi::TEXTURE_2D, 0);

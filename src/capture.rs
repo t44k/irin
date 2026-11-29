@@ -3,16 +3,17 @@
 //! Capture requests wait for the next render of their output and reuse its elements, so a
 //! screencast costs one extra draw into the client's buffer per frame and nothing when idle.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::{Element, Kind, RenderElement};
-use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::utils::draw_render_elements;
+use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
+use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame as _, ImportDma, Offscreen, Renderer, TextureMapping};
 use smithay::output::{Output, WeakOutput};
 use smithay::reexports::wayland_server::protocol::wl_shm;
-use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
+use smithay::utils::user_data::UserDataMap;
+use smithay::utils::{Buffer, Physical, Rectangle, Scale, Size, Transform};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::image_capture_source::{
@@ -41,6 +42,9 @@ pub struct CaptureState {
     pub pending: Vec<PendingFrame>,
     /// Render node and formats for dmabuf captures, set by the backend.
     pub dmabuf: Option<DmabufConstraints>,
+    /// What framebuffer effects (the blur behind windows) keep between captures, per output, so
+    /// a screencast doesn't make their textures anew every frame.
+    effects: HashMap<String, HashMap<Id, UserDataMap>>,
 }
 
 /// What a capture source points at.
@@ -89,6 +93,9 @@ impl Lebedia {
     /// Draws pending captures of `output` from the frame just rendered.
     pub fn fulfill_captures(&mut self, renderer: &mut GlesRenderer, output: &Output, elements: &[OutputElements]) {
         if self.capture.pending.is_empty() {
+            if self.capture.sessions.is_empty() {
+                self.capture.effects.clear();
+            }
             return;
         }
         let now: Duration = self.clock.now().into();
@@ -113,7 +120,8 @@ impl Lebedia {
                     let scale = output.current_scale().fractional_scale();
                     let size = self.capture_size(&target).unwrap_or_default();
                     let clear = Color32F::from(self.config.decoration.background.premultiplied());
-                    draw_into_buffer(renderer, &p.frame, size, scale, clear, &elements)
+                    let effects = self.capture.effects.entry(output.name()).or_default();
+                    draw_into_buffer(renderer, &p.frame, size, scale, clear, &elements, effects)
                 }
                 Target::Window(id) => self.capture_window(renderer, *id, output, &p.frame),
             };
@@ -147,8 +155,36 @@ impl Lebedia {
         let elements: Vec<OutputElements> = surfaces.into_iter().map(OutputElements::Surface).collect();
         let refs: Vec<&OutputElements> = elements.iter().collect();
         let size = geo.size.to_f64().to_physical_precise_round(scale);
-        draw_into_buffer(renderer, frame, size, scale, Color32F::TRANSPARENT, &refs)
+        draw_into_buffer(renderer, frame, size, scale, Color32F::TRANSPARENT, &refs, &mut HashMap::new())
     }
+}
+
+/// Draws `elements` (front to back) over `area`, bottom first, letting framebuffer effects (the
+/// blur behind windows) copy what's under them before they draw, which smithay's
+/// `draw_render_elements` doesn't; `effects` keeps what they made for the next capture.
+fn draw_elements(
+    frame: &mut GlesFrame<'_, '_>,
+    scale: f64,
+    elements: &[&OutputElements],
+    area: Rectangle<i32, Physical>,
+    effects: &mut HashMap<Id, UserDataMap>,
+) -> Result<(), GlesError> {
+    let mut seen = HashSet::new();
+    for element in elements.iter().rev() {
+        let geometry = element.geometry(Scale::from(scale));
+        let Some(visible) = geometry.intersection(area) else { continue };
+        let damage = [Rectangle::new(visible.loc - geometry.loc, visible.size)];
+        if element.is_framebuffer_effect() {
+            seen.insert(element.id().clone());
+            let cache = effects.entry(element.id().clone()).or_default();
+            element.capture_framebuffer(frame, element.src(), geometry, cache)?;
+            element.draw(frame, element.src(), geometry, &damage, &[], Some(cache))?;
+        } else {
+            element.draw(frame, element.src(), geometry, &damage, &[], None)?;
+        }
+    }
+    effects.retain(|id, _| seen.contains(id));
+    Ok(())
 }
 
 fn draw_into_buffer(
@@ -158,6 +194,7 @@ fn draw_into_buffer(
     scale: f64,
     clear: Color32F,
     elements: &[&OutputElements],
+    effects: &mut HashMap<Id, UserDataMap>,
 ) -> anyhow::Result<()> {
     let buffer = frame.buffer();
     let full = [Rectangle::from_size(size)];
@@ -166,7 +203,7 @@ fn draw_into_buffer(
         let mut target = renderer.bind(&mut dmabuf)?;
         let mut f = renderer.render(&mut target, size, Transform::Normal)?;
         f.clear(clear, &full)?;
-        draw_render_elements::<GlesRenderer, _, _>(&mut f, scale, elements, &full)?;
+        draw_elements(&mut f, scale, elements, full[0], effects)?;
         f.finish()?.wait()?;
         return Ok(());
     }
@@ -178,7 +215,7 @@ fn draw_into_buffer(
     {
         let mut f = renderer.render(&mut target, size, Transform::Normal)?;
         f.clear(clear, &full)?;
-        draw_render_elements::<GlesRenderer, _, _>(&mut f, scale, elements, &full)?;
+        draw_elements(&mut f, scale, elements, full[0], effects)?;
         let _ = f.finish()?;
     }
     let mapping = renderer.copy_framebuffer(&target, Rectangle::from_size(buffer_size), Fourcc::Argb8888)?;

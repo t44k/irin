@@ -59,6 +59,7 @@ use crate::cursor::CursorManager;
 use crate::input::{GestureState, KeyRepeat};
 use crate::protocols::ext_workspace::ExtWorkspaceState;
 use crate::protocols::foreign_toplevel::ForeignToplevelState;
+use crate::protocols::background_blur::BackgroundBlurState;
 use crate::protocols::gamma_control::GammaControlState;
 use crate::protocols::output_management::OutputManagementState;
 use crate::render::Renderables;
@@ -132,6 +133,7 @@ pub struct Lebedia {
     pub ext_workspace_state: ExtWorkspaceState,
     pub foreign_toplevel_state: ForeignToplevelState,
     pub gamma_state: GammaControlState,
+    pub background_blur: BackgroundBlurState,
     pub output_management_state: OutputManagementState,
 
     pub seat: Seat<State>,
@@ -365,6 +367,7 @@ impl Lebedia {
         let image_copy_capture_state = ImageCopyCaptureState::new::<State>(&dh);
         let foreign_toplevel_state = ForeignToplevelState::new(&dh);
         let gamma_state = GammaControlState::new(&dh);
+        let background_blur = BackgroundBlurState::new(&dh);
         let output_management_state = OutputManagementState::new(&dh);
         TextInputManagerState::new::<State>(&dh);
         InputMethodManagerState::new::<State, _>(&dh, |_| true);
@@ -455,6 +458,7 @@ impl Lebedia {
             ext_workspace_state,
             foreign_toplevel_state,
             gamma_state,
+            background_blur,
             output_management_state,
             seat,
             popups: PopupManager::default(),
@@ -891,6 +895,10 @@ impl Lebedia {
             || self.config.general.cursor_size != old.general.cursor_size
         {
             self.cursor = CursorManager::new(&self.config.general.cursor_theme, self.config.general.cursor_size);
+        }
+        let blur = self.config.decoration.window_blur > 0;
+        if blur != (old.decoration.window_blur > 0) {
+            self.background_blur.set_enabled(blur);
         }
         let default_tiling = self.config.layout.default.clone();
         for ws in &mut self.workspaces {

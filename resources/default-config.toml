@@ -85,6 +85,9 @@ border_width = 2
 corner_radius = 10
 dim_special = 0.3
 special_blur = 5              # blur behind special workspaces: passes, 0 = none
+# Blur behind translucent windows and bars that ask for it (ext-background-effect or KDE blur:
+# kitty with background_opacity < 1 and background_blur 1, for one): halvings, 0 = none.
+window_blur = 4
 background = "#121216"
 
 # The wallpaper: png, jpeg or webp; mode is fill, fit, center, stretch or tile.

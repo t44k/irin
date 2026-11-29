@@ -1337,6 +1337,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
+ "wayland-protocols-plasma",
  "xcursor",
  "zbus",
  "zeroize",
@@ -3056,6 +3057,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
+ "wayland-server",
 ]
 
 [[package]]

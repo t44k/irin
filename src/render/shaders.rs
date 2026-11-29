@@ -179,11 +179,35 @@ void main() {
 }
 "#;
 
+/// A surface's blurred backdrop (unit 1), through `blur_map` (element to copy coordinates),
+/// cut to rounded corners: `radii` in pixels of what's drawn, top-left, top-right, bottom-right,
+/// bottom-left.
+const BLUR_BEHIND: &str = r#"
+precision highp float;
+varying vec2 v_coords;
+uniform vec2 size;
+uniform float alpha;
+uniform sampler2D src_tex;
+uniform mat3 blur_map;
+uniform vec4 radii;
+
+void main() {
+    vec2 c = v_coords * size - size * 0.5;
+    float r = c.x < 0.0 ? (c.y < 0.0 ? radii.x : radii.w) : (c.y < 0.0 ? radii.y : radii.z);
+    vec2 q = abs(c) - (size * 0.5 - vec2(r));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float clip = clamp(0.5 - d, 0.0, 1.0);
+    vec2 tc = (blur_map * vec3(v_coords, 1.0)).xy;
+    gl_FragColor = texture2D(src_tex, tc) * (alpha * clip);
+}
+"#;
+
 pub struct Shaders {
     pub thumbnail: GlesPixelProgram,
     pub border: GlesPixelProgram,
     pub clipped_surface: GlesTexProgram,
     pub blur_show: GlesPixelProgram,
+    pub blur_behind: GlesPixelProgram,
 }
 
 impl Shaders {
@@ -224,7 +248,15 @@ impl Shaders {
             ],
         )?;
         let blur_show = renderer.compile_custom_pixel_shader(BLUR_SHOW, &[UniformName::new("src_tex", UniformType::_1i)])?;
-        Ok(Shaders { thumbnail, border, clipped_surface, blur_show })
+        let blur_behind = renderer.compile_custom_pixel_shader(
+            BLUR_BEHIND,
+            &[
+                UniformName::new("src_tex", UniformType::_1i),
+                UniformName::new("blur_map", UniformType::Matrix3x3),
+                UniformName::new("radii", UniformType::_4f),
+            ],
+        )?;
+        Ok(Shaders { thumbnail, border, clipped_surface, blur_show, blur_behind })
     }
 
     /// The programs for this renderer's GL context, compiled on first use.

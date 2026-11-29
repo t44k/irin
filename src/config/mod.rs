@@ -366,6 +366,9 @@ pub struct Decoration {
     pub dim_special: f32,
     /// How strongly what's behind a shown special workspace is blurred: passes, 0 (off) to 8.
     pub special_blur: u32,
+    /// How strongly what's behind translucent windows that ask for it (kitty's
+    /// `background_blur`, ext-background-effect and KDE blur) is blurred: halvings, 0 (off) to 8.
+    pub window_blur: u32,
     pub background: Color,
 }
 
@@ -378,6 +381,7 @@ impl Default for Decoration {
             corner_radius: 10.0,
             dim_special: 0.3,
             special_blur: 5,
+            window_blur: 4,
             background: Color([0.07, 0.07, 0.09, 1.0]),
         }
     }

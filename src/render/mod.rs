@@ -1,6 +1,7 @@
 //! Turns the model into render elements for one output, front to back.
 
 pub mod anim;
+pub mod backdrop;
 pub mod blur;
 pub mod blur_gl;
 pub mod clipped;
@@ -53,6 +54,7 @@ render_elements! {
     Clipped = ClippedSurfaceElement,
     Ui = UiElement,
     Blur = blur::BlurElement,
+    Backdrop = backdrop::BackdropElement,
 }
 
 /// Render state that outlives a frame: cached border elements (stable ids keep damage
@@ -68,6 +70,8 @@ pub struct Renderables {
     lock_ids: HashMap<String, Id>,
     /// What's behind a shown special workspace, blurred, per output.
     blurs: HashMap<String, blur::Blur>,
+    /// For the blur behind translucent windows, this frame (none when it's off).
+    blurring: Option<backdrop::Blurring>,
 }
 
 /// Plane-shader elements keep a stable id per key and a commit counter that moves whenever
@@ -102,6 +106,14 @@ impl Lebedia {
         let output_geo = output_geometry(output).to_f64();
         let shaders = Shaders::get(renderer);
         let mut elements = Vec::new();
+        let passes = self.config.decoration.window_blur.min(8);
+        self.renderables.blurring = match &shaders {
+            Some(shaders) if passes > 0 => blur_gl::BlurGl::get(renderer)
+                .filter(|gl| gl.blit)
+                .map(|gl| backdrop::Blurring { gl, program: shaders.blur_behind.clone(), passes }),
+            _ => None,
+        };
+        let blurring = self.renderables.blurring.clone();
 
         self.cursor_elements(renderer, output, scale, &mut elements);
 
@@ -138,7 +150,7 @@ impl Lebedia {
 
         self.update_thumbnails(renderer, output, scale);
 
-        layer_elements(renderer, output, Layer::Overlay, scale, &mut elements);
+        layer_elements(renderer, output, Layer::Overlay, scale, blurring.as_ref(), &mut elements);
 
         let Some(os) = self.output_state(output) else { return elements };
         let regular = os.workspace;
@@ -160,7 +172,7 @@ impl Lebedia {
             return elements;
         }
 
-        layer_elements(renderer, output, Layer::Top, scale, &mut elements);
+        layer_elements(renderer, output, Layer::Top, scale, blurring.as_ref(), &mut elements);
 
         // The menubar stays above special workspaces: those keep clear of the strip column.
         if self.menu_visible(output) {
@@ -212,8 +224,8 @@ impl Lebedia {
                 self.workspace_elements(renderer, shaders.as_deref(), regular, output, Point::default(), scale, &mut behind);
             }
         }
-        layer_elements(renderer, output, Layer::Bottom, scale, &mut behind);
-        layer_elements(renderer, output, Layer::Background, scale, &mut behind);
+        layer_elements(renderer, output, Layer::Bottom, scale, blurring.as_ref(), &mut behind);
+        layer_elements(renderer, output, Layer::Background, scale, blurring.as_ref(), &mut behind);
         let size = output_geo.size.to_physical_precise_round(scale);
         if let Some(wallpaper) = self.wallpaper_element(renderer, output, size) {
             behind.push(OutputElements::Ui(wallpaper));
@@ -720,6 +732,29 @@ impl Lebedia {
             let element = self.border_element(shaders, id, area, color.premultiplied(), radius + width, width, scale);
             out.push(OutputElements::Shader(element));
         }
+        // A translucent window that asked for it gets what's behind it blurred, right behind it
+        // (a fullscreen one has nothing behind).
+        if !fullscreen
+            && let Some(blurring) = self.renderables.blurring.clone()
+            && let Some(surface) = self.window(id).and_then(|w| w.window.wl_surface().map(|s| s.into_owned()))
+        {
+            let zoom = (open < 1.0).then(|| {
+                let center: Point<i32, Physical> =
+                    (rect.loc - output_loc + rect.size.downscale(2.0).to_point()).to_physical_precise_round(scale);
+                (center, 0.9 + 0.1 * open)
+            });
+            let placed = backdrop::Placed {
+                surface_loc: loc,
+                area: Rectangle::new(rect.loc - output_loc, window_geo.size.to_f64()).to_physical_precise_round(scale),
+                // Rounded like the window (not while it opens: it isn't clipped then).
+                radii: if clip { radii.map(|r| (r * scale) as f32) } else { [0.0; 4] },
+                zoom,
+                alpha,
+            };
+            if let Some(element) = blurring.element(&surface, &placed, scale) {
+                out.push(OutputElements::Backdrop(element));
+            }
+        }
     }
 
     fn push_window_surfaces(
@@ -969,7 +1004,14 @@ fn plane_signature(fill: &Fill<'_>, params: &PlaneParams, output_loc: Point<f64,
     ]
 }
 
-fn layer_elements(renderer: &mut GlesRenderer, output: &Output, layer: Layer, scale: f64, out: &mut Vec<OutputElements>) {
+fn layer_elements(
+    renderer: &mut GlesRenderer,
+    output: &Output,
+    layer: Layer,
+    scale: f64,
+    blurring: Option<&backdrop::Blurring>,
+    out: &mut Vec<OutputElements>,
+) {
     let map = layer_map_for_output(output);
     for surface in map.layers_on(layer).rev() {
         let Some(geo) = map.layer_geometry(surface) else { continue };
@@ -977,6 +1019,19 @@ fn layer_elements(renderer: &mut GlesRenderer, output: &Output, layer: Layer, sc
         let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
             surface.render_elements(renderer, loc, Scale::from(scale), 1.0);
         out.extend(elements.into_iter().map(OutputElements::Surface));
+        // Bars and panels can ask for what's behind them blurred, like windows.
+        if let Some(blurring) = blurring {
+            let placed = backdrop::Placed {
+                surface_loc: loc,
+                area: geo.to_f64().to_physical_precise_round(scale),
+                radii: [0.0; 4],
+                zoom: None,
+                alpha: 1.0,
+            };
+            if let Some(element) = blurring.element(surface.wl_surface(), &placed, scale) {
+                out.push(OutputElements::Backdrop(element));
+            }
+        }
     }
 }
 

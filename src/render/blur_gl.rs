@@ -2,10 +2,11 @@
 //! (with a fence and a flush), which for a chain of small passes costs more than the passes. Here
 //! each pass is a framebuffer switch and one draw, and the GPU gets them in a single submission.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::rc::Rc;
 
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
+use smithay::utils::{Physical, Rectangle};
 
 const VERTEX: &str = r#"
 #version 100
@@ -61,6 +62,7 @@ void main() {
 }
 "#;
 
+#[derive(Debug)]
 pub struct Program {
     id: ffi::types::GLuint,
     position: ffi::types::GLuint,
@@ -70,10 +72,13 @@ pub struct Program {
 }
 
 /// The programs and the quad they draw, per GL context.
+#[derive(Debug)]
 pub struct BlurGl {
     pub down: Program,
     pub up: Program,
     quad: ffi::types::GLuint,
+    /// GLES 3 or newer: framebuffers can be copied with a blit (the blur behind windows).
+    pub blit: bool,
 }
 
 unsafe fn shader(gl: &ffi::Gles2, kind: ffi::types::GLenum, source: &str) -> Result<ffi::types::GLuint, String> {
@@ -138,7 +143,11 @@ impl BlurGl {
             let corners: [f32; 8] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0];
             gl.BufferData(ffi::ARRAY_BUFFER, size_of_val(&corners) as isize, corners.as_ptr().cast(), ffi::STATIC_DRAW);
             gl.BindBuffer(ffi::ARRAY_BUFFER, 0);
-            Ok::<_, String>(BlurGl { down, up, quad })
+            let version = gl.GetString(ffi::VERSION);
+            let version = if version.is_null() { String::new() } else { CStr::from_ptr(version.cast()).to_string_lossy().into_owned() };
+            // "OpenGL ES 3.2 Mesa …"
+            let major = version.split_whitespace().find_map(|w| w.split('.').next()?.parse::<u32>().ok());
+            Ok::<_, String>(BlurGl { down, up, quad, blit: major.is_some_and(|m| m >= 3) })
         });
         match compiled {
             Ok(Ok(blur)) => {
@@ -177,6 +186,63 @@ impl BlurGl {
             gl.VertexAttribPointer(program.position, 2, ffi::FLOAT, ffi::FALSE, 0, std::ptr::null());
             gl.DrawArrays(ffi::TRIANGLE_STRIP, 0, 4);
             gl.DisableVertexAttribArray(program.position);
+        }
+    }
+
+    /// In the middle of a frame: copies `from` (a rectangle of the frame's framebuffer, in its
+    /// own coordinates) into the first of `levels`, halved, and blurs it there, down the levels
+    /// and back up. GL is left as the frame had it.
+    ///
+    /// # Safety
+    /// A current GL context, GLES 3 or newer, inside a frame; `levels` are textures, each half
+    /// the one before.
+    pub unsafe fn copy_and_blur(
+        &self,
+        gl: &ffi::Gles2,
+        from: Rectangle<i32, Physical>,
+        levels: &[(ffi::types::GLuint, (i32, i32))],
+        offset: f32,
+    ) -> Result<(), String> {
+        unsafe {
+            let mut target = 0;
+            gl.GetIntegerv(ffi::FRAMEBUFFER_BINDING, &mut target);
+            let mut viewport = [0; 4];
+            gl.GetIntegerv(ffi::VIEWPORT, viewport.as_mut_ptr());
+            let mut fbos = Vec::with_capacity(levels.len());
+            for &(texture, _) in levels {
+                match framebuffer(gl, texture) {
+                    Some(fbo) => fbos.push(fbo),
+                    None => break,
+                }
+            }
+            let done = if fbos.len() == levels.len() && !levels.is_empty() {
+                gl.Disable(ffi::SCISSOR_TEST);
+                gl.Disable(ffi::BLEND);
+                gl.BindFramebuffer(ffi::READ_FRAMEBUFFER, target as ffi::types::GLuint);
+                gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, fbos[0]);
+                let (w, h) = levels[0].1;
+                let (x0, y0) = (from.loc.x, from.loc.y);
+                let (x1, y1) = (x0 + from.size.w, y0 + from.size.h);
+                gl.BlitFramebuffer(x0, y0, x1, y1, 0, 0, w, h, ffi::COLOR_BUFFER_BIT, ffi::LINEAR);
+                let last = levels.len() - 1;
+                for i in 1..=last {
+                    self.pass(gl, &self.down, levels[i - 1].0, fbos[i], levels[i].1, offset);
+                }
+                for i in (0..last).rev() {
+                    self.pass(gl, &self.up, levels[i + 1].0, fbos[i], levels[i].1, offset);
+                }
+                self.done(gl);
+                Ok(())
+            } else {
+                Err("a level can't be drawn into".to_string())
+            };
+            gl.DeleteFramebuffers(fbos.len() as i32, fbos.as_ptr());
+            gl.BindFramebuffer(ffi::FRAMEBUFFER, target as ffi::types::GLuint);
+            gl.Viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            gl.Enable(ffi::SCISSOR_TEST);
+            gl.Enable(ffi::BLEND);
+            gl.BlendFunc(ffi::ONE, ffi::ONE_MINUS_SRC_ALPHA);
+            done
         }
     }
 
