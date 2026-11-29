@@ -20,6 +20,7 @@ impl SessionLockHandler for State {
             return;
         }
         lb.lock = LockState::Locking(confirmation);
+        lb.close_launcher();
         for os in &mut lb.outputs {
             os.lock_rendered = false;
         }

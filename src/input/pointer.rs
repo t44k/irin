@@ -30,6 +30,8 @@ pub enum PointerHit {
     Tab(WindowId),
     /// lebmenu.
     Menu,
+    /// The launcher panel.
+    Launcher,
     /// The dimmed area around a shown special workspace.
     Blocked,
     Nothing,
@@ -68,6 +70,10 @@ impl Lebedia {
                 .unwrap_or(PointerHit::Nothing),
                 None => PointerHit::Nothing,
             };
+        }
+
+        if self.launcher_hit(pos).is_some() {
+            return PointerHit::Launcher;
         }
 
         let layers = layer_map_for_output(&output);
@@ -283,6 +289,9 @@ impl State {
     ) {
         let pointer = self.lebedia.seat.get_pointer().unwrap();
         let old_output = self.lebedia.output_under(pointer.current_location());
+        if self.lebedia.launcher.output.is_some() {
+            self.lebedia.launcher_hover(pos);
+        }
         pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });
         pointer.frame(self);
 
@@ -331,6 +340,13 @@ impl State {
         }
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            // The launcher is modal: a click picks a result or, outside, closes it.
+            if self.lebedia.launcher.output.is_some() {
+                self.lebedia.launcher_click(pos);
+                self.lebedia.swallowed_button = Some(button);
+                self.apply_pending_focus();
+                return;
+            }
             let hit = self.lebedia.hit_test(pos);
 
             // Mouse binds (Mod+drag).
@@ -382,6 +398,8 @@ impl State {
                     return;
                 }
                 PointerHit::Menu => {
+                    let output = self.lebedia.output_under(pos);
+                    self.lebedia.open_launcher(output);
                     self.lebedia.swallowed_button = Some(button);
                     return;
                 }
@@ -441,6 +459,12 @@ impl State {
         };
         let horizontal = amount(Axis::Horizontal);
         let vertical = amount(Axis::Vertical);
+
+        let pos = self.lebedia.pointer_location();
+        if self.lebedia.launcher_hit(pos).is_some() {
+            self.lebedia.launcher_axis(vertical * factor);
+            return;
+        }
 
         let mut frame = AxisFrame::new(event.time()).source(source);
         if horizontal != 0.0 {

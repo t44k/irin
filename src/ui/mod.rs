@@ -5,6 +5,9 @@
 //! a [`UiElement`], so text stays sharp at fractional scales. A buffer only redraws when the
 //! key of its content changes, so a UI that doesn't change costs nothing per frame.
 
+pub mod apps;
+pub mod icons;
+pub mod launcher;
 pub mod lebmenu;
 pub mod sysinfo;
 pub mod titlebar;

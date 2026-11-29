@@ -161,6 +161,8 @@ pub struct Lebedia {
     pub renderables: Renderables,
     pub wallpapers: crate::render::wallpaper::Wallpapers,
     pub sysinfo: crate::ui::sysinfo::SysInfo,
+    pub launcher: crate::ui::launcher::Launcher,
+    pub icons: crate::ui::icons::IconCache,
     /// A value that just changed, shown in lebmenu until the instant.
     pub osd: Option<(crate::ui::lebmenu::Osd, std::time::Instant)>,
     /// What lebmenu showed last (to redraw only on change).
@@ -343,6 +345,7 @@ impl Lebedia {
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
         crate::ui::lebmenu::start(&loop_handle);
+        let icons = crate::ui::icons::IconCache::new(&loop_handle);
 
         Lebedia {
             config,
@@ -408,6 +411,8 @@ impl Lebedia {
             renderables: Renderables::default(),
             wallpapers,
             sysinfo: Default::default(),
+            launcher: Default::default(),
+            icons,
             osd: None,
             menu_shown: None,
             animations: Animations::default(),
@@ -780,6 +785,9 @@ impl Lebedia {
             if let WorkspaceKind::Special(name) = &ws.kind {
                 ws.has_strip = self.config.special(name).strip;
             }
+        }
+        if self.config.ui.icon_theme != old.ui.icon_theme {
+            self.icons.clear();
         }
         self.animations.configure(&self.config.animations);
         self.arrange_all();

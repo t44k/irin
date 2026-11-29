@@ -120,6 +120,10 @@ impl Lebedia {
             return elements;
         }
 
+        if let Some(launcher) = self.launcher_element(renderer, output, scale) {
+            elements.push(OutputElements::Ui(launcher));
+        }
+
         self.update_thumbnails(renderer, output, scale);
 
         layer_elements(renderer, output, Layer::Overlay, scale, &mut elements);

@@ -109,6 +109,7 @@ impl State {
                     self.lebedia.queue_redraw_all();
                 }
             }
+            Action::Launcher(cmd) => lb.launcher_cmd(cmd),
             Action::MoveWindow | Action::ResizeWindow => (),
         }
         self.apply_pending_focus();

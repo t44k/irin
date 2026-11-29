@@ -10,6 +10,7 @@ use super::KeyRepeat;
 use crate::config::Action;
 use crate::config::keys::Mods;
 use crate::state::{Lebedia, State};
+use crate::ui::launcher::{LauncherCmd, LauncherKey};
 
 pub enum KeyAction {
     Bind { action: Action, repeat: bool },
@@ -138,6 +139,16 @@ impl Lebedia {
             return FilterResult::Intercept(Some(KeyAction::ChangeVt(vt)));
         }
 
+        // An open launcher takes the keyboard; Mod combos still reach the binds.
+        if self.launcher.output.is_some() && !self.is_locked() && !mods.logo {
+            self.suppressed_keys.insert(keycode);
+            let key = launcher_key(handle.modified_sym(), mods.ctrl || mods.alt);
+            return FilterResult::Intercept(key.map(|key| KeyAction::Bind {
+                action: Action::Launcher(LauncherCmd::Key(key)),
+                repeat: key.repeats(),
+            }));
+        }
+
         let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
             return FilterResult::Forward;
         };
@@ -169,4 +180,27 @@ impl Lebedia {
             .keyboard_shortcuts_inhibitor_for_surface(&surface)
             .is_some_and(|inhibitor| inhibitor.is_active())
     }
+}
+
+/// What a key does in the launcher (`ctrl` is Ctrl or Alt held).
+fn launcher_key(sym: Keysym, ctrl: bool) -> Option<LauncherKey> {
+    use LauncherKey as K;
+    Some(match sym {
+        Keysym::Escape => K::Close,
+        Keysym::Return | Keysym::KP_Enter => K::Accept,
+        Keysym::Up | Keysym::KP_Up | Keysym::ISO_Left_Tab => K::Up,
+        Keysym::Down | Keysym::KP_Down | Keysym::Tab => K::Down,
+        Keysym::Page_Up | Keysym::KP_Page_Up => K::PageUp,
+        Keysym::Page_Down | Keysym::KP_Page_Down => K::PageDown,
+        Keysym::Home | Keysym::KP_Home => K::First,
+        Keysym::End | Keysym::KP_End => K::Last,
+        Keysym::BackSpace if ctrl => K::DeleteWord,
+        Keysym::BackSpace => K::Backspace,
+        Keysym::w if ctrl => K::DeleteWord,
+        Keysym::u if ctrl => K::Clear,
+        Keysym::n | Keysym::j if ctrl => K::Down,
+        Keysym::p | Keysym::k if ctrl => K::Up,
+        _ if ctrl => return None,
+        other => K::Char(other.key_char().filter(|c| !c.is_control())?),
+    })
 }

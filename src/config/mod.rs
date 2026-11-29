@@ -87,6 +87,8 @@ pub struct General {
     pub allow_client_maximize: bool,
     pub cursor_theme: String,
     pub cursor_size: u32,
+    /// Runs `Terminal=true` apps from the launcher (`<terminal> -e <command>`).
+    pub terminal: String,
 }
 
 impl Default for General {
@@ -97,6 +99,7 @@ impl Default for General {
             allow_client_maximize: false,
             cursor_theme: String::new(),
             cursor_size: 24,
+            terminal: "alacritty".into(),
         }
     }
 }
@@ -399,6 +402,8 @@ pub struct UiConfig {
     /// Tab bar background.
     pub titlebar: Color,
     pub radius: f64,
+    /// Freedesktop icon theme for the launcher.
+    pub icon_theme: String,
 }
 
 impl Default for UiConfig {
@@ -412,6 +417,7 @@ impl Default for UiConfig {
             highlight: Color([1.0, 1.0, 1.0, 0.08]),
             titlebar: Color([0.12, 0.11, 0.16, 1.0]),
             radius: 12.0,
+            icon_theme: "breeze-dark".into(),
         }
     }
 }

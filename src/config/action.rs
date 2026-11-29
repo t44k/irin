@@ -151,6 +151,8 @@ pub enum Action {
     MoveToOutput(OutputTarget),
     SendShortcut(Shortcut),
     Dpms(Toggle),
+    /// leblaunch: `launcher [toggle|open|close|type <text>]`.
+    Launcher(crate::ui::launcher::LauncherCmd),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -300,6 +302,16 @@ impl Action {
                 other => bail!("unknown shortcut `{other}` (copy, cut or paste)"),
             }),
             "dpms" => Action::Dpms(Toggle::parse(arg(0))?),
+            "launcher" => {
+                use crate::ui::launcher::LauncherCmd;
+                Action::Launcher(match arg(0) {
+                    None | Some("toggle") => LauncherCmd::Toggle,
+                    Some("open") => LauncherCmd::Open,
+                    Some("close") => LauncherCmd::Close,
+                    Some("type") => LauncherCmd::Type(rest["type".len()..].trim_start().to_string()),
+                    Some(other) => bail!("unknown launcher command `{other}` (toggle, open, close, type <text>)"),
+                })
+            }
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,
             other => bail!("unknown action `{other}`"),
