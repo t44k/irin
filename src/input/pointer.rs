@@ -109,6 +109,13 @@ impl Lebedia {
         for (i, &ws) in workspaces.iter().enumerate() {
             let Some(workspace) = self.workspace(ws) else { continue };
             let set = workspace.set();
+            // lebmenu is drawn above the regular workspace's windows, floating ones included.
+            if ws == os.workspace
+                && self.menu_visible(&output)
+                && self.menu_rect(&output).is_some_and(|r| r.contains(pos))
+            {
+                return PointerHit::Menu;
+            }
             for &id in set.floating.iter().rev() {
                 if let Some(hit) = self.window_hit(id, pos) {
                     return hit;
@@ -119,9 +126,6 @@ impl Lebedia {
                     return hit;
                 }
             } else {
-                if ws == os.workspace && self.menu_rect(&output).is_some_and(|r| r.contains(pos)) {
-                    return PointerHit::Menu;
-                }
                 for titlebar in workspace.titlebars.iter().filter(|t| t.set == set.id) {
                     if titlebar.rect.contains(pos) {
                         let n = titlebar.tabs.len().max(1);

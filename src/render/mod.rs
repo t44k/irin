@@ -79,7 +79,7 @@ enum PlaneKey {
 struct CachedPlane {
     id: Id,
     commit: CommitCounter,
-    signature: [f64; 24],
+    signature: [f64; 25],
 }
 
 
@@ -822,36 +822,39 @@ fn plane_element(
     output_loc: Point<f64, Logical>,
     scale: f64,
 ) -> ThumbnailElement {
-    let (p, s) = (params.plane, params.sub);
-    let c = params.border_color;
-    let (fill_a, fill_b, fill_c, fill_d, fill_e) = match &fill {
-        Fill::Texture(t) => (t.commits as f64, t.scale, -1.0, 0.0, 0.0),
-        Fill::Plate { color, plus } => (
-            f64::from(color[0]),
-            f64::from(color[1]),
-            f64::from(color[3]),
-            f64::from(u8::from(*plus)),
-            1.0,
-        ),
-    };
-    let signature = [
-        p.loc.x, p.loc.y, p.size.w, p.size.h,
-        s.loc.x, s.loc.y, s.size.w, s.size.h,
-        params.tilt, params.radius, params.border_width, f64::from(params.alpha),
-        f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), f64::from(c[3]),
-        fill_a, fill_b, fill_c, fill_d, fill_e,
-        output_loc.x, output_loc.y, scale,
-    ];
+    let signature = plane_signature(&fill, params, output_loc, scale);
     let cached = renderables.planes.entry(key).or_insert_with(|| CachedPlane {
         id: Id::new(),
         commit: CommitCounter::default(),
-        signature: [f64::NAN; 24],
+        signature: [f64::NAN; 25],
     });
     if cached.signature != signature {
         cached.signature = signature;
         cached.commit.increment();
     }
     ThumbnailElement::new(cached.id.clone(), cached.commit, fill, shaders.thumbnail.clone(), params, output_loc, scale)
+}
+
+/// Everything that changes how a plane element looks; a different signature bumps its commit.
+fn plane_signature(fill: &Fill<'_>, params: &PlaneParams, output_loc: Point<f64, Logical>, scale: f64) -> [f64; 25] {
+    let (p, s) = (params.plane, params.sub);
+    let c = params.border_color;
+    // The last value tells a texture (0) from a plate (1, or 2 with the "+").
+    let fill = match fill {
+        Fill::Texture(t) => [t.commits as f64, t.scale, 0.0, 0.0, 0.0],
+        Fill::Plate { color, plus } => {
+            let [r, g, b, a] = color.map(f64::from);
+            [r, g, b, a, 1.0 + f64::from(u8::from(*plus))]
+        }
+    };
+    [
+        p.loc.x, p.loc.y, p.size.w, p.size.h,
+        s.loc.x, s.loc.y, s.size.w, s.size.h,
+        params.tilt, params.focal, params.radius, params.border_width, f64::from(params.alpha),
+        f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), f64::from(c[3]),
+        fill[0], fill[1], fill[2], fill[3], fill[4],
+        output_loc.x, output_loc.y, scale,
+    ]
 }
 
 fn layer_elements(renderer: &mut GlesRenderer, output: &Output, layer: Layer, scale: f64, out: &mut Vec<OutputElements>) {
@@ -865,3 +868,38 @@ fn layer_elements(renderer: &mut GlesRenderer, output: &Output, layer: Layer, sc
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> PlaneParams {
+        PlaneParams {
+            plane: Rectangle::new((10.0, 20.0).into(), (200.0, 120.0).into()),
+            tilt: 0.3,
+            focal: 4.0,
+            sub: Rectangle::new((0.0, 0.0).into(), (1.0, 1.0).into()),
+            radius: 8.0,
+            border_width: 2.0,
+            border_color: [1.0, 0.0, 0.0, 1.0],
+            alpha: 1.0,
+        }
+    }
+
+    #[test]
+    fn plate_signature_sees_every_channel() {
+        let base = |color| plane_signature(&Fill::Plate { color, plus: false }, &params(), (0.0, 0.0).into(), 1.0);
+        let reference = base([0.1, 0.2, 0.3, 0.8]);
+        // Only blue differs: still a different signature, so the plate repaints.
+        assert_ne!(reference, base([0.1, 0.2, 0.9, 0.8]));
+        assert_ne!(reference, base([0.1, 0.2, 0.3, 0.5]));
+        let plus = plane_signature(&Fill::Plate { color: [0.1, 0.2, 0.3, 0.8], plus: true }, &params(), (0.0, 0.0).into(), 1.0);
+        assert_ne!(reference, plus);
+        let mut moved = params();
+        moved.focal = 5.0;
+        assert_ne!(
+            reference,
+            plane_signature(&Fill::Plate { color: [0.1, 0.2, 0.3, 0.8], plus: false }, &moved, (0.0, 0.0).into(), 1.0)
+        );
+    }
+}

@@ -169,6 +169,8 @@ pub struct Lebedia {
     pub media: crate::ui::media::Media,
     /// The last input event, for the idle timeouts.
     pub last_activity: std::time::Instant,
+    /// The idle timer, re-armed when its inputs change (see `rearm_idle_timer`).
+    pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// A value that just changed, shown in lebmenu until the instant.
     pub osd: Option<(crate::ui::lebmenu::Osd, std::time::Instant)>,
     /// What lebmenu showed last (to redraw only on change).
@@ -195,7 +197,7 @@ impl State {
         config_path: PathBuf,
         mod_override: Option<ModKey>,
     ) -> State {
-        let lebedia = Lebedia::new(
+        let mut lebedia = Lebedia::new(
             &backend,
             display_handle,
             loop_handle,
@@ -205,6 +207,7 @@ impl State {
             config_path,
             mod_override,
         );
+        lebedia.rearm_idle_timer();
         State { backend, lebedia }
     }
 
@@ -354,7 +357,6 @@ impl Lebedia {
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
         let locker = crate::ui::lock::Locker::new(&loop_handle);
         let media = crate::ui::media::Media::new(&loop_handle);
-        crate::ui::lock::start_idle_timer(&loop_handle);
 
         Lebedia {
             config,
@@ -425,6 +427,7 @@ impl Lebedia {
             locker,
             media,
             last_activity: std::time::Instant::now(),
+            idle_timer: None,
             osd: None,
             menu_shown: None,
             animations: Animations::default(),
@@ -802,6 +805,7 @@ impl Lebedia {
             self.icons.clear();
         }
         self.animations.configure(&self.config.animations);
+        self.rearm_idle_timer();
         self.arrange_all();
         self.queue_redraw_all();
     }

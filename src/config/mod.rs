@@ -482,6 +482,10 @@ impl TryFrom<String> for Color {
 
     fn try_from(s: String) -> anyhow::Result<Self> {
         let hex = s.trim().trim_start_matches('#');
+        // Checked first so the byte slicing below can't split a multi-byte character.
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("bad color `{s}`, expected #rrggbb or #rrggbbaa");
+        }
         let byte = |i: usize| -> anyhow::Result<f32> {
             let v = u8::from_str_radix(&hex[i..i + 2], 16).with_context(|| format!("bad color `{s}`"))?;
             Ok(f32::from(v) / 255.0)
@@ -934,6 +938,9 @@ mod tests {
     fn colors_parse() {
         assert_eq!(Color::try_from("#ff0000".to_string()).unwrap().0, [1.0, 0.0, 0.0, 1.0]);
         assert!(Color::try_from("#ff00".to_string()).is_err());
+        // Six bytes, but not six hex digits: an error, not a panic on a char boundary.
+        assert!(Color::try_from("#aébcd".to_string()).is_err());
+        assert!(Color::try_from("#gg0000".to_string()).is_err());
     }
 
     #[test]

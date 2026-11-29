@@ -3,7 +3,7 @@
 //! Request: `{"action": "workspace 3"}` or `{"query": "windows"}`. Response: one JSON line.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use smithay::reexports::calloop::generic::Generic;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, Mode, PostAction};
 use tracing::{info, warn};
 
@@ -52,37 +53,77 @@ pub fn start(state: &mut State) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// Longest request line a client may send.
+const MAX_REQUEST: usize = 64 * 1024;
+/// A client that hasn't sent a full request by then is dropped.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl State {
+    /// Each client gets its own event source, so a slow or silent one never stalls the
+    /// compositor; it is answered once a full line has arrived.
     fn handle_ipc_client(&mut self, stream: UnixStream) {
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let mut line = String::new();
-        let mut reader = BufReader::new(&stream);
-        if reader.read_line(&mut line).is_err() {
+        if stream.set_nonblocking(true).is_err() {
             return;
         }
-        let request = match serde_json::from_str::<Value>(&line) {
+        let mut pending = Vec::new();
+        let source = Generic::new(stream, Interest::READ, Mode::Level);
+        let inserted = self.lebedia.loop_handle.insert_source(source, move |_, stream, state| {
+            let stream: &UnixStream = stream;
+            let mut chunk = [0u8; 4096];
+            loop {
+                match (&*stream).read(&mut chunk) {
+                    Ok(0) => return Ok(PostAction::Remove),
+                    Ok(n) => {
+                        pending.extend_from_slice(&chunk[..n]);
+                        if let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                            let line = String::from_utf8_lossy(&pending[..end]).into_owned();
+                            state.answer_ipc(stream, &line);
+                            return Ok(PostAction::Remove);
+                        }
+                        if pending.len() > MAX_REQUEST {
+                            return Ok(PostAction::Remove);
+                        }
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                    Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(PostAction::Continue),
+                    Err(_) => return Ok(PostAction::Remove),
+                }
+            }
+        });
+        match inserted {
+            Ok(token) => {
+                let handle = self.lebedia.loop_handle.clone();
+                let _ = self.lebedia.loop_handle.insert_source(Timer::from_duration(REQUEST_TIMEOUT), move |_, _, _| {
+                    // Answered clients removed themselves already; their token is stale then.
+                    handle.remove(token);
+                    TimeoutAction::Drop
+                });
+            }
+            Err(err) => warn!("ipc client source failed: {err}"),
+        }
+    }
+
+    fn answer_ipc(&mut self, stream: &UnixStream, line: &str) {
+        let request = match serde_json::from_str::<Value>(line) {
             Ok(request) => request,
             Err(err) => {
-                let mut stream = &stream;
-                let _ = writeln!(stream, "{}", json!({ "ok": false, "error": format!("bad request: {err}") }));
+                send_line(stream, &json!({ "ok": false, "error": format!("bad request: {err}") }).to_string());
                 return;
             }
         };
         if request.get("query").and_then(Value::as_str) == Some("event-stream") {
-            // Keep the connection: it gets a line whenever the state changes.
-            let _ = stream.set_nonblocking(true);
+            // Keep the connection: it gets a line whenever the state changes. The source owns
+            // this handle, so the subscriber list keeps a duplicate.
             let snapshot = self.lebedia.ipc_snapshot();
-            let mut s = &stream;
-            if writeln!(s, "{snapshot}").is_ok() {
-                self.lebedia.ipc_subscribers.push(stream);
+            if send_line(stream, &snapshot.to_string())
+                && let Ok(subscriber) = stream.try_clone()
+            {
+                self.lebedia.ipc_subscribers.push(subscriber);
             }
             return;
         }
         let response = self.handle_ipc_request(&request);
-        let mut stream = &stream;
-        let _ = writeln!(stream, "{response}");
+        send_line(stream, &response.to_string());
     }
 
     fn handle_ipc_request(&mut self, request: &Value) -> Value {
@@ -181,6 +222,29 @@ impl State {
             None => json!({ "ok": false, "error": "expected `action` or `query`" }),
         }
     }
+}
+
+/// Writes one response line. Responses are small, so this rarely waits; if the client's buffer
+/// is full, it gets a short blocking grace period instead of a half-written line.
+fn send_line(stream: &UnixStream, line: &str) -> bool {
+    let bytes = format!("{line}\n").into_bytes();
+    let mut written = 0;
+    while written < bytes.len() {
+        match (&*stream).write(&bytes[written..]) {
+            Ok(0) => return false,
+            Ok(n) => written += n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let blocking = stream.set_nonblocking(false).is_ok()
+                    && stream.set_write_timeout(Some(Duration::from_millis(200))).is_ok();
+                let finished = blocking && (&*stream).write_all(&bytes[written..]).is_ok();
+                let _ = stream.set_nonblocking(true);
+                return finished;
+            }
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 const QUERIES: &[&str] = &["version", "windows", "workspaces", "outputs", "focused", "event-stream"];

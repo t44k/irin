@@ -375,14 +375,21 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
     }
 }
 
-/// Watches for inactivity: locks after `[lock] idle_timeout` and turns the monitors off after
-/// `dpms_timeout`. A single timer re-arms itself for whichever deadline is next.
-pub fn start_idle_timer(loop_handle: &LoopHandle<'static, State>) {
-    let inserted = loop_handle.insert_source(Timer::from_duration(Duration::from_secs(5)), |_, _, state| {
-        TimeoutAction::ToDuration(state.idle_check())
-    });
-    if let Err(err) = inserted {
-        tracing::warn!("no idle timer: {err}");
+impl Lebedia {
+    /// Watches for inactivity: locks after `[lock] idle_timeout` and turns the monitors off after
+    /// `dpms_timeout`. A single timer re-arms itself for whichever deadline is next; this restarts
+    /// it right away, so changed timeouts apply at once.
+    pub fn rearm_idle_timer(&mut self) {
+        if let Some(token) = self.idle_timer.take() {
+            self.loop_handle.remove(token);
+        }
+        let inserted = self
+            .loop_handle
+            .insert_source(Timer::immediate(), |_, _, state| TimeoutAction::ToDuration(state.idle_check()));
+        match inserted {
+            Ok(token) => self.idle_timer = Some(token),
+            Err(err) => tracing::warn!("no idle timer: {err}"),
+        }
     }
 }
 
