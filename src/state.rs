@@ -558,6 +558,7 @@ impl Lebedia {
         }
         self.refresh_focus();
         self.watch_workspaces();
+        self.update_fingerprint();
         self.ext_workspace_refresh();
         self.foreign_toplevel_refresh();
         self.ipc_broadcast();

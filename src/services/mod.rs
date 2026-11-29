@@ -10,6 +10,7 @@
 
 pub mod art;
 mod bluez;
+mod fprint;
 mod logind;
 mod mpris;
 mod nm;
@@ -20,6 +21,7 @@ mod upower;
 pub mod weather;
 
 pub use bluez::{AgentAnswer, BluetoothCmd};
+pub use fprint::{FingerprintCmd, FingerprintEvent};
 pub use logind::LogindCmd;
 pub use mpris::{MediaCmd, PlayerCmd};
 pub use nm::{WifiCmd, signal_bars, ssid_from_key};
@@ -72,6 +74,7 @@ pub enum ServiceCmd {
     Bluetooth(BluetoothCmd),
     Media(MediaCmd),
     Notify(NotifyCmd),
+    Fingerprint(FingerprintCmd),
 }
 
 /// What services report.
@@ -99,6 +102,8 @@ pub enum ServiceEvent {
     NotificationGone(u32),
     /// Who shows notifications now.
     NotifyOwner(NotifyOwner),
+    /// The fingerprint reader, for the lock screen.
+    Fingerprint(FingerprintEvent),
 }
 
 pub struct Services {
@@ -212,6 +217,7 @@ async fn run_dbus(
         let (wifi_tx, wifi_rx) = async_channel::unbounded::<WifiCmd>();
         let (bluetooth_tx, bluetooth_rx) = async_channel::unbounded::<BluetoothCmd>();
         let (media_tx, media_rx) = async_channel::unbounded::<MediaCmd>();
+        let (fingerprint_tx, fingerprint_rx) = async_channel::unbounded::<FingerprintCmd>();
         match zbus::Connection::session().await {
             Ok(session) => {
                 if let Some((notify_rx, take_over)) = notify {
@@ -254,6 +260,11 @@ async fn run_dbus(
         }
         {
             let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("fingerprint", events.clone(), move || fprint::run(system.clone(), events.clone(), fingerprint_rx.clone())))
+                .detach();
+        }
+        {
+            let (system, events) = (system.clone(), events.clone());
             ex.spawn(supervise("power-profiles", events.clone(), move || {
                 profiles::run(system.clone(), events.clone(), profiles_rx.clone())
             }))
@@ -276,6 +287,9 @@ async fn run_dbus(
                 }
                 ServiceCmd::Media(cmd) => {
                     let _ = media_tx.send(cmd).await;
+                }
+                ServiceCmd::Fingerprint(cmd) => {
+                    let _ = fingerprint_tx.send(cmd).await;
                 }
                 // Sent to the notification server directly.
                 ServiceCmd::Notify(_) => {}
@@ -349,7 +363,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
     }
     while let Ok(cmd) = inbox.recv_blocking() {
         match cmd {
-            ServiceCmd::Notify(_) => {}
+            ServiceCmd::Notify(_) | ServiceCmd::Fingerprint(_) => {}
             ServiceCmd::SetProfile(profile) => {
                 if let Some(profiles) = &mut profiles {
                     profiles.active = profile;
@@ -494,6 +508,7 @@ impl Lebedia {
             ServiceEvent::Notified(notification) => self.notification_arrived(*notification),
             ServiceEvent::NotificationGone(id) => self.notification_gone(id),
             ServiceEvent::NotifyOwner(owner) => state.notifications.owner = owner,
+            ServiceEvent::Fingerprint(event) => self.fingerprint_event(event),
         }
         if ask && !self.is_locked() && !(self.lebmenu.panel.is_open() && self.lebmenu.panel.page == "bluetooth") {
             self.open_panel(None, Some("bluetooth".into()));

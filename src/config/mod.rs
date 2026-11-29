@@ -535,6 +535,8 @@ impl Default for NotificationsConfig {
 pub struct LockConfig {
     /// PAM service that checks the password.
     pub pam_service: String,
+    /// Unlock with an enrolled fingerprint too (fprintd), while the screen is on.
+    pub fingerprint: bool,
     /// Old names of `[idle] lock` and `screen_off`; `[idle]` wins when both are set.
     pub idle_timeout: Option<u64>,
     pub dpms_timeout: Option<u64>,
@@ -542,7 +544,7 @@ pub struct LockConfig {
 
 impl Default for LockConfig {
     fn default() -> Self {
-        LockConfig { pam_service: "login".into(), idle_timeout: None, dpms_timeout: None }
+        LockConfig { pam_service: "login".into(), fingerprint: true, idle_timeout: None, dpms_timeout: None }
     }
 }
 

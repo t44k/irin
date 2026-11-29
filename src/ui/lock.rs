@@ -2,6 +2,9 @@
 //! PAM on a worker thread. External lockers (ext-session-lock) still work; this is what the
 //! `lock` action and the idle timeout use.
 //!
+//! While it shows and a screen is on, the fingerprint reader listens too (fprintd); the line
+//! under the password field says so, and a match unlocks.
+//!
 //! The password lives in a fixed-capacity buffer (so it never reallocates and leaves copies
 //! behind) and is wiped when it's submitted or cleared, and after the check.
 
@@ -29,6 +32,16 @@ use crate::wm::output_geometry;
 
 const MAX_PASSWORD: usize = 256;
 
+/// What the fingerprint line under the password field says.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FingerprintHint {
+    Listening,
+    Retry(&'static str),
+    NoMatch,
+    /// Not listening any more, and why.
+    Off(String),
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum LockStatus {
     #[default]
@@ -45,6 +58,9 @@ pub struct Locker {
     results: Option<channel::Sender<bool>>,
     buffers: HashMap<String, UiBuffer>,
     dim_ids: HashMap<String, smithay::backend::renderer::element::Id>,
+    /// The reader was asked to listen.
+    fingerprint_on: bool,
+    pub fingerprint: Option<FingerprintHint>,
 }
 
 impl Locker {
@@ -70,6 +86,8 @@ impl Locker {
             results: ok.then_some(sender),
             buffers: HashMap::new(),
             dim_ids: HashMap::new(),
+            fingerprint_on: false,
+            fingerprint: None,
         }
     }
 
@@ -223,16 +241,70 @@ impl Lebedia {
             return;
         }
         if ok {
-            tracing::info!("unlocking session (built-in)");
-            self.lock = LockState::Unlocked;
-            self.locker.status = LockStatus::Idle;
-            self.locker.failures = 0;
-            self.refresh_focus();
+            self.unlock_internal("password");
         } else {
             self.locker.status = LockStatus::Failed;
             self.locker.failures += 1;
         }
         self.queue_redraw_all();
+    }
+
+    fn unlock_internal(&mut self, how: &str) {
+        tracing::info!("unlocking session (built-in, {how})");
+        self.lock = LockState::Unlocked;
+        self.locker.status = LockStatus::Idle;
+        self.locker.failures = 0;
+        self.locker.clear();
+        self.update_fingerprint();
+        self.refresh_focus();
+        self.queue_redraw_all();
+    }
+
+    /// Lets the fingerprint reader listen while the built-in lock screen shows on a lit screen
+    /// (cheap; called every loop).
+    pub fn update_fingerprint(&mut self) {
+        let want = self.config.lock.fingerprint
+            && self.is_internally_locked()
+            && self.services.mode == crate::services::ServicesMode::Dbus
+            && self.outputs.iter().any(|o| self.output_lit(&o.output));
+        if want == self.locker.fingerprint_on {
+            return;
+        }
+        self.locker.fingerprint_on = want;
+        if !want {
+            self.locker.fingerprint = None;
+        }
+        let cmd = if want { crate::services::FingerprintCmd::Start } else { crate::services::FingerprintCmd::Stop };
+        self.services.send(crate::services::ServiceCmd::Fingerprint(cmd));
+        self.queue_redraw_all();
+    }
+
+    pub fn fingerprint_event(&mut self, event: crate::services::FingerprintEvent) {
+        use crate::services::FingerprintEvent as E;
+        let hint = match event {
+            // Listening again after a miss: the miss stays said until the next scan.
+            E::Listening if matches!(self.locker.fingerprint, Some(FingerprintHint::NoMatch | FingerprintHint::Retry(_))) => return,
+            E::Listening => Some(FingerprintHint::Listening),
+            E::Retry(message) => Some(FingerprintHint::Retry(message)),
+            E::NoMatch => Some(FingerprintHint::NoMatch),
+            E::Off(reason) => reason.map(FingerprintHint::Off),
+            E::Matched => {
+                // The reader stops by itself after a match.
+                self.locker.fingerprint_on = false;
+                self.locker.fingerprint = None;
+                if self.is_internally_locked() {
+                    self.unlock_internal("fingerprint");
+                }
+                return;
+            }
+        };
+        if !self.locker.fingerprint_on {
+            return;
+        }
+        self.locker.fingerprint = hint;
+        if self.is_internally_locked() {
+            self.queue_redraw_all();
+        }
     }
 
     /// The lock screen of `output`, front to back: the card, a dim layer, the wallpaper.
@@ -259,6 +331,7 @@ impl Lebedia {
             dots: self.locker.password.chars().count(),
             status: self.locker.status,
             caps,
+            fingerprint: self.locker.fingerprint.clone(),
         };
         let ui = &self.config.ui;
         let colors = &self.theme.colors;
@@ -306,6 +379,7 @@ struct LockContent {
     dots: usize,
     status: LockStatus,
     caps: bool,
+    fingerprint: Option<FingerprintHint>,
 }
 
 fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockContent, ui: &UiConfig, c: &Colors) {
@@ -370,7 +444,29 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
         _ => ("", c.dim),
     };
     if !status.is_empty() && y < h {
-        centred(cr, &ui.font, status, y, color);
+        y += centred(cr, &ui.font, status, y, color) + 6.0;
+    }
+
+    // The fingerprint reader: listening, or what happened.
+    let hint = content.fingerprint.as_ref().map(|hint| match hint {
+        FingerprintHint::Listening => ("Touch the fingerprint sensor to unlock".to_string(), c.dim),
+        FingerprintHint::Retry(message) => (message.to_string(), c.accent),
+        FingerprintHint::NoMatch => ("Fingerprint not recognised; try again".to_string(), c.warning),
+        FingerprintHint::Off(reason) => (reason.clone(), c.dim),
+    });
+    if let Some((text, color)) = hint
+        && y < h
+    {
+        let icon = pango::FontDescription::from_string(&ui.icon_font);
+        let glyph = text_layout(cr, &icon.to_string(), "\u{f0237}", None);
+        let label = text_layout(cr, &ui.font, &text, Some(w - 60.0));
+        let ((gw, gh), (tw, th)) = (layout_size(&glyph), layout_size(&label));
+        let x = (w - (gw + 8.0 + tw)) / 2.0;
+        set_color(cr, color);
+        cr.move_to(x, y + (th - gh) / 2.0);
+        pangocairo::functions::show_layout(cr, &glyph);
+        cr.move_to(x + gw + 8.0, y);
+        pangocairo::functions::show_layout(cr, &label);
     }
 }
 
