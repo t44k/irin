@@ -135,6 +135,7 @@ impl State {
             }
             Action::Session(action) => lb.session_action(action),
             Action::Lid(closed) => self.on_lid(closed),
+            Action::Notifications(action) => lb.notify_action(action),
             Action::PointerMove(x, y) => {
                 let pos = smithay::utils::Point::from((x, y));
                 let under = self.lebedia.pointer_focus(pos);

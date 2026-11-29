@@ -63,6 +63,7 @@ mod tests {
                 output: Some(OutputCx { workspace: label }),
                 widgets: &[],
                 tools: &[],
+                notification_images: &Default::default(),
             };
             Workspace::new().widget("workspace", &cx).unwrap()
         };

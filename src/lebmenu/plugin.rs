@@ -164,6 +164,8 @@ pub struct Cx<'a> {
     pub widgets: &'a [WidgetEntry],
     /// Every toolbar button of every plugin.
     pub tools: &'a [ToolEntry],
+    /// Pictures that came with notifications (drawn as `notif:<id>`).
+    pub notification_images: &'a std::collections::HashMap<u32, cairo::ImageSurface>,
 }
 
 /// What plugins ask for.

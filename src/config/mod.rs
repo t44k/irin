@@ -34,6 +34,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub menu: MenuConfig,
     pub panel: PanelConfig,
+    pub notifications: NotificationsConfig,
     pub lock: LockConfig,
     pub idle: IdleConfig,
     pub animations: Animations,
@@ -67,6 +68,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             menu: MenuConfig::default(),
             panel: PanelConfig::default(),
+            notifications: NotificationsConfig::default(),
             idle: IdleConfig::default(),
             lock: LockConfig::default(),
             animations: Animations::default(),
@@ -503,6 +505,30 @@ impl Default for PanelConfig {
     }
 }
 
+/// Desktop notifications: lebedia's own server, and its pop-ups under the menubar.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationsConfig {
+    /// Run the notification server. While another one (noctalia, mako) holds the bus name,
+    /// lebedia waits for it to quit.
+    pub enabled: bool,
+    /// Take the bus name from another server at start, if it lets go.
+    pub take_over: bool,
+    /// Pop-ups shown at once under the menubar.
+    pub max_popups: usize,
+    /// Seconds a pop-up stays when the app doesn't say (less for low urgency; critical ones
+    /// stay until dismissed).
+    pub timeout: f64,
+    /// Notifications kept for the notifications page.
+    pub history: usize,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        NotificationsConfig { enabled: true, take_over: false, max_popups: 3, timeout: 6.0, history: 100 }
+    }
+}
+
 /// The built-in lock screen.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -596,9 +622,9 @@ impl Default for MenuConfig {
             clock_format: "%H:%M".into(),
             date_format: "%a %d %b".into(),
             top: ids(&["workspace", "keep-awake", "cpu"]),
-            bottom: ids(&["bluetooth", "wifi", "battery"]),
+            bottom: ids(&["notifications", "bluetooth", "wifi", "battery"]),
             temporary: ids(&["volume", "mic", "brightness", "media"]),
-            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "settings", "power"]),
+            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "settings", "power"]),
             flash_ms: 2000,
         }
     }

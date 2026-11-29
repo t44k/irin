@@ -248,13 +248,15 @@ impl XdgActivationHandler for State {
 
     fn request_activation(
         &mut self,
-        _token: XdgActivationToken,
+        token: XdgActivationToken,
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
         let Some(id) = self.lebedia.window_for_surface(&surface) else { return };
         let recent = token_data.timestamp.elapsed().as_secs() < 10;
-        let from_user = token_data.serial.is_some();
+        // Tokens handed out with a notification's action count as the click they came from.
+        let ours = self.lebedia.notify_popups.tokens.iter().any(|t| *t == *token);
+        let from_user = token_data.serial.is_some() || ours;
         if recent && from_user {
             self.lebedia.focus_window(id);
         } else if let Some(w) = self.lebedia.window_mut(id) {

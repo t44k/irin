@@ -136,6 +136,21 @@ impl Toggle {
     }
 }
 
+/// What `notifications …` does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NotifyAction {
+    /// Do not disturb: on, off, or (`None`) the other way.
+    Dnd(Option<bool>),
+    Clear,
+    /// The newest pop-up, or the notification with this id.
+    Dismiss(Option<u32>),
+    /// Picks an action ("default" is the notification itself).
+    Invoke(u32, String),
+    /// The notifications page was looked at.
+    MarkRead,
+    TakeOver,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Spawn(String),
@@ -184,6 +199,9 @@ pub enum Action {
     /// as the mouse would (for testing).
     PointerMove(f64, f64),
     PointerClick(u32),
+    /// `notifications dnd [on|off|toggle]`, `clear`, `dismiss [id]`, `invoke <id> [action]`,
+    /// `take-over`.
+    Notifications(NotifyAction),
     /// `player play-pause|play|pause|next|previous|stop`: the active media player.
     Player(crate::services::PlayerCmd),
     /// `weather refresh`, or `weather place <name>` to look a place up and use it.
@@ -460,6 +478,22 @@ impl Action {
                 }),
                 _ => bail!("`pointer` takes move <x> <y> or click [left|right|middle]"),
             },
+            "notifications" => Action::Notifications(match arg(0) {
+                Some("dnd") => NotifyAction::Dnd(match arg(1).unwrap_or("toggle") {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    "toggle" => None,
+                    other => bail!("`notifications dnd` takes on, off or toggle, not `{other}`"),
+                }),
+                Some("clear") => NotifyAction::Clear,
+                Some("dismiss") => NotifyAction::Dismiss(arg(1).and_then(|id| id.parse().ok())),
+                Some("invoke") => NotifyAction::Invoke(
+                    arg(1).and_then(|id| id.parse().ok()).context("`notifications invoke` takes an id")?,
+                    arg(2).unwrap_or("default").to_string(),
+                ),
+                Some("take-over") => NotifyAction::TakeOver,
+                _ => bail!("`notifications` takes dnd, clear, dismiss, invoke or take-over"),
+            }),
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,
             other => bail!("unknown action `{other}`"),

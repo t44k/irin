@@ -188,6 +188,8 @@ pub struct Lebedia {
     /// D-Bus services and what they last reported.
     pub services: crate::services::Services,
     pub services_state: crate::services::state::ServicesState,
+    /// Notification pop-ups on the menubar card.
+    pub notify_popups: crate::lebmenu::popups::Popups,
     pub art: crate::services::art::ArtCache,
     pub weather: crate::services::weather::Weather,
     pub config_writer: crate::config::edit::ConfigWriter,
@@ -399,7 +401,13 @@ impl Lebedia {
         let headless = matches!(backend, Backend::Headless(_));
         let real = matches!(backend, Backend::Udev(_));
         let loop_handle_for_art = loop_handle.clone();
-        let services = crate::services::Services::start(&loop_handle, crate::services::ServicesMode::from_env(headless), real);
+        let notify = &config.notifications;
+        let services = crate::services::Services::start(
+            &loop_handle,
+            crate::services::ServicesMode::from_env(headless),
+            real,
+            notify.enabled.then_some(notify.take_over),
+        );
 
         Lebedia {
             config,
@@ -481,6 +489,7 @@ impl Lebedia {
             lebmenu: crate::lebmenu::Lebmenu::new(),
             services,
             services_state: Default::default(),
+            notify_popups: Default::default(),
             art: crate::services::art::ArtCache::new(&loop_handle_for_art),
             weather: crate::services::weather::Weather::new(&loop_handle_for_art),
             config_writer: crate::config::edit::ConfigWriter::new(),

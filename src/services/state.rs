@@ -212,13 +212,6 @@ pub enum AgentRequestKind {
     AuthorizeService { uuid: String },
 }
 
-impl AgentRequestKind {
-    /// Shown, not asked: nothing to answer but Cancel.
-    pub fn display_only(&self) -> bool {
-        matches!(self, AgentRequestKind::DisplayPinCode { .. } | AgentRequestKind::DisplayPasskey { .. })
-    }
-}
-
 /// A passkey as devices show it: six digits.
 pub fn passkey_label(passkey: u32) -> String {
     format!("{passkey:06}")
@@ -257,6 +250,7 @@ pub struct PlayerState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServicesState {
+    pub notifications: NotifyState,
     pub battery: Option<BatteryState>,
     pub profiles: Option<ProfilesState>,
     pub logind: Option<LogindState>,
@@ -267,6 +261,98 @@ pub struct ServicesState {
     /// The one the controls act on: the last to start playing, or the one picked.
     pub active_player: Option<String>,
     pub weather: Option<super::weather::WeatherState>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Urgency {
+    Low,
+    #[default]
+    Normal,
+    Critical,
+}
+
+/// A notification's picture: a file, or pixels sent along (cairo's ARGB32, premultiplied).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NotifyImage {
+    Path(String),
+    Pixels { width: u32, height: u32, data: Vec<u8> },
+}
+
+/// A desktop notification, as an app sent it (the body's markup taken out).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notification {
+    pub id: u32,
+    pub app_name: String,
+    /// An icon name, a path or a file:// URI.
+    pub app_icon: String,
+    pub summary: String,
+    pub body: String,
+    /// Keys and labels; "default" is clicking the notification itself.
+    pub actions: Vec<(String, String)>,
+    pub urgency: Urgency,
+    /// Milliseconds; -1 for the server's default, 0 for never.
+    pub expire_timeout: i32,
+    pub image: Option<NotifyImage>,
+    pub desktop_entry: Option<String>,
+    pub category: Option<String>,
+    /// Not kept once it's gone from the screen.
+    pub transient: bool,
+    /// Stays after an action was picked.
+    pub resident: bool,
+    /// Notifications with the same tag replace each other (volume pop-ups and the like).
+    pub stack_tag: Option<String>,
+    /// A progress value 0..=100.
+    pub value: Option<u8>,
+    /// Unix seconds it arrived.
+    pub received: i64,
+}
+
+impl Notification {
+    /// The actions shown as buttons ("default" is the notification itself).
+    pub fn buttons(&self) -> impl Iterator<Item = &(String, String)> {
+        self.actions.iter().filter(|(key, _)| key != "default")
+    }
+}
+
+/// Who shows notifications: lebedia, or another program holding the bus name.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyOwner {
+    /// The server runs (it may still be waiting for the name).
+    pub running: bool,
+    pub owned: bool,
+    /// The program holding the name instead ("noctalia").
+    pub other: Option<String>,
+}
+
+/// Notifications so far, newest first, and whether pop-ups are held back.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyState {
+    pub list: Vec<Notification>,
+    pub dnd: bool,
+    /// Arrived since the notifications page was last looked at.
+    pub unread: usize,
+    pub owner: NotifyOwner,
+}
+
+/// "now", "5 min", "2 h", "Mon", "28 Nov": how long ago a notification came.
+pub fn age_label(received: i64, now: chrono::DateTime<chrono::Local>) -> String {
+    use chrono::TimeZone;
+    let secs = (now.timestamp() - received).max(0);
+    match secs {
+        0..60 => "now".into(),
+        60..3600 => format!("{} min", secs / 60),
+        3600..86_400 => format!("{} h", secs / 3600),
+        _ => match chrono::Local.timestamp_opt(received, 0).single() {
+            Some(at) if secs < 7 * 86_400 => at.format("%a").to_string(),
+            Some(at) => at.format("%d %b").to_string(),
+            None => String::new(),
+        },
+    }
 }
 
 /// "3 h 12 min" or "45 min".

@@ -141,12 +141,16 @@ impl Lebedia {
         let special_slide = self.animations.special_slide(output);
         let workspace_slide = self.animations.workspace_slide(output);
 
-        // A fullscreen window covers the top layer and everything below.
+        // A fullscreen window covers the top layer and everything below (lebmenu shows over it
+        // only for a critical notification).
         let top_ws = special.unwrap_or(regular);
         if let Some(id) = self.workspace(top_ws).and_then(|w| w.set().fullscreen)
             && special_slide.is_none()
             && workspace_slide.is_none()
         {
+            if self.menu_visible(output) {
+                self.menu_elements(renderer, output, scale, &mut elements);
+            }
             self.window_elements_at(renderer, shaders.as_deref(), id, output, Point::default(), scale, &mut elements);
             return elements;
         }
@@ -213,21 +217,40 @@ impl Lebedia {
         let output_loc = output_geometry(output).loc.to_f64();
         let local = Rectangle::new(rect.loc - output_loc, rect.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
+        let popups = self.popup_extension(output);
         let content = self.bar_content(output);
+        // Pop-up pictures: sent along, or icons (which load in the background).
+        let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
+        let px = (crate::lebmenu::popups::ICON * scale).round() as u32;
+        for src in content.popups.iter().filter_map(|p| p.image.as_deref()) {
+            let image = match src.strip_prefix("notif:") {
+                Some(id) => id.parse().ok().and_then(|id: u32| self.notify_popups.images.get(&id)).cloned(),
+                None => src
+                    .strip_prefix("icon:")
+                    .or_else(|| src.strip_prefix("file:"))
+                    .and_then(|name| self.icons.get(name, px.max(1), &self.config.ui.icon_theme).cloned()),
+            };
+            if let Some(image) = image {
+                images.insert(src.to_string(), image);
+            }
+        }
+        let mut ready: Vec<&String> = images.keys().collect();
+        ready.sort();
         let ui = &self.config.ui;
         let (colors, palette) = (&self.theme.colors, &self.theme.palette);
         let key = crate::ui::key_of((
-            geometry.size.w,
-            geometry.size.h,
-            scale.to_bits(),
+            (geometry.size.w, geometry.size.h, scale.to_bits(), popups.to_bits()),
             &content,
+            ready,
             self.theme.generation,
             crate::ui::style_key(ui),
         ));
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         let mut drawn = None;
+        let lookup = |src: &str| images.get(src).cloned();
+        let card = crate::lebmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, images: &lookup };
         buffer.update(renderer, key, geometry.size, |cr| {
-            drawn = Some(crate::lebmenu::menubar::draw(cr, scale, (rect.size.w, rect.size.h), base, &content, ui, colors, palette));
+            drawn = Some(crate::lebmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette));
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));

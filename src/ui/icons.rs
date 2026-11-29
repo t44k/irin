@@ -41,6 +41,7 @@ impl IconCache {
                 state.lebedia.icons.loaded(name, size, pixels);
                 state.lebedia.launcher_icons_changed();
                 state.lebedia.refresh_panel();
+                state.lebedia.queue_redraw_all();
             }
         });
         let (requests, queue) = mpsc::channel::<(String, u32, String)>();

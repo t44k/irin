@@ -357,7 +357,7 @@ pub async fn run(
     let mut changes = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
 
     let (agent_tx, agent_rx) = async_channel::unbounded::<AgentEvent>();
-    let agent = Agent { events: agent_tx, bluez: Arc::new(Mutex::new(Some(owner.into()))) };
+    let agent = Agent { events: agent_tx, bluez: Arc::new(Mutex::new(Some(owner))) };
     if let Err(err) = register_agent(&connection, agent).await {
         tracing::warn!("bluetooth: no pairing agent, so devices that need a PIN can't pair: {err:#}");
     }

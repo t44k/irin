@@ -1,9 +1,10 @@
 //! The menubar card: the clock with the date (or a temporary widget) under it on the left, and
-//! two right-aligned lanes of compact widgets. While the pointer is on it, a row of toolbar
-//! buttons folds out along its bottom.
+//! two right-aligned lanes of compact widgets. Notification pop-ups stack under it, and while
+//! the pointer is on it a row of toolbar buttons folds out along its bottom.
 
 use crate::config::{Color, UiConfig};
 use crate::lebmenu::TOOLBAR_H;
+use crate::lebmenu::popups::{self, ACTIONS_H, EDGE, GAP, ICON, MARGIN, MORE_H, PAD as POP_PAD};
 use crate::lebmenu::plugin::{ToolView, WidgetView};
 use crate::theme::{Colors, Palette, Role};
 use crate::ui::node::layout::Bounds;
@@ -28,13 +29,65 @@ pub struct BarContent {
     pub hover_tool: Option<String>,
     /// Shown instead of the date: the hovered button's name.
     pub hint: Option<String>,
+    /// Notification pop-ups, newest first, and how many more wait.
+    pub popups: Vec<PopupView>,
+    pub more: usize,
+    pub hover_popup: Option<PopupTarget>,
 }
 
-/// Where each widget and toolbar button ended up (card-local logical pixels), for clicks.
+/// A notification pop-up as drawn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PopupView {
+    pub id: u32,
+    pub app: String,
+    /// "now", "5 min".
+    pub age: String,
+    pub summary: String,
+    pub body: String,
+    /// `notif:<id>`, `icon:<name>` or `file:<path>`.
+    pub image: Option<String>,
+    pub actions: Vec<(String, String)>,
+    pub critical: bool,
+    /// Logical pixels, as measured.
+    pub height: u32,
+    pub body_lines: u8,
+}
+
+/// What a click on a pop-up does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PopupTarget {
+    /// The notification itself: its default action.
+    Open(u32),
+    Close(u32),
+    Action(u32, String),
+    /// "+2 more": the notifications page.
+    More,
+}
+
+/// The card's shape: `base` logical pixels of menubar, then `popups` of pop-ups, then the
+/// toolbar in what's left of `height`.
+pub struct Card<'a> {
+    pub width: f64,
+    pub height: f64,
+    pub base: f64,
+    pub popups: f64,
+    /// Pictures by source.
+    pub images: &'a dyn Fn(&str) -> Option<cairo::ImageSurface>,
+}
+
+/// Where each widget, toolbar button and pop-up part ended up (card-local logical pixels).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BarLayout {
     pub widgets: Vec<(Bounds, String)>,
     pub tools: Vec<(Bounds, String)>,
+    /// Later entries lie on top of earlier ones (a pop-up's buttons on the pop-up).
+    pub popups: Vec<(Bounds, PopupTarget)>,
+}
+
+impl BarLayout {
+    pub fn popup_at(&self, x: f64, y: f64) -> Option<&PopupTarget> {
+        self.popups.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, t)| t)
+    }
 }
 
 struct Style<'a> {
@@ -53,19 +106,9 @@ impl Style<'_> {
     }
 }
 
-/// Draws the card into `cr` (physical pixels at `scale`), `width`×`height` logical pixels, of
-/// which the top `base` are the menubar and the rest the toolbar folding out.
-#[allow(clippy::too_many_arguments)]
-pub fn draw(
-    cr: &cairo::Context,
-    scale: f64,
-    (width, height): (f64, f64),
-    base: f64,
-    content: &BarContent,
-    ui: &UiConfig,
-    colors: &Colors,
-    palette: &Palette,
-) -> BarLayout {
+/// Draws the card into `cr` (physical pixels at `scale`).
+pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarContent, ui: &UiConfig, colors: &Colors, palette: &Palette) -> BarLayout {
+    let (width, height, base) = (card.width, card.height, card.base);
     cr.scale(scale, scale);
     rounded_rect(cr, 0.0, 0.0, width, height, [ui.radius; 4]);
     set_color(cr, colors.bg);
@@ -152,18 +195,174 @@ pub fn draw(
         }
     }
 
-    if !content.tools.is_empty() && card_h > base + 0.5 {
-        let reveal = ((card_h - base) / TOOLBAR_H).clamp(0.0, 1.0);
-        cr.save();
+    if card.popups > 0.5 && !content.popups.is_empty() {
+        let _ = cr.save();
+        cr.rectangle(0.0, base, width, card.popups);
+        cr.clip();
+        out.popups = draw_popups(cr, width, base, content, card.images, &style);
+        let _ = cr.restore();
+    }
+    let toolbar_top = base + card.popups;
+    if !content.tools.is_empty() && card_h > toolbar_top + 0.5 {
+        let reveal = ((card_h - toolbar_top) / TOOLBAR_H).clamp(0.0, 1.0);
+        let _ = cr.save();
         rounded_rect(cr, 0.0, 0.0, width, card_h, [ui.radius; 4]);
         cr.clip();
         cr.push_group();
-        out.tools = draw_toolbar(cr, width, base, content, &style);
+        out.tools = draw_toolbar(cr, width, toolbar_top, content, &style);
         let _ = cr.pop_group_to_source();
         let _ = cr.paint_with_alpha(reveal);
-        cr.restore();
+        let _ = cr.restore();
     }
     out
+}
+
+/// The notification pop-ups under the menubar part, from `top`. Returns their parts' boxes.
+fn draw_popups(
+    cr: &cairo::Context,
+    width: f64,
+    top: f64,
+    content: &BarContent,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
+    style: &Style<'_>,
+) -> Vec<(Bounds, PopupTarget)> {
+    let colors = style.colors;
+    let (app_font, summary_font, body_font) = popups::popup_fonts(&style.fonts);
+    let text_w = popups::text_width(width);
+    let hover = content.hover_popup.as_ref();
+    let mut boxes = Vec::new();
+    cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
+    set_color(cr, colors.highlight);
+    let _ = cr.fill();
+    let mut y = top + EDGE;
+    for popup in &content.popups {
+        let (x, w, h) = (MARGIN, width - 2.0 * MARGIN, f64::from(popup.height));
+        let id = popup.id;
+        rounded_rect(cr, x, y, w, h, [12.0; 4]);
+        let lift = if hover == Some(&PopupTarget::Open(id)) { 0.10 } else { 0.06 };
+        set_color(cr, colors.fg.with_alpha(lift));
+        let _ = cr.fill();
+        if popup.critical {
+            rounded_rect(cr, x + 0.75, y + 0.75, w - 1.5, h - 1.5, [11.5; 4]);
+            set_color(cr, colors.warning);
+            cr.set_line_width(1.5);
+            let _ = cr.stroke();
+        }
+        boxes.push((Bounds::new(x, y, w, h), PopupTarget::Open(id)));
+
+        // The picture, or a bell.
+        let (ix, iy) = (x + POP_PAD, y + POP_PAD);
+        match popup.image.as_deref().and_then(images) {
+            Some(image) => {
+                let (iw, ih) = (f64::from(image.width().max(1)), f64::from(image.height().max(1)));
+                let k = ICON / iw.max(ih);
+                let _ = cr.save();
+                rounded_rect(cr, ix, iy, ICON, ICON, [8.0; 4]);
+                cr.clip();
+                cr.translate(ix + (ICON - iw * k) / 2.0, iy + (ICON - ih * k) / 2.0);
+                cr.scale(k, k);
+                let _ = cr.set_source_surface(&image, 0.0, 0.0);
+                cr.source().set_filter(cairo::Filter::Good);
+                let _ = cr.paint();
+                let _ = cr.restore();
+            }
+            None => {
+                rounded_rect(cr, ix, iy, ICON, ICON, [ICON / 2.0; 4]);
+                set_color(cr, style.palette.get(Role::SecondaryContainer));
+                let _ = cr.fill();
+                let layout = layout_on(cr, &style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 1.2)), "\u{f009a}", None, false);
+                let (gw, gh) = layout_size(&layout);
+                cr.move_to(ix + (ICON - gw) / 2.0, iy + (ICON - gh) / 2.0);
+                set_color(cr, style.palette.get(Role::OnSecondaryContainer));
+                pangocairo::functions::show_layout(cr, &layout);
+            }
+        }
+
+        // The close button on the app line, then the summary and the body.
+        let tx = ix + ICON + 10.0;
+        let close = Bounds::new(x + w - POP_PAD - 20.0, y + POP_PAD - 4.0, 22.0, 22.0);
+        if hover == Some(&PopupTarget::Close(id)) {
+            rounded_rect(cr, close.x, close.y, close.w, close.h, [11.0; 4]);
+            set_color(cr, colors.fg.with_alpha(0.12));
+            let _ = cr.fill();
+        }
+        let glyph = layout_on(cr, &style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 0.9)), "\u{f0156}", None, false);
+        let (gw, gh) = layout_size(&glyph);
+        cr.move_to(close.x + (close.w - gw) / 2.0, close.y + (close.h - gh) / 2.0);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, &glyph);
+        boxes.push((close, PopupTarget::Close(id)));
+
+        let age = layout_on(cr, &app_font, &popup.age, None, false);
+        let (age_w, _) = layout_size(&age);
+        let app_w = (close.x - 6.0 - age_w - 8.0 - tx).max(20.0);
+        let app = layout_on(cr, &app_font, &popup.app, Some(app_w), false);
+        let (aw, ah) = layout_size(&app);
+        cr.move_to(tx, y + POP_PAD);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, &app);
+        cr.move_to(tx + aw + 8.0, y + POP_PAD);
+        pangocairo::functions::show_layout(cr, &age);
+        let mut ty = y + POP_PAD + ah;
+        if !popup.summary.is_empty() {
+            let summary = layout_on(cr, &summary_font, &popup.summary, Some(text_w), false);
+            cr.move_to(tx, ty);
+            set_color(cr, colors.fg);
+            pangocairo::functions::show_layout(cr, &summary);
+            ty += layout_size(&summary).1;
+        }
+        if popup.body_lines > 0 {
+            let body = layout_on(cr, &body_font, &popup.body, Some(text_w), true);
+            body.set_height(-i32::from(popup.body_lines));
+            body.set_ellipsize(pango::EllipsizeMode::End);
+            cr.move_to(tx, ty);
+            set_color(cr, colors.dim);
+            pangocairo::functions::show_layout(cr, &body);
+        }
+
+        // Actions along the bottom.
+        let mut ax = tx;
+        let ay = y + h - POP_PAD - ACTIONS_H;
+        for (key, label) in &popup.actions {
+            let layout = layout_on(cr, &app_font, label, Some(120.0), false);
+            let (lw, lh) = layout_size(&layout);
+            let bw = lw + 20.0;
+            if ax + bw > x + w - POP_PAD {
+                break;
+            }
+            let target = PopupTarget::Action(id, key.clone());
+            rounded_rect(cr, ax, ay, bw, ACTIONS_H, [ACTIONS_H / 2.0; 4]);
+            set_color(cr, style.palette.get(Role::SecondaryContainer));
+            let _ = cr.fill();
+            if hover == Some(&target) {
+                rounded_rect(cr, ax, ay, bw, ACTIONS_H, [ACTIONS_H / 2.0; 4]);
+                set_color(cr, colors.fg.with_alpha(0.08));
+                let _ = cr.fill();
+            }
+            cr.move_to(ax + 10.0, ay + (ACTIONS_H - lh) / 2.0);
+            set_color(cr, style.palette.get(Role::OnSecondaryContainer));
+            pangocairo::functions::show_layout(cr, &layout);
+            boxes.push((Bounds::new(ax, ay, bw, ACTIONS_H), target));
+            ax += bw + 6.0;
+        }
+        y += h + GAP;
+    }
+    if content.more > 0 {
+        let text = format!("+{} more", content.more);
+        let layout = layout_on(cr, &app_font, &text, None, false);
+        let (lw, lh) = layout_size(&layout);
+        let line = Bounds::new(MARGIN, y - GAP + 2.0, width - 2.0 * MARGIN, MORE_H);
+        if hover == Some(&PopupTarget::More) {
+            rounded_rect(cr, line.x, line.y, line.w, line.h, [line.h / 2.0; 4]);
+            set_color(cr, colors.fg.with_alpha(0.08));
+            let _ = cr.fill();
+        }
+        cr.move_to((width - lw) / 2.0, line.y + (line.h - lh) / 2.0);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, &layout);
+        boxes.push((line, PopupTarget::More));
+    }
+    boxes
 }
 
 /// The toolbar row under the menubar part, starting at `top`. Returns the buttons' boxes.

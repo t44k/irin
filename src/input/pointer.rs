@@ -100,7 +100,11 @@ impl Lebedia {
 
         let workspaces: Vec<_> = os.special.into_iter().chain(std::iter::once(os.workspace)).collect();
         let on_menu = self.menu_visible(&output) && self.menu_card_rect(&output).is_some_and(|r| r.contains(pos));
-        // Fullscreen windows cover the top layer.
+        // Fullscreen windows cover the top layer (lebmenu shows over them for critical
+        // notifications only).
+        if on_menu && self.critical_popup() {
+            return PointerHit::Menu;
+        }
         for &ws in &workspaces {
             let Some(workspace) = self.workspace(ws) else { continue };
             if let Some(id) = workspace.set().fullscreen {
@@ -468,7 +472,7 @@ impl State {
             self.apply_pending_focus();
         }
 
-        pointer.button(self, &ButtonEvent { button, state: state.into(), serial, time: time });
+        pointer.button(self, &ButtonEvent { button, state, serial, time });
         pointer.frame(self);
     }
 

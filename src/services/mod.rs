@@ -13,6 +13,7 @@ mod bluez;
 mod logind;
 mod mpris;
 mod nm;
+mod notify;
 mod profiles;
 pub mod state;
 mod upower;
@@ -22,6 +23,7 @@ pub use bluez::{AgentAnswer, BluetoothCmd};
 pub use logind::LogindCmd;
 pub use mpris::{MediaCmd, PlayerCmd};
 pub use nm::{WifiCmd, signal_bars, ssid_from_key};
+pub use notify::NotifyCmd;
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -31,7 +33,7 @@ use std::time::{Duration, Instant};
 use futures_lite::FutureExt;
 use smithay::reexports::calloop::{LoopHandle, channel};
 
-use self::state::{BatteryState, BluetoothState, LogindState, PlayerState, ProfilesState, ServicesState, WifiState};
+use self::state::{BatteryState, BluetoothState, LogindState, Notification, NotifyOwner, PlayerState, ProfilesState, ServicesState, WifiState};
 use crate::state::{Lebedia, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +71,7 @@ pub enum ServiceCmd {
     Wifi(WifiCmd),
     Bluetooth(BluetoothCmd),
     Media(MediaCmd),
+    Notify(NotifyCmd),
 }
 
 /// What services report.
@@ -90,16 +93,25 @@ pub enum ServiceEvent {
     Down { service: &'static str, reason: String },
     /// A request failed (shown in the panel).
     Failed { what: String, error: String },
+    /// A notification came (or replaced the one with its id).
+    Notified(Box<Notification>),
+    /// The app took its notification back.
+    NotificationGone(u32),
+    /// Who shows notifications now.
+    NotifyOwner(NotifyOwner),
 }
 
 pub struct Services {
     commands: Option<async_channel::Sender<ServiceCmd>>,
+    /// The notification server's, which may run without the rest (`LEBEDIA_NOTIFICATIONS=dbus`).
+    notify: Option<async_channel::Sender<NotifyCmd>>,
     pub mode: ServicesMode,
 }
 
 impl Services {
     /// `real`: lebedia runs as a session of its own (on a TTY), so it may act on the machine.
-    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode, real: bool) -> Services {
+    /// `notifications`: run the notification server (`Some(take_over)`).
+    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode, real: bool, notifications: Option<bool>) -> Services {
         let (events, receiver) = channel::channel::<ServiceEvent>();
         if let Err(err) = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(event) = event {
@@ -107,39 +119,82 @@ impl Services {
             }
         }) {
             tracing::warn!("no services: {err}");
-            return Services { commands: None, mode: ServicesMode::Off };
+            return Services { commands: None, notify: None, mode: ServicesMode::Off };
         }
+        let (notify_tx, notify_rx) = async_channel::unbounded::<NotifyCmd>();
+        // The notification server comes with D-Bus services, or alone for tests in a private
+        // session bus (`dbus-run-session`, `LEBEDIA_NOTIFICATIONS=dbus`).
+        let alone = std::env::var("LEBEDIA_NOTIFICATIONS").is_ok_and(|v| v == "dbus");
+        let notify = match notifications {
+            Some(take_over) if mode == ServicesMode::Dbus => Some((notify_rx, take_over)),
+            Some(take_over) if alone => {
+                let events = events.clone();
+                let spawned = std::thread::Builder::new().name("lebedia-notify".into()).spawn(move || {
+                    async_io::block_on(async move {
+                        match zbus::Connection::session().await {
+                            Ok(session) => supervise("notifications", events.clone(), move || {
+                                notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over)
+                            })
+                            .await,
+                            Err(err) => {
+                                let _ = events.send(ServiceEvent::Down { service: "notifications", reason: format!("no session bus: {err}") });
+                            }
+                        }
+                    })
+                });
+                if let Err(err) = spawned {
+                    tracing::warn!("no notification server: {err}");
+                }
+                None
+            }
+            _ => None,
+        };
+        let notify_sender = (notifications.is_some() && (mode == ServicesMode::Dbus || alone)).then_some(notify_tx);
         let (commands, inbox) = async_channel::unbounded::<ServiceCmd>();
         let spawned = match &mode {
-            ServicesMode::Off => return Services { commands: None, mode },
+            ServicesMode::Off => return Services { commands: None, notify: notify_sender, mode },
             ServicesMode::Fixture(path) => {
                 let path = path.clone();
                 std::thread::Builder::new().name("lebedia-fixture".into()).spawn(move || run_fixture(&path, events, inbox))
             }
             ServicesMode::Dbus => std::thread::Builder::new()
                 .name("lebedia-dbus".into())
-                .spawn(move || async_io::block_on(run_dbus(events, inbox, real))),
+                .spawn(move || async_io::block_on(run_dbus(events, inbox, real, notify))),
         };
         match spawned {
             Ok(_) => {
                 tracing::info!("services: {mode:?}");
-                Services { commands: Some(commands), mode }
+                Services { commands: Some(commands), notify: notify_sender, mode }
             }
             Err(err) => {
                 tracing::warn!("no services thread: {err}");
-                Services { commands: None, mode: ServicesMode::Off }
+                Services { commands: None, notify: notify_sender, mode: ServicesMode::Off }
             }
         }
     }
 
     pub fn send(&self, cmd: ServiceCmd) {
-        if let Some(commands) = &self.commands {
-            let _ = commands.try_send(cmd);
+        match cmd {
+            ServiceCmd::Notify(cmd) => {
+                if let Some(notify) = &self.notify {
+                    let _ = notify.try_send(cmd);
+                }
+            }
+            cmd => {
+                if let Some(commands) = &self.commands {
+                    let _ = commands.try_send(cmd);
+                }
+            }
         }
     }
 }
 
-async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::Receiver<ServiceCmd>, real: bool) {
+async fn run_dbus(
+    events: channel::Sender<ServiceEvent>,
+    inbox: async_channel::Receiver<ServiceCmd>,
+    real: bool,
+    notify: Option<(async_channel::Receiver<NotifyCmd>, bool)>,
+) {
     let ex = Rc::new(async_executor::LocalExecutor::new());
     // Services spawn their slow operations onto it too.
     let spawner = ex.clone();
@@ -159,6 +214,13 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
         let (media_tx, media_rx) = async_channel::unbounded::<MediaCmd>();
         match zbus::Connection::session().await {
             Ok(session) => {
+                if let Some((notify_rx, take_over)) = notify {
+                    let (session, events) = (session.clone(), events.clone());
+                    ex.spawn(supervise("notifications", events.clone(), move || {
+                        notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over)
+                    }))
+                    .detach();
+                }
                 let events = events.clone();
                 ex.spawn(supervise("mpris", events.clone(), move || mpris::run(session.clone(), events.clone(), media_rx.clone())))
                     .detach();
@@ -215,6 +277,8 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
                 ServiceCmd::Media(cmd) => {
                     let _ = media_tx.send(cmd).await;
                 }
+                // Sent to the notification server directly.
+                ServiceCmd::Notify(_) => {}
             }
         }
     })
@@ -257,7 +321,10 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, weather, .. } = state;
+    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, weather, notifications, .. } = state;
+    for notification in notifications.list.into_iter().rev() {
+        let _ = events.send(ServiceEvent::Notified(Box::new(notification)));
+    }
     if let Some(weather) = weather {
         let _ = events.send(ServiceEvent::Weather(weather));
     }
@@ -282,6 +349,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
     }
     while let Ok(cmd) = inbox.recv_blocking() {
         match cmd {
+            ServiceCmd::Notify(_) => {}
             ServiceCmd::SetProfile(profile) => {
                 if let Some(profiles) = &mut profiles {
                     profiles.active = profile;
@@ -417,11 +485,15 @@ impl Lebedia {
                     "networkmanager" => state.wifi = None,
                     "bluez" => state.bluetooth = None,
                     "mpris" => state.players.clear(),
+                    "notifications" => state.notifications.owner = NotifyOwner::default(),
                     _ => {}
                 }
                 tracing::info!("{service} unavailable: {reason}");
             }
             ServiceEvent::Failed { what, error } => self.panel_error(format!("{what}: {error}")),
+            ServiceEvent::Notified(notification) => self.notification_arrived(*notification),
+            ServiceEvent::NotificationGone(id) => self.notification_gone(id),
+            ServiceEvent::NotifyOwner(owner) => state.notifications.owner = owner,
         }
         if ask && !self.is_locked() && !(self.lebmenu.panel.is_open() && self.lebmenu.panel.page == "bluetooth") {
             self.open_panel(None, Some("bluetooth".into()));

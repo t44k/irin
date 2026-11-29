@@ -242,6 +242,7 @@ macro_rules! cx {
             output: $output,
             widgets: &$lb.lebmenu.widgets,
             tools: &$lb.lebmenu.tools,
+            notification_images: &$lb.notify_popups.images,
         }
     };
 }
@@ -494,7 +495,12 @@ impl Lebedia {
         let icon_theme = self.config.ui.icon_theme.clone();
         // Images are loaded asynchronously: ask for them now, draw what's ready.
         let mut ready: HashMap<String, cairo::ImageSurface> = HashMap::new();
+        let sent = &self.notify_popups.images;
         collect_images(&page, &mut |src, size| {
+            if let Some(image) = src.strip_prefix("notif:").and_then(|id| id.parse::<u32>().ok()).and_then(|id| sent.get(&id)) {
+                ready.insert(src.to_string(), image.clone());
+                return;
+            }
             let px = (size * scale).round() as u32;
             let name = src
                 .strip_prefix("file:")

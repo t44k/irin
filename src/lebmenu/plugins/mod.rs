@@ -7,6 +7,7 @@ mod display;
 mod home;
 mod launcher;
 mod media;
+mod notifications;
 mod power;
 mod screenshot;
 mod settings;
@@ -28,6 +29,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(bluetooth::Bluetooth::new()),
         Box::new(media::Media::new()),
         Box::new(weather::Weather::new()),
+        Box::new(notifications::Notifications::new()),
         Box::new(audio::Audio::new()),
         Box::new(display::Display::new()),
         Box::new(system::System::new()),
@@ -40,11 +42,12 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
 /// Ids of the built-in widgets, for checking `[menu]` lanes; external ones are `plugin:widget`.
 pub const BUILTIN_WIDGETS: &[&str] = &[
     "clock", "date", "workspace", "battery", "power-profile", "keep-awake", "wifi", "bluetooth", "media", "weather",
-    "volume", "mic", "brightness", "cpu", "memory", "temperature", "launcher",
+    "volume", "mic", "brightness", "cpu", "memory", "temperature", "launcher", "notifications",
 ];
 
 /// Ids of the built-in toolbar buttons, for checking `[menu] toolbar`.
-pub const BUILTIN_TOOLS: &[&str] = &["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "settings", "power", "lock"];
+pub const BUILTIN_TOOLS: &[&str] =
+    &["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "dnd", "settings", "power", "lock"];
 
 /// A glyph from a ramp, by percent.
 pub(super) fn ramp(glyphs: &[&'static str], percent: u8) -> &'static str {
