@@ -272,10 +272,6 @@ impl Node {
         Node::Label { text: text.into(), style, color: None, wrap: false }
     }
 
-    pub fn glyph(glyph: impl Into<String>) -> Node {
-        Node::Glyph { glyph: glyph.into(), size: None, color: None }
-    }
-
     pub fn card(child: Node) -> Node {
         Node::Card { fill: None, padding: None, child: Box::new(child) }
     }

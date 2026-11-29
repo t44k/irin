@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""lebedia plugin: fan speed from hwmon (a port of the noctalia fan-speed plugin).
+
+Speaks lebedia's plugin protocol (docs/plugins.md): one JSON object per line on stdin and
+stdout. Enable it with
+
+    [plugins.fans]
+    exec = "~/code/lebedia/examples/plugins/fan-speed"
+    units = "krpm"          # or "rpm"
+
+and add "fans:rpm" to a [menu] lane (or pick it in Settings).
+"""
+
+import glob
+import json
+import os
+import select
+import sys
+import time
+
+FAN = "\U000f0210"
+
+
+def send(message):
+    print(json.dumps(message), flush=True)
+
+
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def fans():
+    found = []
+    for path in sorted(glob.glob("/sys/class/hwmon/hwmon*/fan*_input")):
+        directory = os.path.dirname(path)
+        index = os.path.basename(path)[len("fan") : -len("_input")]
+        try:
+            rpm = int(read(path) or "")
+        except ValueError:
+            continue
+        label = read(os.path.join(directory, f"fan{index}_label"))
+        if not label:
+            label = f"{read(os.path.join(directory, 'name')) or 'hwmon'} fan {index}"
+        found.append((label, rpm))
+    return found
+
+
+units = "krpm"
+visible = False
+
+
+def render():
+    readings = fans()
+    if readings:
+        top = max(rpm for _, rpm in readings)
+        text = f"{top / 1000:.1f}k" if units == "krpm" else str(top)
+        send({"type": "widget", "id": "rpm", "view": {"glyph": FAN, "text": text}})
+    else:
+        send({"type": "widget", "id": "rpm", "view": None})
+    if visible:
+        items = [{"key": label, "title": label, "glyph": FAN, "trailing": f"{rpm} rpm"} for label, rpm in readings]
+        listing = (
+            {"type": "list", "id": "fans", "items": items}
+            if items
+            else {"type": "label", "text": "No fans found in hwmon.", "style": "dim"}
+        )
+        send(
+            {
+                "type": "page",
+                "node": {
+                    "type": "column",
+                    "gap": 10,
+                    "children": [
+                        {"type": "label", "text": "Shown in the menubar as", "style": "small"},
+                        {"type": "segmented", "id": "units", "options": ["k rpm", "rpm"], "selected": 0 if units == "krpm" else 1},
+                        listing,
+                    ],
+                },
+            }
+        )
+
+
+send({"type": "hello", "api": 1, "title": "Fans", "glyph": FAN, "widgets": [{"id": "rpm", "title": "Fan speed"}], "page": True})
+next_tick = 0.0
+while True:
+    ready, _, _ = select.select([sys.stdin], [], [], max(0.0, next_tick - time.monotonic()))
+    if ready:
+        line = sys.stdin.readline()
+        if not line:
+            break  # lebedia went away
+        message = json.loads(line)
+        kind = message.get("type")
+        if kind == "init":
+            units = message.get("settings", {}).get("units", units)
+        elif kind == "settings":
+            units = message["settings"].get("units", units)
+            render()
+        elif kind == "visible":
+            visible = message["page"]
+            render()
+        elif kind == "event" and message.get("id") == "units":
+            units = "krpm" if message["event"].get("index") == 0 else "rpm"
+            render()
+        elif kind == "shutdown":
+            break
+    if time.monotonic() >= next_tick:
+        render()
+        next_tick = time.monotonic() + 2

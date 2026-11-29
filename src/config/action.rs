@@ -184,6 +184,8 @@ pub enum Action {
     Player(crate::services::PlayerCmd),
     /// `weather refresh`, or `weather place <name>` to look a place up and use it.
     Weather(Option<String>),
+    /// `plugin <id> <args…>`: hands the words to an external plugin.
+    Plugin(String, Vec<String>),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -420,6 +422,10 @@ impl Action {
                     Some("stop") => PlayerCmd::Stop,
                     _ => bail!("`player` takes play-pause, play, pause, next, previous or stop"),
                 })
+            }
+            "plugin" => {
+                let id = arg(0).context("`plugin` needs a plugin id")?;
+                Action::Plugin(id.to_string(), args[1..].iter().map(|s| s.to_string()).collect())
             }
             "weather" => Action::Weather(match arg(0) {
                 Some("refresh") => None,

@@ -137,8 +137,6 @@ pub enum Effect {
     WakeIn(Duration),
     /// The plugin's own state changed: redraw its page.
     Changed,
-    /// Shown briefly in the panel.
-    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,4 +185,9 @@ pub trait Plugin {
 
     /// Called after a `WakeIn`.
     fn tick(&mut self, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
+
+    /// The external plugin behind this, if it is one.
+    fn as_external(&mut self) -> Option<&mut super::external::External> {
+        None
+    }
 }

@@ -4,6 +4,7 @@
 //! `temporary` show under the clock for a moment when their value changes (the volume and
 //! brightness keys flash theirs even when the value stays put).
 
+pub mod external;
 pub mod menubar;
 pub mod panel;
 pub mod plugin;
@@ -90,6 +91,36 @@ impl Lebmenu {
 
     fn per_output(&self, widget: &str) -> bool {
         self.plugins.iter().any(|slot| slot.plugin.info().widgets.iter().any(|w| w.id == widget && w.per_output))
+    }
+
+    pub fn external_mut(&mut self, id: &str) -> Option<&mut external::External> {
+        self.plugins.iter_mut().find(|s| s.plugin.info().id == id).and_then(|s| s.plugin.as_external())
+    }
+
+    pub fn externals_mut(&mut self) -> impl Iterator<Item = &mut external::External> {
+        self.plugins.iter_mut().filter_map(|s| s.plugin.as_external())
+    }
+
+    /// Adds an external plugin before the settings tab (which stays last).
+    pub fn add_external(&mut self, plugin: external::External) {
+        let at = self.plugins.iter().position(|s| s.plugin.info().id == "settings").unwrap_or(self.plugins.len());
+        self.plugins.insert(at, Slot { plugin: Box::new(plugin), crashed: None });
+    }
+
+    pub fn remove_plugin(&mut self, id: &str) {
+        self.plugins.retain(|s| s.plugin.info().id != id);
+    }
+
+    /// Rebuilds the list of widgets (external plugins announce theirs late).
+    pub fn refresh_widget_list(&mut self) {
+        self.widgets = self
+            .plugins
+            .iter()
+            .flat_map(|slot| {
+                let info = slot.plugin.info();
+                info.widgets.iter().map(|w| WidgetEntry { id: w.id.clone(), title: w.title.clone(), plugin: info.title.clone() })
+            })
+            .collect();
     }
 
     pub fn set_layout(&mut self, output: &str, origin: Point<f64, Logical>, layout: BarLayout) {
@@ -369,7 +400,6 @@ impl State {
                         lb.refresh_panel();
                         lb.refresh_menu();
                     }
-                    Effect::Error(message) => lb.panel_error(message),
                 }
             }
         }

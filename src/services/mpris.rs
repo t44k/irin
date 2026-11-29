@@ -9,7 +9,7 @@ use futures_lite::{FutureExt, StreamExt};
 use smithay::reexports::calloop::channel;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::InterfaceName;
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::zvariant::{ObjectPath, Value};
 
 use super::props::{self, Props};
 use super::state::{PlaybackStatus, PlayerState};
@@ -205,6 +205,8 @@ pub async fn run(
 
 #[cfg(test)]
 mod tests {
+    use zbus::zvariant::OwnedValue;
+
     use super::*;
 
     #[test]

@@ -179,6 +179,7 @@ impl Lebedia {
         self.theme.update(Some(palette), &self.config);
         if self.theme.generation != before {
             self.queue_redraw_all();
+            self.send_theme_to_plugins();
         }
     }
 }

@@ -231,6 +231,7 @@ impl State {
         lebedia.request_theme();
         lebedia.services_state.weather = crate::services::weather::Weather::cached(&lebedia.config.weather());
         lebedia.refresh_weather();
+        lebedia.sync_externals();
         State { backend, lebedia }
     }
 
@@ -876,6 +877,9 @@ impl Lebedia {
         self.request_theme();
         if self.config.weather() != old.weather() {
             self.refresh_weather();
+        }
+        if self.config.plugins != old.plugins {
+            self.sync_externals();
         }
         // The startup level only applies when it changed in the file; runtime changes stay.
         if self.config.idle.keep_awake != old.idle.keep_awake {
