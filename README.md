@@ -18,10 +18,10 @@ still work through the usual protocols.
 | Sets on the stage: dwindle tiling, tab groups with tab bars, the always-visible strip of composed set previews with an empty slot, click to stage a set or a window | done, unit-tested, verified visually (headless) |
 | lebmenu: plugin widgets in two lanes, temporary widgets, the workspace indicator; the control center with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media, weather and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | lebmenu's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) and steady widget widths | done, verified headless |
-| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page, do not disturb | done, verified headless over a private bus with notify-send |
-| Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent); Wi-Fi scanning | done; pairing to be confirmed on hardware |
+| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
+| Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
-| Blur behind special workspaces (dual Kawase) | done |
+| Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `LEBEDIA_BLUR_TIMING=<frames>` measures it) | done |
 | External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, lebmenu, the launcher, tab bars and the lock screen | done |
 | Power: idle lock/screen-off/sleep, keep-awake levels, the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |

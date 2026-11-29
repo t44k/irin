@@ -133,13 +133,16 @@ temporary = ["volume", "mic", "brightness", "media"]
 toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "settings", "power"]
 
 # Desktop notifications. lebedia never takes them from another server (noctalia, mako): it
-# waits for that one to quit, or the notifications page's Take over asks it to let go.
+# waits for that one to quit, or the notifications page's Take over asks it to let go. The
+# history is kept in ~/.local/state/lebedia/notifications.json.
 [notifications]
 enabled = true
 take_over = false
 max_popups = 3      # under the menubar at once; the rest wait ("+2 more")
 timeout = 6         # seconds, when the app doesn't say; critical ones stay
 history = 100
+sound = "message-new-instant"   # a sound theme name or a file; "" for none (apps may ask for theirs)
+sound_theme = "freedesktop"
 
 # Plugins: built-in ones take their settings here, external ones are any program speaking
 # JSON lines (see docs/plugins.md).
