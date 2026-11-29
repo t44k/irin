@@ -82,12 +82,7 @@ struct UsageFile {
 }
 
 fn usage_path() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".local/state"))
-        .join("lebedia/launcher.toml")
+    crate::paths::state_dir().join("launcher.toml")
 }
 
 /// Ranks apps for `query`: fuzzy matches on the name, generic name, keywords and program name,

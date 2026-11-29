@@ -2,6 +2,10 @@
 //! into the handful of colors lebedia draws with; config keys can override any of them with a
 //! hex color or a role name.
 
+pub mod extract;
+pub mod system;
+pub mod worker;
+
 use serde::Deserialize;
 
 use crate::config::{Color, Config};

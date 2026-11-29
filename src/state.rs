@@ -163,6 +163,7 @@ pub struct Lebedia {
     pub renderables: Renderables,
     /// The palette and the colors resolved from it and the config.
     pub theme: crate::theme::Theme,
+    pub theme_worker: crate::theme::worker::ThemeWorker,
     pub wallpapers: crate::render::wallpaper::Wallpapers,
     pub sysinfo: crate::ui::sysinfo::SysInfo,
     pub launcher: crate::ui::launcher::Launcher,
@@ -210,6 +211,7 @@ impl State {
             mod_override,
         );
         lebedia.rearm_idle_timer();
+        lebedia.request_theme();
         State { backend, lebedia }
     }
 
@@ -354,7 +356,8 @@ impl Lebedia {
         }
 
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
-        let theme = crate::theme::Theme::new(crate::theme::Palette::builtin(), &config);
+        let (theme_worker, cached_palette) = crate::theme::worker::ThemeWorker::new(&loop_handle, &config);
+        let theme = crate::theme::Theme::new(cached_palette.unwrap_or_else(crate::theme::Palette::builtin), &config);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
         crate::ui::lebmenu::start(&loop_handle);
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
@@ -424,6 +427,7 @@ impl Lebedia {
             virtual_keymap_active: false,
             renderables: Renderables::default(),
             theme,
+            theme_worker,
             wallpapers,
             sysinfo: Default::default(),
             launcher: Default::default(),
@@ -809,6 +813,7 @@ impl Lebedia {
             self.icons.clear();
         }
         self.theme.update(None, &self.config);
+        self.request_theme();
         self.animations.configure(&self.config.animations);
         self.rearm_idle_timer();
         self.arrange_all();

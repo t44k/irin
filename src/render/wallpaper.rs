@@ -82,7 +82,7 @@ impl Lebedia {
         size: Size<i32, Physical>,
     ) -> Option<UiElement> {
         let name = output.name();
-        let Some(path) = self.config.background.image.as_deref().map(expand_home) else {
+        let Some(path) = self.config.background.image.as_deref().map(crate::paths::expand_home) else {
             self.wallpapers.outputs.remove(&name);
             return None;
         };
@@ -156,13 +156,6 @@ impl Lebedia {
         if let Some(output) = self.outputs.iter().find(|o| o.output.name() == loaded.output).map(|o| o.output.clone()) {
             self.queue_redraw(&output);
         }
-    }
-}
-
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(rest),
-        None => PathBuf::from(path),
     }
 }
 
