@@ -1,6 +1,11 @@
 //! Wi-Fi through NetworkManager: the radio, the current network, the networks around (only
 //! while the Wi-Fi page is open, which is also when it scans), connecting and forgetting.
 //!
+//! While connected, NetworkManager hardly scans and drops access points it hasn't seen for a
+//! few minutes, so its list can shrink to the current network alone. The page therefore asks
+//! for a scan when it opens (and every half minute, or on the Scan button) and keeps looking
+//! until `LastScan` moves.
+//!
 //! A new network is added with AddAndActivateConnection; if that doesn't come up (a wrong
 //! password, usually) the half-made profile is deleted again, as nmcli does.
 
@@ -32,13 +37,21 @@ const STATE_FAILED: u32 = 120;
 /// How long a new network may take to come up before it counts as failed.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 /// How often to scan while the page is open (NetworkManager limits it anyway).
-const SCAN_EVERY: Duration = Duration::from_secs(20);
+const SCAN_EVERY: Duration = Duration::from_secs(30);
+/// How long a scan may take before we stop waiting for it.
+const SCAN_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often to look while a scan runs.
+const SCAN_POLL: Duration = Duration::from_millis(1500);
+/// How long the list of saved profiles is trusted while the page is open.
+const SAVED_FOR: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WifiCmd {
     Enabled(bool),
     /// The Wi-Fi page is shown (scan and list the networks) or hidden.
     Visible(bool),
+    /// Looks for networks now.
+    Scan,
     Connect { ssid: Vec<u8>, password: Option<Secret> },
     Disconnect,
     Forget { uuid: String },
@@ -81,7 +94,18 @@ fn bytes(props: &Props, name: &str) -> Vec<u8> {
     }
 }
 
-/// Access points grouped by SSID, the strongest of each kept, strongest first.
+/// Signal bars (1 to 4) for a strength in percent.
+pub fn signal_bars(strength: u8) -> u8 {
+    match strength {
+        0..=24 => 1,
+        25..=49 => 2,
+        50..=74 => 3,
+        _ => 4,
+    }
+}
+
+/// Access points grouped by SSID, the strongest of each kept. The current network comes first,
+/// then by signal bars and name, so rows don't trade places on every small change.
 pub fn group(points: Vec<(Vec<u8>, u8, Security)>, active: &[u8], saved: &[SavedNetwork]) -> Vec<Network> {
     let mut best: HashMap<Vec<u8>, (u8, Security)> = HashMap::new();
     for (ssid, strength, security) in points {
@@ -104,7 +128,12 @@ pub fn group(points: Vec<(Vec<u8>, u8, Security)>, active: &[u8], saved: &[Saved
             active: ssid == active,
         })
         .collect();
-    networks.sort_by(|a, b| b.active.cmp(&a.active).then(b.strength.cmp(&a.strength)).then(a.name.cmp(&b.name)));
+    networks.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then(signal_bars(b.strength).cmp(&signal_bars(a.strength)))
+            .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     networks
 }
 
@@ -129,6 +158,15 @@ impl Nm<'_> {
     {
         let reply = self.connection.call_method(Some(SERVICE), path, Some(iface), method, body).await?;
         Ok(reply.body().deserialize()?)
+    }
+
+    /// A call whose reply has nothing in it.
+    async fn call_unit<B>(&self, path: &str, iface: &str, method: &str, body: &B) -> anyhow::Result<()>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        self.connection.call_method(Some(SERVICE), path, Some(iface), method, body).await?;
+        Ok(())
     }
 
     async fn wifi_device(&self) -> anyhow::Result<Option<OwnedObjectPath>> {
@@ -169,16 +207,23 @@ impl Nm<'_> {
         Ok(saved)
     }
 
-    async fn snapshot(&self, device: Option<&OwnedObjectPath>, full: bool) -> anyhow::Result<WifiState> {
+    /// The state, with the networks around when `saved` is given (the page is open), and the
+    /// device's `LastScan`.
+    async fn snapshot(
+        &self,
+        device: Option<&OwnedObjectPath>,
+        saved: Option<&[SavedNetwork]>,
+    ) -> anyhow::Result<(WifiState, Option<u64>)> {
         let root = self.root.get_all(InterfaceName::from_static_str_unchecked(SERVICE)).await?;
         let mut state = WifiState {
             enabled: props::bool(&root, "WirelessEnabled").unwrap_or(false),
             hardware: props::bool(&root, "WirelessHardwareEnabled").unwrap_or(true),
             ..WifiState::default()
         };
-        let Some(device) = device else { return Ok(state) };
+        let Some(device) = device else { return Ok((state, None)) };
         let dev = self.get_all(device.as_str(), DEVICE).await?;
         let wireless = self.get_all(device.as_str(), WIRELESS).await?;
+        let last_scan = props::u64(&wireless, "LastScan");
         state.device = props::string(&dev, "Interface");
         let device_state = props::u32(&dev, "State").unwrap_or(0);
         state.connecting = (40..STATE_ACTIVATED).contains(&device_state);
@@ -191,9 +236,8 @@ impl Nm<'_> {
                 state.connected = Some(String::from_utf8_lossy(&active_ssid).into_owned());
             }
         }
-        if full {
-            let saved = self.saved().await?;
-            state.saved = saved.into_iter().map(|(s, _)| s).collect();
+        if let Some(saved) = saved {
+            state.saved = saved.to_vec();
             let paths: Vec<OwnedObjectPath> = self.call(device.as_str(), WIRELESS, "GetAllAccessPoints", &()).await?;
             let mut points = Vec::new();
             for path in paths {
@@ -208,7 +252,7 @@ impl Nm<'_> {
             state.networks = group(points, if device_state == STATE_ACTIVATED { &active_ssid } else { &[] }, &state.saved);
             state.listed = true;
         }
-        Ok(state)
+        Ok((state, last_scan))
     }
 
     /// The access point for `ssid` with the best signal, for AddAndActivateConnection.
@@ -232,6 +276,12 @@ impl Nm<'_> {
         }
         best.map(|(path, _, security)| (path, security)).context("the network is out of range")
     }
+}
+
+/// A scan we asked for, until `LastScan` moves past `before`.
+struct Scan {
+    since: Instant,
+    before: Option<u64>,
 }
 
 /// A connection being brought up, to clean up after if it fails.
@@ -265,7 +315,10 @@ pub async fn run(
         .build();
     let mut everything: Option<zbus::MessageStream> = None;
     let mut visible = false;
-    let mut last_scan: Option<Instant> = None;
+    let mut last_request: Option<Instant> = None;
+    let mut scan: Option<Scan> = None;
+    let mut scan_now = false;
+    let mut saved: Option<(Instant, Vec<SavedNetwork>)> = None;
     let mut pending: Option<Pending> = None;
 
     enum Next {
@@ -275,7 +328,12 @@ pub async fn run(
         Request(Option<WifiCmd>),
     }
     loop {
-        let state = nm.snapshot(device.as_ref(), visible).await.context("reading Wi-Fi")?;
+        if visible && saved.as_ref().is_none_or(|(at, _)| at.elapsed() > SAVED_FOR) {
+            let list = nm.saved().await.context("reading saved networks")?;
+            saved = Some((Instant::now(), list.into_iter().map(|(s, _)| s).collect()));
+        }
+        let listed = saved.as_ref().filter(|_| visible).map(|(_, list)| list.as_slice());
+        let (mut state, last_scan) = nm.snapshot(device.as_ref(), listed).await.context("reading Wi-Fi")?;
         // A connection we started that failed, or never came up.
         if let Some(p) = &mut pending {
             let device_state = match &device {
@@ -291,20 +349,30 @@ pub async fn run(
             } else if failed {
                 let p = pending.take().unwrap();
                 if let Some(added) = &p.added {
-                    let _ = nm.call::<_, ()>(added.as_str(), "org.freedesktop.NetworkManager.Settings.Connection", "Delete", &()).await;
+                    let _ = nm.call_unit(added.as_str(), "org.freedesktop.NetworkManager.Settings.Connection", "Delete", &()).await;
                 }
                 let error = if p.added.is_some() { "couldn't connect (wrong password?)" } else { "couldn't connect" };
                 let _ = events.send(ServiceEvent::Failed { what: p.name, error: error.into() });
             }
         }
-        events.send(ServiceEvent::Wifi(state)).context("lebedia is gone")?;
-        if let Some(device) = device.as_ref().filter(|_| visible)
-            && last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY)
-        {
-            last_scan = Some(Instant::now());
-            let options: HashMap<String, Value<'_>> = HashMap::new();
-            let _ = nm.call::<_, ()>(device.as_str(), WIRELESS, "RequestScan", &(options,)).await;
+        // A scan we asked for is done once LastScan moves (or we stop waiting).
+        if scan.as_ref().is_some_and(|s| last_scan != s.before || s.since.elapsed() > SCAN_TIMEOUT) {
+            scan = None;
         }
+        if let Some(device) = device.as_ref().filter(|_| visible && state.enabled)
+            && scan.is_none()
+            && (scan_now || last_request.is_none_or(|t| t.elapsed() >= SCAN_EVERY))
+        {
+            scan_now = false;
+            last_request = Some(Instant::now());
+            let options: HashMap<String, Value<'_>> = HashMap::new();
+            match nm.call_unit(device.as_str(), WIRELESS, "RequestScan", &(options,)).await {
+                Ok(()) => scan = Some(Scan { since: Instant::now(), before: last_scan }),
+                Err(err) => tracing::warn!("wifi: scan request refused: {err:#}"),
+            }
+        }
+        state.scanning = scan.is_some();
+        events.send(ServiceEvent::Wifi(state)).context("lebedia is gone")?;
 
         let changed_root = async { if root_changes.next().await.is_some() { Next::Changed } else { Next::Gone } };
         let changed_device = async {
@@ -331,12 +399,17 @@ pub async fn run(
             }
         };
         let tick = async {
-            if pending.is_some() || visible {
-                async_io::Timer::after(Duration::from_secs(if pending.is_some() { 1 } else { 10 })).await;
-                Next::Tick
+            let after = if scan.is_some() {
+                SCAN_POLL
+            } else if pending.is_some() {
+                Duration::from_secs(1)
+            } else if visible {
+                Duration::from_secs(10)
             } else {
-                std::future::pending().await
-            }
+                return std::future::pending().await;
+            };
+            async_io::Timer::after(after).await;
+            Next::Tick
         };
         let request = async { Next::Request(requests.recv().await.ok()) };
         match changed_root.or(changed_device).or(changed_any).or(tick).or(request).await {
@@ -349,28 +422,36 @@ pub async fn run(
                     WifiCmd::Enabled(on) => format!("Turning Wi-Fi {}", if *on { "on" } else { "off" }),
                     WifiCmd::Disconnect => "Disconnecting".into(),
                     WifiCmd::Forget { .. } => "Forgetting the network".into(),
-                    WifiCmd::Visible(_) => String::new(),
+                    WifiCmd::Visible(_) | WifiCmd::Scan => String::new(),
                 };
+                // Our own changes make the saved list stale.
+                if matches!(cmd, WifiCmd::Connect { .. } | WifiCmd::Forget { .. }) {
+                    saved = None;
+                }
                 let result: anyhow::Result<()> = async {
                     match cmd {
                         WifiCmd::Visible(shown) => {
                             visible = shown;
                             everything = if shown { Some(zbus::MessageStream::for_match_rule(rule.clone(), &connection, None).await?) } else { None };
                             if shown {
-                                last_scan = None;
+                                scan_now = true;
+                                saved = None;
+                            } else {
+                                scan = None;
                             }
                         }
+                        WifiCmd::Scan => scan_now = true,
                         WifiCmd::Enabled(on) => {
                             nm.root.set(InterfaceName::from_static_str_unchecked(SERVICE), "WirelessEnabled", Value::from(on)).await?;
                         }
                         WifiCmd::Disconnect => {
                             let device = device.as_ref().context("no Wi-Fi device")?;
-                            nm.call::<_, ()>(device.as_str(), DEVICE, "Disconnect", &()).await?;
+                            nm.call_unit(device.as_str(), DEVICE, "Disconnect", &()).await?;
                         }
                         WifiCmd::Forget { uuid } => {
                             let saved = nm.saved().await?;
                             let (_, path) = saved.into_iter().find(|(s, _)| s.uuid == uuid).context("no such saved network")?;
-                            nm.call::<_, ()>(path.as_str(), "org.freedesktop.NetworkManager.Settings.Connection", "Delete", &()).await?;
+                            nm.call_unit(path.as_str(), "org.freedesktop.NetworkManager.Settings.Connection", "Delete", &()).await?;
                         }
                         WifiCmd::Connect { ssid, password } => {
                             let device = device.as_ref().context("no Wi-Fi device")?;
@@ -453,5 +534,22 @@ mod tests {
         assert_eq!((networks[0].name.as_str(), networks[0].strength, networks[0].active, networks[0].saved), ("kotyo", 81, true, true));
         assert_eq!(networks[1].name, "cafe");
         assert_eq!(networks[2].name, "T’s iPad");
+    }
+
+    #[test]
+    fn small_signal_changes_keep_the_order() {
+        let order = |a: u8, b: u8| -> Vec<String> {
+            group(vec![(b"alpha".to_vec(), a, Security::Wpa), (b"beta".to_vec(), b, Security::Wpa)], b"", &[])
+                .into_iter()
+                .map(|n| n.name)
+                .collect()
+        };
+        // Within the same bars, by name, whichever is a little stronger.
+        assert_eq!(order(52, 70), ["alpha", "beta"]);
+        assert_eq!(order(70, 52), ["alpha", "beta"]);
+        // A whole bar more wins.
+        assert_eq!(order(40, 80), ["beta", "alpha"]);
+        assert_eq!(signal_bars(0), 1);
+        assert_eq!(signal_bars(100), 4);
     }
 }

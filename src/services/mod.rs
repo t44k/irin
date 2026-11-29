@@ -21,7 +21,7 @@ pub mod weather;
 pub use bluez::BluetoothCmd;
 pub use logind::LogindCmd;
 pub use mpris::{MediaCmd, PlayerCmd};
-pub use nm::{WifiCmd, ssid_from_key};
+pub use nm::{WifiCmd, signal_bars, ssid_from_key};
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -299,7 +299,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                         wifi.networks.iter_mut().for_each(|n| n.active = false);
                     }
                     WifiCmd::Forget { uuid } => wifi.saved.retain(|s| s.uuid != uuid),
-                    WifiCmd::Visible(_) => {}
+                    WifiCmd::Visible(_) | WifiCmd::Scan => {}
                 }
                 let _ = events.send(ServiceEvent::Wifi(wifi.clone()));
             }

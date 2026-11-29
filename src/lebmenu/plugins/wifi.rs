@@ -1,18 +1,19 @@
 //! Wi-Fi: the signal widget, a home tile, and the page to pick a network (NetworkManager), with
 //! the kernel's link quality as a fallback for the widget.
 
-use super::ramp;
 use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
 use crate::services::state::{Network, Security, WifiState};
-use crate::services::{ServiceCmd, WifiCmd, ssid_from_key};
+use crate::services::{ServiceCmd, WifiCmd, signal_bars, ssid_from_key};
 use crate::theme::Role;
 use crate::ui::node::{Align, Item, Node, Num, TextStyle, UiEvent, Variant};
 
 const SIGNAL: [&str; 5] = ["\u{f092e}", "\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
 const OFF: &str = "\u{f092d}";
+const SCAN: &str = "\u{f0450}";
 
+/// The bars glyph, by the same steps the list is sorted by.
 fn signal_glyph(strength: u8) -> &'static str {
-    ramp(&SIGNAL[1..], strength)
+    SIGNAL[usize::from(signal_bars(strength))]
 }
 
 fn danger_button(id: String, label: &str) -> Node {
@@ -127,7 +128,21 @@ impl Wifi {
         }
         let saved_uuid = |key: &str| wifi.saved.iter().find(|s| s.key == key).map(|s| s.uuid.as_str());
         let items: Vec<Item> = wifi.networks.iter().map(|n| self.row(n, saved_uuid(&n.key))).collect();
-        children.push(Node::styled("Networks", TextStyle::Title));
+        let scan = if wifi.scanning {
+            Node::styled("Scanning…", TextStyle::Small)
+        } else {
+            Node::Button {
+                id: "scan".into(),
+                label: Some("Scan".into()),
+                glyph: Some(SCAN.into()),
+                variant: Variant::Ghost,
+                vertical: false,
+                enabled: true,
+                countdown: None,
+                submit: None,
+            }
+        };
+        children.push(Node::row(vec![Node::styled("Networks", TextStyle::Title), Node::spacer(), scan]));
         if !wifi.listed {
             children.push(Node::styled("Looking for networks…", TextStyle::Dim));
         } else if items.is_empty() {
@@ -222,6 +237,7 @@ impl Plugin for Wifi {
                 out.push(Effect::Changed);
             }
             UiEvent::Click { id } if id == "disconnect" => out.push(wifi(WifiCmd::Disconnect)),
+            UiEvent::Click { id } if id == "scan" => out.push(wifi(WifiCmd::Scan)),
             UiEvent::Click { id } if id.starts_with("forget:") => {
                 out.push(wifi(WifiCmd::Forget { uuid: id["forget:".len()..].to_string() }));
                 self.selected = None;

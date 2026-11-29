@@ -144,6 +144,8 @@ pub struct WifiState {
     pub saved: Vec<SavedNetwork>,
     /// Whether `networks` and `saved` are current.
     pub listed: bool,
+    /// A scan we asked for is running.
+    pub scanning: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
