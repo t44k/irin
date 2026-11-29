@@ -141,14 +141,6 @@ impl State {
         self.apply_pending_warp();
     }
 
-    fn wake_monitors(&mut self) {
-        if !self.lebedia.monitors_active {
-            self.lebedia.monitors_active = true;
-            self.backend.set_monitors_active(true);
-            self.lebedia.queue_redraw_all();
-        }
-    }
-
     fn on_swipe_begin<B: InputBackend>(&mut self, event: B::GestureSwipeBeginEvent) {
         let fingers = event.fingers();
         let captured = self.lebedia.config.compiled.gestures.iter().any(|g| g.fingers == fingers);

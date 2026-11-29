@@ -174,6 +174,13 @@ pub struct Lebedia {
     pub last_activity: std::time::Instant,
     /// The idle timer, re-armed when its inputs change (see `rearm_idle_timer`).
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
+    pub keep_awake: crate::power::KeepAwake,
+    /// Idle sleep was asked for since the last input.
+    pub sleep_requested: bool,
+    /// What logind was last told about our lock state.
+    pub locked_hint: Option<bool>,
+    /// Input before this doesn't wake the screens (they were just turned off on purpose).
+    pub wake_grace_until: Option<std::time::Instant>,
     /// The menubar and its plugins.
     pub lebmenu: crate::lebmenu::Lebmenu,
     /// D-Bus services and what they last reported.
@@ -368,6 +375,7 @@ impl Lebedia {
         }
 
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
+        let config_keep_awake = config.idle.keep_awake;
         let (theme_worker, cached_palette) = crate::theme::worker::ThemeWorker::new(&loop_handle, &config);
         let theme = crate::theme::Theme::new(cached_palette.unwrap_or_else(crate::theme::Palette::builtin), &config);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
@@ -376,7 +384,8 @@ impl Lebedia {
         let locker = crate::ui::lock::Locker::new(&loop_handle);
         let media = crate::ui::media::Media::new(&loop_handle);
         let headless = matches!(backend, Backend::Headless(_));
-        let services = crate::services::Services::start(&loop_handle, crate::services::ServicesMode::from_env(headless));
+        let real = matches!(backend, Backend::Udev(_));
+        let services = crate::services::Services::start(&loop_handle, crate::services::ServicesMode::from_env(headless), real);
 
         Lebedia {
             config,
@@ -450,6 +459,10 @@ impl Lebedia {
             media,
             last_activity: std::time::Instant::now(),
             idle_timer: None,
+            keep_awake: config_keep_awake,
+            sleep_requested: false,
+            locked_hint: None,
+            wake_grace_until: None,
             lebmenu: crate::lebmenu::Lebmenu::new(),
             services,
             services_state: Default::default(),
@@ -501,9 +514,14 @@ impl Lebedia {
     /// Housekeeping that runs once per event-loop iteration.
     pub fn refresh(&mut self) {
         self.popups.cleanup();
+        let before = self.idle_inhibitors.len();
         self.idle_inhibitors.retain(|s| s.is_alive());
-        let inhibited = !self.idle_inhibitors.is_empty();
+        if self.idle_inhibitors.len() != before {
+            self.rearm_idle_timer();
+        }
+        let inhibited = !self.idle_inhibitors.is_empty() || self.keep_awake.holds_display();
         self.idle_notifier_state.set_is_inhibited(inhibited);
+        self.sync_locked_hint();
         if let CursorImageStatus::Surface(surface) = &self.cursor_status
             && !surface.is_alive()
         {
@@ -833,6 +851,12 @@ impl Lebedia {
         }
         self.theme.update(None, &self.config);
         self.request_theme();
+        // The startup level only applies when it changed in the file; runtime changes stay.
+        if self.config.idle.keep_awake != old.idle.keep_awake {
+            self.set_keep_awake(self.config.idle.keep_awake);
+        } else if self.config.idle.lock_before_sleep != old.idle.lock_before_sleep {
+            self.apply_keep_awake();
+        }
         self.animations.configure(&self.config.animations);
         self.rearm_idle_timer();
         self.arrange_all();

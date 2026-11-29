@@ -10,7 +10,16 @@ impl State {
     pub fn do_action(&mut self, action: Action, time: InputTime) {
         tracing::debug!(?action, "action");
         let lb = &mut self.lebedia;
-        if lb.is_locked() && !matches!(action, Action::Spawn(_) | Action::Dpms(_) | Action::Media(_) | Action::Quit) {
+        use crate::power::session::SessionAction;
+        let allowed_locked = matches!(
+            action,
+            Action::Spawn(_)
+                | Action::Dpms(_)
+                | Action::Media(_)
+                | Action::Quit
+                | Action::Session(SessionAction::Suspend | SessionAction::Reboot | SessionAction::PowerOff)
+        );
+        if lb.is_locked() && !allowed_locked {
             return;
         }
         match action {
@@ -104,6 +113,9 @@ impl State {
                     Toggle::Toggle => !lb.monitors_active,
                 };
                 lb.monitors_active = on;
+                if !on {
+                    lb.start_wake_grace();
+                }
                 self.backend.set_monitors_active(on);
                 if on {
                     self.lebedia.queue_redraw_all();
@@ -115,6 +127,21 @@ impl State {
                 self.run_effects();
             }
             Action::Lock => lb.lock_now(),
+            Action::KeepAwake(level) => {
+                let level = level.unwrap_or_else(|| lb.keep_awake.next());
+                lb.set_keep_awake(level);
+            }
+            Action::Session(action) => lb.session_action(action),
+            Action::PowerProfile(profile) => {
+                let profile = profile.or_else(|| {
+                    let profiles = lb.services_state.profiles.as_ref()?;
+                    let current = profiles.available.iter().position(|p| *p == profiles.active)?;
+                    profiles.available.get((current + 1) % profiles.available.len()).cloned()
+                });
+                if let Some(profile) = profile {
+                    lb.services.send(crate::services::ServiceCmd::SetProfile(profile));
+                }
+            }
             Action::Media(action) => lb.media_action(action),
             Action::MoveWindow | Action::ResizeWindow => (),
         }

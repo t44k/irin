@@ -59,6 +59,7 @@ mod tests {
                 sysinfo: &sysinfo,
                 levels: &levels,
                 services: &services,
+                keep_awake: Default::default(),
                 output: Some(OutputCx { workspace: label }),
                 widgets: &[],
             };

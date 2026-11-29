@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::Action;
 use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo};
+use crate::power::session::SessionAction;
 use crate::ui::node::{Node, Num, TextStyle, UiEvent, Variant};
 
 /// How often the countdown ring is redrawn.
@@ -64,12 +65,24 @@ impl Session {
         Session::ALL.into_iter().find(|s| s.id() == id)
     }
 
-    fn action(self) -> Option<Action> {
+    fn action(self) -> Action {
+        Action::Session(match self {
+            Session::Lock => SessionAction::Lock,
+            Session::Logout => SessionAction::Logout,
+            Session::Suspend => SessionAction::Suspend,
+            Session::Reboot => SessionAction::Reboot,
+            Session::Poweroff => SessionAction::PowerOff,
+        })
+    }
+
+    /// Lock and log out always work; the rest need logind to let us.
+    fn available(self, cx: &Cx<'_>) -> bool {
+        let logind = cx.services.logind.filter(|l| l.allowed);
         match self {
-            Session::Lock => Some(Action::Lock),
-            Session::Logout => Some(Action::Quit),
-            // These need logind (next steps).
-            Session::Suspend | Session::Reboot | Session::Poweroff => None,
+            Session::Lock | Session::Logout => true,
+            Session::Suspend => logind.is_some_and(|l| l.can_suspend),
+            Session::Reboot => logind.is_some_and(|l| l.can_reboot),
+            Session::Poweroff => logind.is_some_and(|l| l.can_poweroff),
         }
     }
 }
@@ -109,10 +122,8 @@ impl Home {
 
     fn run(&mut self, session: Session, out: &mut Vec<Effect>) {
         self.armed = None;
-        if let Some(action) = session.action() {
-            out.push(Effect::ClosePanel);
-            out.push(Effect::Action(action));
-        }
+        out.push(Effect::ClosePanel);
+        out.push(Effect::Action(session.action()));
     }
 }
 
@@ -144,7 +155,7 @@ impl Plugin for Home {
         &self.info
     }
 
-    fn page(&self, _cx: &Cx<'_>) -> Option<Node> {
+    fn page(&self, cx: &Cx<'_>) -> Option<Node> {
         let avatar = match &self.avatar {
             Some(src) => Node::Image { src: src.clone(), size: Num(44.0), round: true },
             None => Node::Glyph { glyph: "\u{f0009}".into(), size: Some(Num(30.0)), color: Some("primary".into()) },
@@ -179,7 +190,7 @@ impl Plugin for Home {
                     glyph: Some(session.glyph().into()),
                     variant: if session == Session::Poweroff { Variant::Danger } else { Variant::Normal },
                     vertical: true,
-                    enabled: session.action().is_some(),
+                    enabled: session.available(cx),
                     countdown,
                 }
             })
@@ -191,13 +202,15 @@ impl Plugin for Home {
         })
     }
 
-    fn event(&mut self, event: UiEvent, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+    fn event(&mut self, event: UiEvent, cx: &Cx<'_>, out: &mut Vec<Effect>) {
         let UiEvent::Click { id } = event else { return };
         if id == "settings" {
             out.push(Effect::OpenPage("settings".into()));
             return;
         }
-        let Some(session) = id.strip_prefix("session:").and_then(Session::from_id) else { return };
+        let Some(session) = id.strip_prefix("session:").and_then(Session::from_id).filter(|s| s.available(cx)) else {
+            return;
+        };
         match self.armed {
             // Pressed again during its countdown: now.
             Some((armed, _)) if armed == session => self.run(session, out),

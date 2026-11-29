@@ -7,7 +7,6 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
-use std::time::Duration;
 
 use pam_client::{ConversationHandler, ErrorCode, Flag};
 use smithay::backend::renderer::element::Kind;
@@ -17,7 +16,6 @@ use smithay::backend::renderer::utils::CommitCounter;
 use smithay::input::keyboard::Keysym;
 use smithay::output::Output;
 use smithay::reexports::calloop::channel;
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::LoopHandle;
 use smithay::utils::{Physical, Rectangle};
 use zeroize::{Zeroize, Zeroizing};
@@ -376,53 +374,4 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
     }
 }
 
-impl Lebedia {
-    /// Watches for inactivity: locks after `[lock] idle_timeout` and turns the monitors off after
-    /// `dpms_timeout`. A single timer re-arms itself for whichever deadline is next; this restarts
-    /// it right away, so changed timeouts apply at once.
-    pub fn rearm_idle_timer(&mut self) {
-        if let Some(token) = self.idle_timer.take() {
-            self.loop_handle.remove(token);
-        }
-        let inserted = self
-            .loop_handle
-            .insert_source(Timer::immediate(), |_, _, state| TimeoutAction::ToDuration(state.idle_check()));
-        match inserted {
-            Ok(token) => self.idle_timer = Some(token),
-            Err(err) => tracing::warn!("no idle timer: {err}"),
-        }
-    }
-}
-
-impl State {
-    fn idle_check(&mut self) -> Duration {
-        let lb = &mut self.lebedia;
-        let config = &lb.config.lock;
-        let idle = lb.last_activity.elapsed();
-        let inhibited = !lb.idle_inhibitors.is_empty();
-        let mut next = Duration::from_secs(60);
-        let mut consider = |timeout: u64, active: bool| -> bool {
-            if timeout == 0 || !active || inhibited {
-                return false;
-            }
-            let timeout = Duration::from_secs(timeout);
-            if idle >= timeout {
-                return true;
-            }
-            next = next.min(timeout - idle);
-            false
-        };
-        let lock_due = consider(config.idle_timeout, !lb.is_locked());
-        let dpms_due = consider(config.dpms_timeout, lb.monitors_active);
-        if lock_due {
-            lb.lock_now();
-        }
-        if dpms_due {
-            tracing::info!("idle: turning monitors off");
-            lb.monitors_active = false;
-            self.backend.set_monitors_active(false);
-        }
-        next.max(Duration::from_millis(500))
-    }
-}
 

@@ -35,6 +35,7 @@ pub struct Config {
     pub menu: MenuConfig,
     pub panel: PanelConfig,
     pub lock: LockConfig,
+    pub idle: IdleConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
     pub xwayland: Xwayland,
@@ -63,6 +64,7 @@ impl Default for Config {
             ui: UiConfig::default(),
             menu: MenuConfig::default(),
             panel: PanelConfig::default(),
+            idle: IdleConfig::default(),
             lock: LockConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
@@ -456,21 +458,64 @@ impl Default for PanelConfig {
     }
 }
 
-/// The built-in lock screen and the idle timeouts.
+/// The built-in lock screen.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LockConfig {
     /// PAM service that checks the password.
     pub pam_service: String,
-    /// Seconds without input before locking; 0 turns it off.
-    pub idle_timeout: u64,
-    /// Seconds without input before turning the monitors off; 0 turns it off.
-    pub dpms_timeout: u64,
+    /// Old names of `[idle] lock` and `screen_off`; `[idle]` wins when both are set.
+    pub idle_timeout: Option<u64>,
+    pub dpms_timeout: Option<u64>,
 }
 
 impl Default for LockConfig {
     fn default() -> Self {
-        LockConfig { pam_service: "login".into(), idle_timeout: 0, dpms_timeout: 0 }
+        LockConfig { pam_service: "login".into(), idle_timeout: None, dpms_timeout: None }
+    }
+}
+
+/// What happens when you're away: timeouts in seconds (0 = never) and what may keep it awake.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdleConfig {
+    pub lock: Option<u64>,
+    pub screen_off: Option<u64>,
+    pub sleep: u64,
+    /// Lock the screen before the machine sleeps (lid, menu, idle or `systemctl suspend`).
+    pub lock_before_sleep: bool,
+    /// Lock when the lid closes and no other screen stays on.
+    pub lock_on_lid_close: bool,
+    /// The keep-awake level at startup: off, monitors, machine or lid. Changes made at runtime
+    /// aren't saved, so a laptop isn't left running in a bag by accident.
+    pub keep_awake: crate::power::KeepAwake,
+    /// The built-in panel the lid covers; eDP, LVDS and DSI outputs by default.
+    pub lid_output: Option<String>,
+}
+
+impl Default for IdleConfig {
+    fn default() -> Self {
+        IdleConfig {
+            lock: None,
+            screen_off: None,
+            sleep: 0,
+            lock_before_sleep: true,
+            lock_on_lid_close: true,
+            keep_awake: crate::power::KeepAwake::Off,
+            lid_output: None,
+        }
+    }
+}
+
+impl Config {
+    /// The idle timeouts, with the old `[lock]` names as fallbacks.
+    pub fn idle_timeouts(&self) -> crate::power::idle::Timeouts {
+        let secs = |s: u64| (s > 0).then(|| std::time::Duration::from_secs(s));
+        crate::power::idle::Timeouts {
+            lock: secs(self.idle.lock.or(self.lock.idle_timeout).unwrap_or(0)),
+            screen_off: secs(self.idle.screen_off.or(self.lock.dpms_timeout).unwrap_or(0)),
+            sleep: secs(self.idle.sleep),
+        }
     }
 }
 

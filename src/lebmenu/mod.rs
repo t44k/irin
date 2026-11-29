@@ -420,7 +420,16 @@ mod tests {
         let sysinfo = Default::default();
         let levels = Levels::default();
         let services = Default::default();
-        let cx = Cx { now: chrono::Local::now(), config: &config, sysinfo: &sysinfo, levels: &levels, services: &services, output: None, widgets: &[] };
+        let cx = Cx {
+            now: chrono::Local::now(),
+            config: &config,
+            sysinfo: &sysinfo,
+            levels: &levels,
+            services: &services,
+            keep_awake: Default::default(),
+            output: None,
+            widgets: &[],
+        };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));

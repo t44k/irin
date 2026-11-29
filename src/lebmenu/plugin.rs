@@ -112,6 +112,7 @@ pub struct Cx<'a> {
     pub sysinfo: &'a SysInfo,
     pub levels: &'a Levels,
     pub services: &'a ServicesState,
+    pub keep_awake: crate::power::KeepAwake,
     pub output: Option<OutputCx>,
     /// Every widget of every plugin.
     pub widgets: &'a [WidgetEntry],
@@ -164,9 +165,9 @@ pub trait Plugin {
         None
     }
 
-    /// A shortcut tile on the home page.
-    fn tile(&self, _cx: &Cx<'_>) -> Option<Node> {
-        None
+    /// Shortcut tiles on the home page.
+    fn tiles(&self, _cx: &Cx<'_>) -> Vec<Node> {
+        Vec::new()
     }
 
     /// A control row (a slider) in the home page's controls card.

@@ -172,6 +172,12 @@ pub enum Action {
     Launcher(crate::ui::launcher::LauncherCmd),
     /// The control center: `menu [toggle|open|close] [page]`, `menu press <region>`, `menu type <text>`.
     Menu(crate::lebmenu::panel::MenuCmd),
+    /// `keep-awake off|monitors|machine|lid|cycle` (`None` cycles).
+    KeepAwake(Option<crate::power::KeepAwake>),
+    /// `session lock|logout|suspend|reboot|poweroff`.
+    Session(crate::power::session::SessionAction),
+    /// `power-profile <name>|cycle` (`None` cycles).
+    PowerProfile(Option<String>),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -380,6 +386,23 @@ impl Action {
                     Some(page) => MenuCmd::Toggle(Some(page.to_string())),
                 })
             }
+            "keep-awake" => Action::KeepAwake(match arg(0).context("`keep-awake` takes off, monitors, machine, lid or cycle")? {
+                "cycle" => None,
+                level => Some(crate::power::KeepAwake::parse(level).with_context(|| {
+                    format!("unknown keep-awake level `{level}` (off, monitors, machine, lid or cycle)")
+                })?),
+            }),
+            "session" => {
+                let name = arg(0).context("`session` takes lock, logout, suspend, reboot or poweroff")?;
+                Action::Session(
+                    crate::power::session::SessionAction::parse(name)
+                        .with_context(|| format!("unknown session action `{name}` (lock, logout, suspend, reboot or poweroff)"))?,
+                )
+            }
+            "power-profile" => Action::PowerProfile(match arg(0).context("`power-profile` takes a profile name or cycle")? {
+                "cycle" => None,
+                name => Some(name.to_string()),
+            }),
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,
             other => bail!("unknown action `{other}`"),
@@ -439,6 +462,18 @@ mod tests {
         assert!(Action::parse("set-move left").is_err());
         assert!(Action::parse("layout spiral").is_err());
         assert!(Action::parse("move-to-set 0").is_err());
+    }
+
+    #[test]
+    fn parses_power_actions() {
+        use crate::power::KeepAwake;
+        use crate::power::session::SessionAction;
+        assert_eq!(Action::parse("keep-awake lid").unwrap(), Action::KeepAwake(Some(KeepAwake::Lid)));
+        assert_eq!(Action::parse("keep-awake cycle").unwrap(), Action::KeepAwake(None));
+        assert!(Action::parse("keep-awake forever").is_err());
+        assert_eq!(Action::parse("session poweroff").unwrap(), Action::Session(SessionAction::PowerOff));
+        assert!(Action::parse("session").is_err());
+        assert_eq!(Action::parse("power-profile power-saver").unwrap(), Action::PowerProfile(Some("power-saver".into())));
     }
 
     #[test]

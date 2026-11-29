@@ -2,7 +2,11 @@
 //! tile and the power page.
 
 use super::ramp;
+use crate::config::action::Toggle;
+use crate::config::edit::{ConfigEdit, EditValue};
+use crate::config::Action;
 use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use crate::power::KeepAwake;
 use crate::services::ServiceCmd;
 use crate::services::state::{ChargeState, duration_label};
 use crate::theme::Role;
@@ -23,6 +27,36 @@ const PROFILES: [(&str, &str, &str); 3] = [
     ("balanced", "Balanced", "\u{f04c5}"),
     ("performance", "Performance", "\u{f0e4e}"),
 ];
+
+/// Choices for the idle steppers, in seconds (0 = never).
+const IDLE_STEPS: [u64; 13] = [0, 60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 5400, 7200];
+
+fn idle_label(secs: u64) -> String {
+    match secs {
+        0 => "Never".into(),
+        s if s % 3600 == 0 => format!("{} h", s / 3600),
+        s if s >= 60 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
+/// The next choice from `current` (which may be a custom value) in direction `delta`.
+fn idle_step(current: u64, delta: i8) -> u64 {
+    if delta > 0 {
+        IDLE_STEPS.iter().copied().find(|s| *s > current).unwrap_or(current)
+    } else {
+        IDLE_STEPS.iter().rev().copied().find(|s| *s < current).unwrap_or(0)
+    }
+}
+
+fn keep_awake_glyph(level: KeepAwake) -> &'static str {
+    match level {
+        KeepAwake::Off => "\u{f0176}",
+        KeepAwake::Monitors => "\u{f0176}",
+        KeepAwake::Machine => "\u{f04b3}",
+        KeepAwake::Lid => "\u{f0322}",
+    }
+}
 
 fn profile_label(id: &str) -> &str {
     PROFILES.iter().find(|(p, _, _)| *p == id).map_or(id, |(_, label, _)| label)
@@ -77,7 +111,11 @@ impl Power {
                 title: "Power".into(),
                 glyph: "\u{f0079}".into(),
                 page: true,
-                widgets: vec![WidgetSpec::new("battery", "Battery"), WidgetSpec::new("power-profile", "Power profile")],
+                widgets: vec![
+                    WidgetSpec::new("battery", "Battery"),
+                    WidgetSpec::new("power-profile", "Power profile"),
+                    WidgetSpec::new("keep-awake", "Keep awake"),
+                ],
             },
         }
     }
@@ -101,19 +139,32 @@ impl Plugin for Power {
                 let view = WidgetView::glyph(profile_glyph(&profiles.active));
                 Some(if profiles.active == "performance" { view.with_color(Role::Tertiary) } else { view })
             }
+            // Only while something is held: it's a reminder.
+            "keep-awake" if cx.keep_awake != KeepAwake::Off => {
+                Some(WidgetView::glyph(keep_awake_glyph(cx.keep_awake)).with_color(Role::Tertiary))
+            }
             _ => None,
         }
     }
 
-    fn tile(&self, cx: &Cx<'_>) -> Option<Node> {
-        let profiles = cx.services.profiles.as_ref()?;
-        Some(Node::Tile {
+    fn tiles(&self, cx: &Cx<'_>) -> Vec<Node> {
+        let keep_awake = Node::Tile {
+            id: "keep-awake-tile".into(),
+            glyph: keep_awake_glyph(cx.keep_awake).into(),
+            label: "Keep awake".into(),
+            detail: Some(cx.keep_awake.label().into()),
+            active: cx.keep_awake != KeepAwake::Off,
+        };
+        // Keep awake has a tile even without power profiles.
+        let Some(profiles) = cx.services.profiles.as_ref() else { return vec![keep_awake] };
+        let profile = Node::Tile {
             id: "profile-tile".into(),
             glyph: profile_glyph(&profiles.active).into(),
             label: "Power profile".into(),
             detail: Some(profile_label(&profiles.active).into()),
             active: profiles.active != "balanced",
-        })
+        };
+        vec![profile, keep_awake]
     }
 
     fn page(&self, cx: &Cx<'_>) -> Option<Node> {
@@ -158,13 +209,98 @@ impl Plugin for Power {
                 children.push(Node::styled(format!("Performance is held back: {}", profiles.degraded), TextStyle::Small));
             }
         }
-        if children.is_empty() {
-            children.push(Node::styled("No battery or power profiles found.", TextStyle::Dim));
-        }
+        children.push(Node::styled("Keep awake", TextStyle::Title));
+        children.push(Node::Segmented {
+            id: "keep-awake".into(),
+            options: KeepAwake::ALL.iter().map(|k| k.label().to_string()).collect(),
+            selected: KeepAwake::ALL.iter().position(|k| *k == cx.keep_awake),
+        });
+        children.push(Node::Label { text: cx.keep_awake.describe().into(), style: TextStyle::Small, color: None, wrap: true });
+        children.push(Node::Button {
+            id: "screen-off".into(),
+            label: Some("Turn off screen".into()),
+            glyph: Some("\u{f0379}".into()),
+            variant: Default::default(),
+            vertical: false,
+            enabled: true,
+            countdown: None,
+        });
+
+        let t = cx.config.idle_timeouts();
+        let secs = |d: Option<std::time::Duration>| d.map_or(0, |d| d.as_secs());
+        let can_sleep = cx.services.logind.is_some_and(|l| l.allowed && l.can_suspend);
+        children.push(Node::styled("When idle", TextStyle::Title));
+        children.push(Node::Stepper { id: "lock".into(), label: "Lock after".into(), value: idle_label(secs(t.lock)) });
+        children.push(Node::Stepper { id: "screen-off-after".into(), label: "Screen off after".into(), value: idle_label(secs(t.screen_off)) });
+        children.push(Node::Stepper {
+            id: "sleep".into(),
+            label: if can_sleep { "Sleep after".into() } else { "Sleep after (needs logind)".into() },
+            value: idle_label(secs(t.sleep)),
+        });
+        children.push(Node::Toggle {
+            id: "lock-before-sleep".into(),
+            label: Some("Lock before sleeping".into()),
+            value: cx.config.idle.lock_before_sleep,
+            enabled: true,
+        });
+        children.push(Node::Toggle {
+            id: "lock-on-lid".into(),
+            label: Some("Lock when the lid closes".into()),
+            value: cx.config.idle.lock_on_lid_close,
+            enabled: true,
+        });
         Some(Node::Column { gap: Some(Num(12.0)), align: Align::Default, children })
     }
 
     fn event(&mut self, event: UiEvent, cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        let t = cx.config.idle_timeouts();
+        let secs = |d: Option<std::time::Duration>| d.map_or(0, |d| d.as_secs());
+        // `[idle]` replaces the old `[lock]` keys when written.
+        let idle_edit = |key: &str, legacy: Option<&str>, value: u64| {
+            let mut edits = vec![ConfigEdit::set(&["idle", key], EditValue::Int(value as i64))];
+            if let Some(legacy) = legacy {
+                edits.push(ConfigEdit::remove(&["lock", legacy]));
+            }
+            Effect::EditConfig(edits)
+        };
+        match &event {
+            UiEvent::Select { id, index } if id == "keep-awake" => {
+                if let Some(level) = KeepAwake::ALL.get(*index) {
+                    out.push(Effect::Action(Action::KeepAwake(Some(*level))));
+                }
+                return;
+            }
+            UiEvent::Click { id } if id == "keep-awake-tile" => {
+                out.push(Effect::Action(Action::KeepAwake(None)));
+                return;
+            }
+            UiEvent::Click { id } if id == "screen-off" => {
+                out.push(Effect::ClosePanel);
+                out.push(Effect::Action(Action::Dpms(Toggle::Off)));
+                return;
+            }
+            UiEvent::Step { id, delta } => {
+                match id.as_str() {
+                    "lock" => out.push(idle_edit("lock", Some("idle_timeout"), idle_step(secs(t.lock), *delta))),
+                    "screen-off-after" => {
+                        out.push(idle_edit("screen_off", Some("dpms_timeout"), idle_step(secs(t.screen_off), *delta)));
+                    }
+                    "sleep" => out.push(idle_edit("sleep", None, idle_step(secs(t.sleep), *delta))),
+                    _ => {}
+                }
+                return;
+            }
+            UiEvent::Toggle { id, value } => {
+                let key = match id.as_str() {
+                    "lock-before-sleep" => "lock_before_sleep",
+                    "lock-on-lid" => "lock_on_lid_close",
+                    _ => return,
+                };
+                out.push(Effect::EditConfig(vec![ConfigEdit::set(&["idle", key], EditValue::Bool(*value))]));
+                return;
+            }
+            _ => {}
+        }
         let Some(profiles) = &cx.services.profiles else { return };
         let known: Vec<&str> =
             PROFILES.iter().map(|(p, _, _)| *p).filter(|p| profiles.available.iter().any(|a| a == p)).collect();
@@ -183,5 +319,24 @@ impl Plugin for Power {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_steps() {
+        assert_eq!(idle_step(0, 1), 60);
+        assert_eq!(idle_step(600, 1), 900);
+        assert_eq!(idle_step(600, -1), 300);
+        assert_eq!(idle_step(0, -1), 0);
+        // A custom value steps to its neighbours.
+        assert_eq!(idle_step(660, 1), 900);
+        assert_eq!(idle_step(660, -1), 600);
+        assert_eq!(idle_label(660), "11 min");
+        assert_eq!(idle_label(7200), "2 h");
+        assert_eq!(idle_label(0), "Never");
     }
 }

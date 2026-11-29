@@ -64,12 +64,24 @@ pub struct ProfilesState {
     pub degraded: String,
 }
 
+/// What logind lets this session do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LogindState {
+    /// Whether lebedia may act on the machine (a real session, not a nested one).
+    pub allowed: bool,
+    pub can_suspend: bool,
+    pub can_reboot: bool,
+    pub can_poweroff: bool,
+}
+
 /// Everything known about the services; `None` while a service hasn't reported (or is down).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServicesState {
     pub battery: Option<BatteryState>,
     pub profiles: Option<ProfilesState>,
+    pub logind: Option<LogindState>,
 }
 
 /// "3 h 12 min" or "45 min".

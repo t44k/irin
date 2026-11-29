@@ -125,12 +125,21 @@ top = ["workspace", "cpu"]
 bottom = ["wifi", "battery"]
 temporary = ["volume", "mic", "brightness"]
 
-# The built-in lock screen (Mod+Shift+L, `lebedia msg lock`) and idle timeouts in
-# seconds (0 = off). Lockers that use ext-session-lock keep working.
+# The built-in lock screen (Mod+Shift+L, `lebedia msg lock`). Lockers that use
+# ext-session-lock keep working.
 [lock]
 pam_service = "login"
-idle_timeout = 0      # lock after this long without input
-dpms_timeout = 0      # turn the monitors off after this long
+
+# When you're away, in seconds without input (0 = never). The power page changes these.
+# keep_awake is the level at startup (off, monitors, machine or lid); the power page and
+# `keep-awake <level>` change it until the next start.
+[idle]
+lock = 0
+screen_off = 0
+sleep = 0
+lock_before_sleep = true
+lock_on_lid_close = true
+keep_awake = "off"
 
 [animations]
 enabled = true

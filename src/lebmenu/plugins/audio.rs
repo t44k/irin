@@ -48,15 +48,15 @@ impl Plugin for Audio {
         Some(WidgetView::glyph(glyph).with_progress(if muted { 0 } else { percent }).with_text(format!("{percent}%")))
     }
 
-    fn tile(&self, cx: &Cx<'_>) -> Option<Node> {
+    fn tiles(&self, cx: &Cx<'_>) -> Vec<Node> {
         let muted = cx.levels.mic.map(|(_, muted)| muted);
-        Some(Node::Tile {
+        vec![Node::Tile {
             id: "mic".into(),
             glyph: if muted == Some(true) { MIC_MUTED } else { MIC }.into(),
             label: "Microphone".into(),
             detail: muted.map(|m| if m { "Muted" } else { "On" }.into()),
             active: muted == Some(false),
-        })
+        }]
     }
 
     fn control(&self, cx: &Cx<'_>) -> Option<Node> {

@@ -8,9 +8,12 @@
 //! `LEBEDIA_SERVICES` picks the mode: `dbus`, `off`, or `fixture:<file.json>` (canned state,
 //! for screenshots). Headless runs default to `off`, so a test can't change the real machine.
 
+mod logind;
 mod profiles;
 pub mod state;
 mod upower;
+
+pub use logind::LogindCmd;
 
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -19,7 +22,7 @@ use std::time::{Duration, Instant};
 use futures_lite::FutureExt;
 use smithay::reexports::calloop::{LoopHandle, channel};
 
-use self::state::{BatteryState, ProfilesState, ServicesState};
+use self::state::{BatteryState, LogindState, ProfilesState, ServicesState};
 use crate::state::{Lebedia, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +56,7 @@ impl ServicesMode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServiceCmd {
     SetProfile(String),
+    Logind(LogindCmd),
 }
 
 /// What services report.
@@ -60,6 +64,11 @@ pub enum ServiceCmd {
 pub enum ServiceEvent {
     Battery(BatteryState),
     Profiles(ProfilesState),
+    Logind(LogindState),
+    /// The machine is about to sleep (`true`) or just woke up.
+    PrepareForSleep(bool),
+    /// `loginctl lock-session`.
+    SessionLock,
     /// A service stopped (it's being restarted); its state is unknown meanwhile.
     Down { service: &'static str, reason: String },
     /// A request failed (shown in the panel).
@@ -72,7 +81,8 @@ pub struct Services {
 }
 
 impl Services {
-    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode) -> Services {
+    /// `real`: lebedia runs as a session of its own (on a TTY), so it may act on the machine.
+    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode, real: bool) -> Services {
         let (events, receiver) = channel::channel::<ServiceEvent>();
         if let Err(err) = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(event) = event {
@@ -91,7 +101,7 @@ impl Services {
             }
             ServicesMode::Dbus => std::thread::Builder::new()
                 .name("lebedia-dbus".into())
-                .spawn(move || async_io::block_on(run_dbus(events, inbox))),
+                .spawn(move || async_io::block_on(run_dbus(events, inbox, real))),
         };
         match spawned {
             Ok(_) => {
@@ -112,7 +122,7 @@ impl Services {
     }
 }
 
-async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::Receiver<ServiceCmd>) {
+async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::Receiver<ServiceCmd>, real: bool) {
     let ex = async_executor::LocalExecutor::new();
     ex.run(async {
         let system = match zbus::Connection::system().await {
@@ -123,6 +133,14 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
             }
         };
         let (profiles_tx, profiles_rx) = async_channel::unbounded::<String>();
+        let (logind_tx, logind_rx) = async_channel::unbounded::<LogindCmd>();
+        {
+            let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("logind", events.clone(), move || {
+                logind::run(system.clone(), events.clone(), logind_rx.clone(), real)
+            }))
+            .detach();
+        }
         {
             let (system, events) = (system.clone(), events.clone());
             ex.spawn(supervise("upower", events.clone(), move || upower::run(system.clone(), events.clone()))).detach();
@@ -139,6 +157,9 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
             match cmd {
                 ServiceCmd::SetProfile(profile) => {
                     let _ = profiles_tx.send(profile).await;
+                }
+                ServiceCmd::Logind(cmd) => {
+                    let _ = logind_tx.send(cmd).await;
                 }
             }
         }
@@ -182,9 +203,13 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles } = state;
+    let ServicesState { battery, mut profiles, logind } = state;
     if let Some(battery) = battery {
         let _ = events.send(ServiceEvent::Battery(battery));
+    }
+    // Fixtures never act on the machine.
+    if let Some(logind) = logind {
+        let _ = events.send(ServiceEvent::Logind(LogindState { allowed: false, ..logind }));
     }
     if let Some(profiles) = &profiles {
         let _ = events.send(ServiceEvent::Profiles(profiles.clone()));
@@ -197,6 +222,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                     let _ = events.send(ServiceEvent::Profiles(profiles.clone()));
                 }
             }
+            ServiceCmd::Logind(cmd) => tracing::info!("fixture: ignoring {cmd:?}"),
         }
     }
 }
@@ -207,10 +233,20 @@ impl Lebedia {
         match event {
             ServiceEvent::Battery(battery) => state.battery = Some(battery),
             ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
+            ServiceEvent::Logind(logind) => {
+                state.logind = Some(logind);
+                // A (re)started logind service holds nothing yet.
+                self.apply_keep_awake();
+                self.locked_hint = None;
+                self.rearm_idle_timer();
+            }
+            ServiceEvent::PrepareForSleep(going) => self.prepare_for_sleep(going),
+            ServiceEvent::SessionLock => self.lock_now(),
             ServiceEvent::Down { service, reason } => {
                 match service {
                     "upower" => state.battery = None,
                     "power-profiles" => state.profiles = None,
+                    "logind" => state.logind = None,
                     _ => {}
                 }
                 tracing::info!("{service} unavailable: {reason}");

@@ -225,6 +225,7 @@ macro_rules! cx {
             sysinfo: &$lb.sysinfo,
             levels: &$lb.lebmenu.levels,
             services: &$lb.services_state,
+            keep_awake: $lb.keep_awake,
             output: $output,
             widgets: &$lb.lebmenu.widgets,
         }
@@ -376,7 +377,13 @@ impl Lebedia {
             if let Some(index) = plugins.iter().position(|s| s.plugin.info().id == "home") {
                 children.extend(part(index, |p, cx| p.page(cx), plugins));
             }
-            let tiles: Vec<Node> = (0..n).filter_map(|i| part(i, |p, cx| p.tile(cx), plugins)).collect();
+            let tiles: Vec<Node> = (0..n)
+                .filter_map(|i| part(i, |p, cx| Some(Node::column(p.tiles(cx))), plugins))
+                .flat_map(|column| match column {
+                    Node::Column { children, .. } => children,
+                    other => vec![other],
+                })
+                .collect();
             if !tiles.is_empty() {
                 children.push(Node::Grid { columns: 2, gap: None, children: tiles });
             }

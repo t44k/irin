@@ -311,10 +311,12 @@ impl IdleNotifierHandler for State {
 impl IdleInhibitHandler for State {
     fn inhibit(&mut self, surface: WlSurface) {
         self.lebedia.idle_inhibitors.insert(surface);
+        self.lebedia.rearm_idle_timer();
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
         self.lebedia.idle_inhibitors.remove(&surface);
+        self.lebedia.rearm_idle_timer();
     }
 }
 

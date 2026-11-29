@@ -8,6 +8,7 @@ mod ipc;
 mod layout;
 mod lebmenu;
 mod paths;
+mod power;
 mod protocols;
 mod render;
 mod secret;
