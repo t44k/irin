@@ -24,12 +24,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 use super::{UiBuffer, layout_size, rounded_rect, set_color, text_layout};
 use crate::config::{Color, UiConfig};
+use crate::theme::Colors;
 use crate::render::OutputElements;
 use crate::state::{Lebedia, LockState, State};
 use crate::wm::output_geometry;
 
 const MAX_PASSWORD: usize = 256;
-const WARNING: Color = Color([0.92, 0.44, 0.57, 1.0]);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum LockStatus {
@@ -262,17 +262,17 @@ impl Lebedia {
             caps,
         };
         let ui = &self.config.ui;
-        let accent = self.config.decoration.active_border;
+        let colors = &self.theme.colors;
         let key = super::key_of((
             geometry.size.w,
             geometry.size.h,
             scale.to_bits(),
             &content,
-            accent.0.map(f32::to_bits),
-            format!("{ui:?}"),
+            self.theme.generation,
+            super::style_key(ui),
         ));
         let buffer = self.locker.buffers.entry(output.name()).or_default();
-        buffer.update(renderer, key, geometry.size, |cr| draw(cr, scale, card, &content, ui, accent));
+        buffer.update(renderer, key, geometry.size, |cr| draw(cr, scale, card, &content, ui, colors));
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));
         }
@@ -309,7 +309,7 @@ struct LockContent {
     caps: bool,
 }
 
-fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockContent, ui: &UiConfig, accent: Color) {
+fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockContent, ui: &UiConfig, c: &Colors) {
     cr.scale(scale, scale);
     let font = pango::FontDescription::from_string(&ui.font);
     let base = f64::from(font.size()) / f64::from(pango::SCALE);
@@ -323,8 +323,8 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
         th
     };
     let mut y = 0.0;
-    y += centred(cr, &format!("{family} Bold {}", (base * 4.4).round()), &content.clock, y, ui.fg);
-    y += centred(cr, &format!("{family} {}", (base * 1.1).round()), &content.date, y, ui.dim) + 22.0;
+    y += centred(cr, &format!("{family} Bold {}", (base * 4.4).round()), &content.clock, y, c.fg);
+    y += centred(cr, &format!("{family} {}", (base * 1.1).round()), &content.date, y, c.dim) + 22.0;
 
     // The password field: one dot per character, or the user name as a hint.
     let field_w = (w - 60.0).min(300.0);
@@ -334,9 +334,9 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
     set_color(cr, Color([0.0, 0.0, 0.0, 0.35]));
     let _ = cr.fill_preserve();
     let outline = match content.status {
-        LockStatus::Failed => WARNING,
-        LockStatus::Checking => ui.dim,
-        LockStatus::Idle => accent,
+        LockStatus::Failed => c.warning,
+        LockStatus::Checking => c.dim,
+        LockStatus::Idle => c.accent,
     };
     set_color(cr, outline);
     cr.set_line_width(1.5);
@@ -346,7 +346,7 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
         let layout = text_layout(cr, &ui.font, &hint, Some(field_w - 32.0));
         let (tw, th) = layout_size(&layout);
         cr.move_to(fx + (field_w - tw) / 2.0, y + (field_h - th) / 2.0);
-        set_color(cr, ui.dim);
+        set_color(cr, c.dim);
         pangocairo::functions::show_layout(cr, &layout);
     } else {
         let r = 4.0;
@@ -355,7 +355,7 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
         let n = content.dots.min(max);
         let total = n as f64 * (2.0 * r + gap) - gap;
         let mut x = fx + (field_w - total) / 2.0 + r;
-        set_color(cr, ui.fg);
+        set_color(cr, c.fg);
         for _ in 0..n {
             cr.arc(x, y + field_h / 2.0, r, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
@@ -365,10 +365,10 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
     y += field_h + 12.0;
 
     let (status, color) = match (content.status, content.caps) {
-        (LockStatus::Checking, _) => ("Checking…", ui.dim),
-        (LockStatus::Failed, _) => ("Wrong password", WARNING),
-        (_, true) => ("Caps Lock is on", accent),
-        _ => ("", ui.dim),
+        (LockStatus::Checking, _) => ("Checking…", c.dim),
+        (LockStatus::Failed, _) => ("Wrong password", c.warning),
+        (_, true) => ("Caps Lock is on", c.accent),
+        _ => ("", c.dim),
     };
     if !status.is_empty() && y < h {
         centred(cr, &ui.font, status, y, color);

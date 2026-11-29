@@ -13,6 +13,8 @@ use serde::Deserialize;
 pub use action::Action;
 use keys::{ButtonCombo, KeyCombo, ModKey, parse_button_combo, parse_key_combo};
 
+use crate::theme::{ColorRef, ThemeConfig};
+
 pub const DEFAULT_CONFIG: &str = include_str!("../../resources/default-config.toml");
 
 #[derive(Debug, Clone, Deserialize)]
@@ -27,6 +29,7 @@ pub struct Config {
     pub layout: LayoutConfig,
     pub decoration: Decoration,
     pub background: BackgroundConfig,
+    pub theme: ThemeConfig,
     pub ui: UiConfig,
     pub menu: MenuConfig,
     pub lock: LockConfig,
@@ -54,6 +57,7 @@ impl Default for Config {
             layout: LayoutConfig::default(),
             decoration: Decoration::default(),
             background: BackgroundConfig::default(),
+            theme: ThemeConfig::default(),
             ui: UiConfig::default(),
             menu: MenuConfig::default(),
             lock: LockConfig::default(),
@@ -343,8 +347,10 @@ impl Default for StageConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct Decoration {
     pub border_width: f64,
-    pub active_border: Color,
-    pub inactive_border: Color,
+    /// Overrides the theme's `primary`.
+    pub active_border: Option<ColorRef>,
+    /// Overrides the theme's `outline_variant`.
+    pub inactive_border: Option<ColorRef>,
     pub corner_radius: f64,
     pub dim_special: f32,
     pub background: Color,
@@ -354,8 +360,8 @@ impl Default for Decoration {
     fn default() -> Self {
         Decoration {
             border_width: 2.0,
-            active_border: Color([0.77, 0.65, 0.91, 1.0]),
-            inactive_border: Color([0.27, 0.28, 0.35, 1.0]),
+            active_border: None,
+            inactive_border: None,
             corner_radius: 10.0,
             dim_special: 0.3,
             background: Color([0.07, 0.07, 0.09, 1.0]),
@@ -386,7 +392,8 @@ pub enum WallpaperMode {
     Tile,
 }
 
-/// lebedia's own UI: titlebars, lebmenu, the launcher and the lock screen.
+/// lebedia's own UI: titlebars, lebmenu, the launcher and the lock screen. Colors come from the
+/// theme; each key here overrides one (a hex color or a role name, see `theme::ColorRef`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
@@ -394,15 +401,20 @@ pub struct UiConfig {
     pub font: String,
     /// A Nerd Font for icons.
     pub icon_font: String,
-    /// Panel background (lebmenu, launcher).
-    pub bg: Color,
-    pub fg: Color,
-    /// Secondary text.
-    pub dim: Color,
-    /// Selections and highlighted rows; the accent is `decoration.active_border`.
-    pub highlight: Color,
-    /// Tab bar background.
-    pub titlebar: Color,
+    /// Panel background (lebmenu, launcher); `surface_container` at `[theme] opacity`.
+    pub bg: Option<ColorRef>,
+    /// Text; `on_surface`.
+    pub fg: Option<ColorRef>,
+    /// Secondary text; `on_surface_variant`.
+    pub dim: Option<ColorRef>,
+    /// Hovered rows and strokes; `on_surface` at 8%.
+    pub highlight: Option<ColorRef>,
+    /// Tab bar background; `surface_container_high`.
+    pub titlebar: Option<ColorRef>,
+    /// Low battery, failed unlock, high load; `error`.
+    pub warning: Option<ColorRef>,
+    /// Special workspaces; `tertiary`.
+    pub special: Option<ColorRef>,
     pub radius: f64,
     /// Freedesktop icon theme for the launcher.
     pub icon_theme: String,
@@ -413,11 +425,13 @@ impl Default for UiConfig {
         UiConfig {
             font: "Noto Sans 10".into(),
             icon_font: "MesloLGL Nerd Font Propo 11".into(),
-            bg: Color([0.10, 0.09, 0.14, 0.88]),
-            fg: Color([0.88, 0.87, 0.96, 1.0]),
-            dim: Color([0.56, 0.55, 0.67, 1.0]),
-            highlight: Color([1.0, 1.0, 1.0, 0.08]),
-            titlebar: Color([0.12, 0.11, 0.16, 1.0]),
+            bg: None,
+            fg: None,
+            dim: None,
+            highlight: None,
+            titlebar: None,
+            warning: None,
+            special: None,
             radius: 12.0,
             icon_theme: "breeze-dark".into(),
         }
@@ -470,10 +484,29 @@ impl Default for MenuConfig {
 pub struct Color(pub [f32; 4]);
 
 impl Color {
+    /// Opaque `0xrrggbb`.
+    pub const fn from_rgb(hex: u32) -> Color {
+        const fn channel(hex: u32, shift: u32) -> f32 {
+            ((hex >> shift) & 0xff) as f32 / 255.0
+        }
+        Color([channel(hex, 16), channel(hex, 8), channel(hex, 0), 1.0])
+    }
+
+    pub fn with_alpha(self, alpha: f32) -> Color {
+        let [r, g, b, _] = self.0;
+        Color([r, g, b, alpha])
+    }
+
     /// Premultiplied components, as smithay's renderer expects.
     pub fn premultiplied(self) -> [f32; 4] {
         let [r, g, b, a] = self.0;
         [r * a, g * a, b * a, a]
+    }
+
+    /// `#rrggbb`, or `#rrggbbaa` when not opaque.
+    pub fn to_hex(self) -> String {
+        let [r, g, b, a] = self.0.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
     }
 }
 

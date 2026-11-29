@@ -214,6 +214,24 @@ impl State {
                     .collect();
                 json!({ "ok": true, "outputs": outputs })
             }
+            Some("theme") => {
+                let theme = &lb.theme;
+                let roles: serde_json::Map<String, Value> = crate::theme::Role::ALL
+                    .iter()
+                    .map(|&role| (role.name().to_string(), json!(theme.palette.get(role).to_hex())))
+                    .collect();
+                let c = &theme.colors;
+                json!({
+                    "ok": true,
+                    "mode": if theme.palette.dark { "dark" } else { "light" },
+                    "roles": roles,
+                    "colors": {
+                        "accent": c.accent.to_hex(), "on_accent": c.on_accent.to_hex(), "inactive": c.inactive.to_hex(),
+                        "bg": c.bg.to_hex(), "fg": c.fg.to_hex(), "dim": c.dim.to_hex(), "highlight": c.highlight.to_hex(),
+                        "titlebar": c.titlebar.to_hex(), "warning": c.warning.to_hex(), "special": c.special.to_hex(),
+                    },
+                })
+            }
             Some("focused") => {
                 let w = lb.focused_window().and_then(|id| lb.window(id));
                 json!({ "ok": true, "window": w.map(|w| json!({ "id": w.id.0, "app_id": w.app_id, "title": w.title })) })
@@ -247,7 +265,7 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
     true
 }
 
-const QUERIES: &[&str] = &["version", "windows", "workspaces", "outputs", "focused", "event-stream"];
+const QUERIES: &[&str] = &["version", "windows", "workspaces", "outputs", "focused", "theme", "event-stream"];
 
 impl crate::state::Lebedia {
     /// Compact state for event-stream subscribers.

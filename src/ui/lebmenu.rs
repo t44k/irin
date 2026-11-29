@@ -4,6 +4,7 @@
 use super::sysinfo::Battery;
 use super::{layout_size, rounded_rect, set_color, text_layout};
 use crate::config::{Color, UiConfig};
+use crate::theme::Colors;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OsdKind {
@@ -39,7 +40,6 @@ const BATTERY: [&str; 11] = [
     "\u{f008e}", "\u{f007a}", "\u{f007b}", "\u{f007c}", "\u{f007d}", "\u{f007e}", "\u{f007f}", "\u{f0080}",
     "\u{f0081}", "\u{f0082}", "\u{f0079}",
 ];
-const WARNING: Color = Color([0.92, 0.44, 0.57, 1.0]);
 
 fn osd_icon(osd: &Osd) -> &'static str {
     let level = |icons: [&'static str; 3]| match osd.percent {
@@ -63,13 +63,13 @@ pub fn draw(
     (width, height): (f64, f64),
     content: &MenuContent,
     ui: &UiConfig,
-    accent: Color,
+    c: &Colors,
 ) {
     cr.scale(scale, scale);
     rounded_rect(cr, 0.0, 0.0, width, height, [ui.radius; 4]);
-    set_color(cr, ui.bg);
+    set_color(cr, c.bg);
     let _ = cr.fill_preserve();
-    set_color(cr, ui.highlight);
+    set_color(cr, c.highlight);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
@@ -87,7 +87,7 @@ pub fn draw(
     let (_, date_h) = layout_size(&date);
     let top = (height - clock_h - date_h) / 2.0;
     cr.move_to(pad, top);
-    set_color(cr, ui.fg);
+    set_color(cr, c.fg);
     pangocairo::functions::show_layout(cr, &clock);
     let line2 = top + clock_h;
     match &content.osd {
@@ -95,21 +95,21 @@ pub fn draw(
             let icon = text_layout(cr, &ui.icon_font, osd_icon(osd), None);
             let (iw, ih) = layout_size(&icon);
             cr.move_to(pad, line2 + (date_h - ih) / 2.0);
-            set_color(cr, accent);
+            set_color(cr, c.accent);
             pangocairo::functions::show_layout(cr, &icon);
             let bar_x = pad + iw + 6.0;
             let bar_w = (width * 0.22).clamp(36.0, 90.0);
             let fill = if osd.muted { 0.0 } else { f64::from(osd.percent) / 100.0 };
-            draw_bar(cr, bar_x, line2 + date_h / 2.0, bar_w, fill, ui.highlight, accent);
+            draw_bar(cr, bar_x, line2 + date_h / 2.0, bar_w, fill, c.highlight, c.accent);
             let value = text_layout(cr, &small_font, &format!("{}%", osd.percent), None);
             let (_, vh) = layout_size(&value);
             cr.move_to(bar_x + bar_w + 6.0, line2 + (date_h - vh) / 2.0);
-            set_color(cr, ui.fg);
+            set_color(cr, c.fg);
             pangocairo::functions::show_layout(cr, &value);
         }
         None => {
             cr.move_to(pad, line2);
-            set_color(cr, ui.dim);
+            set_color(cr, c.dim);
             pangocairo::functions::show_layout(cr, &date);
         }
     }
@@ -126,18 +126,18 @@ pub fn draw(
         let (tw, th) = layout_size(&text);
         x -= slot_w;
         cr.move_to(x + slot_w - tw, row1 - th / 2.0);
-        set_color(cr, ui.fg);
+        set_color(cr, c.fg);
         pangocairo::functions::show_layout(cr, &text);
         let bar_w = (width * 0.16).clamp(30.0, 70.0);
         x -= bar_w + 6.0;
         let load = f64::from(cpu) / 100.0;
-        let color = if cpu >= 90 { WARNING } else { accent };
-        draw_bar(cr, x, row1, bar_w, load, ui.highlight, color);
+        let color = if cpu >= 90 { c.warning } else { c.accent };
+        draw_bar(cr, x, row1, bar_w, load, c.highlight, color);
         let icon = text_layout(cr, &ui.icon_font, ICON_CPU, None);
         let (iw, ih) = layout_size(&icon);
         x -= iw + 5.0;
         cr.move_to(x, row1 - ih / 2.0);
-        set_color(cr, ui.dim);
+        set_color(cr, c.dim);
         pangocairo::functions::show_layout(cr, &icon);
     }
 
@@ -149,14 +149,14 @@ pub fn draw(
         let (tw, th) = layout_size(&text);
         x -= tw;
         cr.move_to(x, row2 - th / 2.0);
-        set_color(cr, if low { WARNING } else { ui.fg });
+        set_color(cr, if low { c.warning } else { c.fg });
         pangocairo::functions::show_layout(cr, &text);
         if battery.charging {
             let bolt = text_layout(cr, &ui.icon_font, ICON_BOLT, None);
             let (bw, bh) = layout_size(&bolt);
             x -= bw + 2.0;
             cr.move_to(x, row2 - bh / 2.0);
-            set_color(cr, accent);
+            set_color(cr, c.accent);
             pangocairo::functions::show_layout(cr, &bolt);
         }
         let level = (usize::from(battery.percent) + 5) / 10;
@@ -164,7 +164,7 @@ pub fn draw(
         let (iw, ih) = layout_size(&icon);
         x -= iw + 3.0;
         cr.move_to(x, row2 - ih / 2.0);
-        set_color(cr, if low { WARNING } else { ui.dim });
+        set_color(cr, if low { c.warning } else { c.dim });
         pangocairo::functions::show_layout(cr, &icon);
         x -= 10.0;
     }
@@ -173,7 +173,7 @@ pub fn draw(
         let (iw, ih) = layout_size(&icon);
         x -= iw;
         cr.move_to(x, row2 - ih / 2.0);
-        set_color(cr, if bars == 0 { ui.dim } else { ui.fg });
+        set_color(cr, if bars == 0 { c.dim } else { c.fg });
         pangocairo::functions::show_layout(cr, &icon);
     }
 }

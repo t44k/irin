@@ -13,6 +13,7 @@ use smithay::utils::{Logical, Physical, Point, Rectangle};
 use super::apps::{App, AppIndex};
 use super::{layout_size, rounded_rect, set_color, text_layout};
 use crate::config::{Color, UiConfig};
+use crate::theme::Colors;
 use crate::layout::tiling::Rect;
 use crate::state::Lebedia;
 use crate::wm::output_geometry;
@@ -386,7 +387,7 @@ impl Lebedia {
             empty_text: if l.index.apps.is_empty() { "No applications found" } else { "No matches" },
         };
         let ui = &self.config.ui;
-        let accent = self.config.decoration.active_border;
+        let colors = &self.theme.colors;
         let key = crate::ui::key_of((
             geometry.size.w,
             geometry.size.h,
@@ -396,11 +397,11 @@ impl Lebedia {
             view.selected,
             view.hover,
             self.icons.generation,
-            accent.0.map(f32::to_bits),
-            format!("{ui:?}"),
+            self.theme.generation,
+            crate::ui::style_key(ui),
         ));
         self.launcher.buffer.update(renderer, key, geometry.size, |cr| {
-            draw(cr, scale, (rect.size.w, rect.size.h), &view, &rows, ui, accent);
+            draw(cr, scale, (rect.size.w, rect.size.h), &view, &rows, ui, colors);
         });
         self.launcher.buffer.element(geometry.loc, 1.0)
     }
@@ -431,14 +432,14 @@ struct View {
     empty_text: &'static str,
 }
 
-fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: &[Row], ui: &UiConfig, accent: Color) {
+fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: &[Row], ui: &UiConfig, c: &Colors) {
     cr.scale(scale, scale);
-    let mut bg = ui.bg;
+    let mut bg = c.bg;
     bg.0[3] = bg.0[3].max(0.96);
     rounded_rect(cr, 0.0, 0.0, w, h, [ui.radius; 4]);
     set_color(cr, bg);
     let _ = cr.fill_preserve();
-    set_color(cr, ui.highlight);
+    set_color(cr, c.highlight);
     cr.set_line_width(1.0);
     let _ = cr.stroke();
 
@@ -455,7 +456,7 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: 
     let icon = text_layout(cr, &icon_font.to_string(), ICON_SEARCH, None);
     let (iw, ih) = layout_size(&icon);
     cr.move_to(PAD + 8.0 + (24.0 - iw) / 2.0, mid - ih / 2.0);
-    set_color(cr, ui.dim);
+    set_color(cr, c.dim);
     pangocairo::functions::show_layout(cr, &icon);
     let text_x = PAD + 42.0;
     let empty = view.query.is_empty();
@@ -464,16 +465,16 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: 
     let (tw, th) = layout_size(&layout);
     // The caret sits at the start; the placeholder starts just after it.
     cr.move_to(if empty { text_x + 5.0 } else { text_x }, mid - th / 2.0);
-    set_color(cr, if empty { ui.dim } else { ui.fg });
+    set_color(cr, if empty { c.dim } else { c.fg });
     pangocairo::functions::show_layout(cr, &layout);
     let caret_x = if empty { text_x } else { (text_x + tw + 1.0).min(w - PAD * 2.0) };
     cr.rectangle(caret_x, mid - th * 0.42, 2.0, th * 0.84);
-    set_color(cr, accent);
+    set_color(cr, c.accent);
     let _ = cr.fill();
 
     let top = PAD + SEARCH_H;
     cr.rectangle(PAD, top, w - 2.0 * PAD, 1.0);
-    set_color(cr, ui.highlight);
+    set_color(cr, c.highlight);
     let _ = cr.fill();
     let top = top + PAD / 2.0;
 
@@ -481,16 +482,16 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: 
         let layout = text_layout(cr, &ui.font, view.empty_text, None);
         let (tw, th) = layout_size(&layout);
         cr.move_to((w - tw) / 2.0, top + (ROW_H - th) / 2.0);
-        set_color(cr, ui.dim);
+        set_color(cr, c.dim);
         pangocairo::functions::show_layout(cr, &layout);
         return;
     }
     for (i, row) in rows.iter().enumerate() {
         let y = top + i as f64 * ROW_H;
         let highlight = if view.selected == Some(i) {
-            Some(Color([accent.0[0], accent.0[1], accent.0[2], 0.24]))
+            Some(Color([c.accent.0[0], c.accent.0[1], c.accent.0[2], 0.24]))
         } else if view.hover == Some(i) {
-            Some(ui.highlight)
+            Some(c.highlight)
         } else {
             None
         };
@@ -511,7 +512,7 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: 
             }
             None => {
                 rounded_rect(cr, PAD + 10.0, icon_y, ICON, ICON, [8.0; 4]);
-                set_color(cr, ui.highlight);
+                set_color(cr, c.highlight);
                 let _ = cr.fill();
             }
         }
@@ -521,17 +522,17 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), view: &View, rows: 
         let (_, nh) = layout_size(&name);
         if row.detail.is_empty() {
             cr.move_to(x, y + (ROW_H - nh) / 2.0);
-            set_color(cr, ui.fg);
+            set_color(cr, c.fg);
             pangocairo::functions::show_layout(cr, &name);
         } else {
             let detail = text_layout(cr, &small_font, &row.detail, Some(avail));
             let (_, dh) = layout_size(&detail);
             let block = nh + dh;
             cr.move_to(x, y + (ROW_H - block) / 2.0);
-            set_color(cr, ui.fg);
+            set_color(cr, c.fg);
             pangocairo::functions::show_layout(cr, &name);
             cr.move_to(x, y + (ROW_H - block) / 2.0 + nh);
-            set_color(cr, ui.dim);
+            set_color(cr, c.dim);
             pangocairo::functions::show_layout(cr, &detail);
         }
     }

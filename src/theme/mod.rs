@@ -1,0 +1,356 @@
+//! Colors. A Material 3 palette (from the wallpaper, the system accent or built in) is resolved
+//! into the handful of colors lebedia draws with; config keys can override any of them with a
+//! hex color or a role name.
+
+use serde::Deserialize;
+
+use crate::config::{Color, Config};
+
+macro_rules! roles {
+    ($($variant:ident => $name:literal),* $(,)?) => {
+        /// Material 3 color roles, named as in noctalia and Material's own docs.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum Role { $($variant),* }
+
+        impl Role {
+            pub const ALL: &[Role] = &[$(Role::$variant),*];
+
+            pub fn name(self) -> &'static str {
+                match self { $(Role::$variant => $name),* }
+            }
+
+            pub fn from_name(name: &str) -> Option<Role> {
+                match name { $($name => Some(Role::$variant),)* _ => None }
+            }
+        }
+    };
+}
+
+roles! {
+    Primary => "primary",
+    OnPrimary => "on_primary",
+    PrimaryContainer => "primary_container",
+    OnPrimaryContainer => "on_primary_container",
+    Secondary => "secondary",
+    OnSecondary => "on_secondary",
+    SecondaryContainer => "secondary_container",
+    OnSecondaryContainer => "on_secondary_container",
+    Tertiary => "tertiary",
+    OnTertiary => "on_tertiary",
+    TertiaryContainer => "tertiary_container",
+    OnTertiaryContainer => "on_tertiary_container",
+    Error => "error",
+    OnError => "on_error",
+    ErrorContainer => "error_container",
+    OnErrorContainer => "on_error_container",
+    Background => "background",
+    OnBackground => "on_background",
+    Surface => "surface",
+    OnSurface => "on_surface",
+    SurfaceVariant => "surface_variant",
+    OnSurfaceVariant => "on_surface_variant",
+    SurfaceDim => "surface_dim",
+    SurfaceBright => "surface_bright",
+    SurfaceContainerLowest => "surface_container_lowest",
+    SurfaceContainerLow => "surface_container_low",
+    SurfaceContainer => "surface_container",
+    SurfaceContainerHigh => "surface_container_high",
+    SurfaceContainerHighest => "surface_container_highest",
+    Outline => "outline",
+    OutlineVariant => "outline_variant",
+    Shadow => "shadow",
+    Scrim => "scrim",
+    InverseSurface => "inverse_surface",
+    InverseOnSurface => "inverse_on_surface",
+    InversePrimary => "inverse_primary",
+}
+
+/// One color per role.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Palette {
+    pub dark: bool,
+    colors: Vec<Color>,
+}
+
+impl Palette {
+    pub fn get(&self, role: Role) -> Color {
+        self.colors[role as usize]
+    }
+
+    /// Builds a palette from a role lookup; roles it doesn't know are black.
+    pub fn from_fn(dark: bool, mut color: impl FnMut(Role) -> Option<Color>) -> Palette {
+        let colors = Role::ALL.iter().map(|&role| color(role).unwrap_or(Color([0.0, 0.0, 0.0, 1.0]))).collect();
+        Palette { dark, colors }
+    }
+
+    /// lebedia's own dark palette, used with `[theme] source = "config"` and until a generated
+    /// one is ready. Its roles match the colors lebedia always had.
+    pub fn builtin() -> Palette {
+        Palette::from_fn(true, |role| {
+            let hex = match role {
+                Role::Primary => 0xc4a7e7,
+                Role::OnPrimary => 0x2e1f42,
+                Role::PrimaryContainer => 0x4c3d66,
+                Role::OnPrimaryContainer => 0xebdcff,
+                Role::Secondary => 0xccc2db,
+                Role::OnSecondary => 0x332d41,
+                Role::SecondaryContainer => 0x4a4458,
+                Role::OnSecondaryContainer => 0xe8def8,
+                Role::Tertiary => 0xf0b89a,
+                Role::OnTertiary => 0x4a2512,
+                Role::TertiaryContainer => 0x663b26,
+                Role::OnTertiaryContainer => 0xffdbcb,
+                Role::Error => 0xeb7091,
+                Role::OnError => 0x4d0d1d,
+                Role::ErrorContainer => 0x6e2235,
+                Role::OnErrorContainer => 0xffd9df,
+                Role::Background | Role::Surface | Role::SurfaceDim => 0x121217,
+                Role::OnBackground | Role::OnSurface => 0xe0def5,
+                Role::SurfaceVariant => 0x33303f,
+                Role::OnSurfaceVariant => 0x8f8cab,
+                Role::SurfaceBright => 0x383547,
+                Role::SurfaceContainerLowest => 0x0e0e13,
+                Role::SurfaceContainerLow => 0x17151f,
+                Role::SurfaceContainer => 0x1a1724,
+                Role::SurfaceContainerHigh => 0x1f1c29,
+                Role::SurfaceContainerHighest => 0x292636,
+                Role::Outline => 0x737087,
+                Role::OutlineVariant => 0x45475a,
+                Role::Shadow | Role::Scrim => 0x000000,
+                Role::InverseSurface => 0xe6e3f5,
+                Role::InverseOnSurface => 0x262430,
+                Role::InversePrimary => 0x6b558c,
+            };
+            Some(Color::from_rgb(hex))
+        })
+    }
+}
+
+/// A color in the config: `"#rrggbb"`, `"#rrggbbaa"`, a role (`"primary"`) or a role with an
+/// alpha (`"on_surface/0.35"`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub enum ColorRef {
+    Hex(Color),
+    Role(Role, Option<f32>),
+}
+
+impl ColorRef {
+    pub fn resolve(self, palette: &Palette) -> Color {
+        match self {
+            ColorRef::Hex(color) => color,
+            ColorRef::Role(role, alpha) => {
+                let color = palette.get(role);
+                alpha.map_or(color, |a| color.with_alpha(a))
+            }
+        }
+    }
+}
+
+impl TryFrom<String> for ColorRef {
+    type Error = anyhow::Error;
+
+    fn try_from(s: String) -> anyhow::Result<Self> {
+        let text = s.trim();
+        if text.starts_with('#') {
+            return Ok(ColorRef::Hex(Color::try_from(text.to_string())?));
+        }
+        let (name, alpha) = match text.split_once('/') {
+            Some((name, alpha)) => {
+                let alpha: f32 = alpha.trim().parse().map_err(|_| anyhow::anyhow!("bad alpha in `{s}`"))?;
+                if !(0.0..=1.0).contains(&alpha) {
+                    anyhow::bail!("alpha in `{s}` must be between 0 and 1");
+                }
+                (name.trim(), Some(alpha))
+            }
+            None => (text, None),
+        };
+        match Role::from_name(name) {
+            Some(role) => Ok(ColorRef::Role(role, alpha)),
+            // Plain hex without the `#` still works, as it always did.
+            None if alpha.is_none() => Ok(ColorRef::Hex(Color::try_from(text.to_string()).map_err(|_| {
+                anyhow::anyhow!("unknown color `{s}`: expected #rrggbb, #rrggbbaa or a role like `primary`")
+            })?)),
+            None => anyhow::bail!("unknown color role `{name}`"),
+        }
+    }
+}
+
+/// `[theme]`: where the palette comes from.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeConfig {
+    pub source: ThemeSource,
+    pub mode: ThemeMode,
+    pub scheme: SchemeKind,
+    /// -1 (less) to 1 (more contrast).
+    pub contrast: f64,
+    /// Opacity of the menubar, panel and launcher backgrounds.
+    pub opacity: f32,
+    /// The seed color for `source = "seed"`.
+    pub seed: Option<Color>,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        ThemeConfig {
+            source: ThemeSource::Wallpaper,
+            mode: ThemeMode::Dark,
+            scheme: SchemeKind::TonalSpot,
+            contrast: 0.0,
+            opacity: 0.88,
+            seed: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeSource {
+    /// Generated from `[background] image`.
+    Wallpaper,
+    /// Generated from the desktop's accent color (GTK or KDE settings).
+    System,
+    /// Generated from `[theme] seed`.
+    Seed,
+    /// lebedia's built-in palette; colors set in the config still override it.
+    Config,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeMode {
+    Dark,
+    Light,
+    /// Follows the desktop's dark/light preference.
+    Auto,
+}
+
+/// Material's dynamic scheme variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SchemeKind {
+    TonalSpot,
+    Vibrant,
+    Expressive,
+    Content,
+    Fidelity,
+    Neutral,
+    Monochrome,
+    Rainbow,
+    FruitSalad,
+}
+
+/// The colors lebedia draws with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Colors {
+    /// Active border, selections, bars.
+    pub accent: Color,
+    /// Text on the accent.
+    pub on_accent: Color,
+    pub inactive: Color,
+    /// Menubar, panel and launcher background.
+    pub bg: Color,
+    pub fg: Color,
+    pub dim: Color,
+    pub highlight: Color,
+    pub titlebar: Color,
+    pub warning: Color,
+    /// Special workspaces ("S").
+    pub special: Color,
+}
+
+/// The palette plus the resolved colors; `generation` changes whenever either does, for cache keys.
+#[derive(Debug, Clone)]
+pub struct Theme {
+    pub generation: u64,
+    pub palette: Palette,
+    pub colors: Colors,
+}
+
+impl Theme {
+    pub fn new(palette: Palette, config: &Config) -> Theme {
+        let colors = resolve(&palette, config);
+        Theme { generation: 1, palette, colors }
+    }
+
+    /// Re-resolves after a config or palette change; bumps the generation if anything moved.
+    pub fn update(&mut self, palette: Option<Palette>, config: &Config) {
+        if let Some(palette) = palette {
+            self.palette = palette;
+        }
+        let colors = resolve(&self.palette, config);
+        if colors != self.colors {
+            self.colors = colors;
+            self.generation += 1;
+        }
+    }
+}
+
+/// Palette roles, overridden by explicit config colors.
+pub fn resolve(palette: &Palette, config: &Config) -> Colors {
+    let (deco, ui) = (&config.decoration, &config.ui);
+    let pick = |over: Option<ColorRef>, default: Color| over.map_or(default, |c| c.resolve(palette));
+    let on_surface = palette.get(Role::OnSurface);
+    Colors {
+        accent: pick(deco.active_border, palette.get(Role::Primary)),
+        on_accent: palette.get(Role::OnPrimary),
+        inactive: pick(deco.inactive_border, palette.get(Role::OutlineVariant)),
+        bg: pick(ui.bg, palette.get(Role::SurfaceContainer).with_alpha(config.theme.opacity)),
+        fg: pick(ui.fg, on_surface),
+        dim: pick(ui.dim, palette.get(Role::OnSurfaceVariant)),
+        highlight: pick(ui.highlight, on_surface.with_alpha(0.08)),
+        titlebar: pick(ui.titlebar, palette.get(Role::SurfaceContainerHigh)),
+        warning: pick(ui.warning, palette.get(Role::Error)),
+        special: pick(ui.special, palette.get(Role::Tertiary)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_refs_parse() {
+        let parse = |s: &str| ColorRef::try_from(s.to_string());
+        assert_eq!(parse("#ff0000").unwrap(), ColorRef::Hex(Color([1.0, 0.0, 0.0, 1.0])));
+        assert_eq!(parse("ff0000").unwrap(), ColorRef::Hex(Color([1.0, 0.0, 0.0, 1.0])));
+        assert_eq!(parse("primary").unwrap(), ColorRef::Role(Role::Primary, None));
+        assert_eq!(parse("on_surface/0.35").unwrap(), ColorRef::Role(Role::OnSurface, Some(0.35)));
+        assert!(parse("on_surface/2").is_err());
+        assert!(parse("prime").is_err());
+        assert!(parse("prime/0.5").is_err());
+        for &role in Role::ALL {
+            assert_eq!(Role::from_name(role.name()), Some(role));
+        }
+    }
+
+    #[test]
+    fn overrides_beat_roles() {
+        let palette = Palette::builtin();
+        let mut config = Config::default();
+        let colors = resolve(&palette, &config);
+        assert_eq!(colors.accent, palette.get(Role::Primary));
+        assert_eq!(colors.special, palette.get(Role::Tertiary));
+        assert_eq!(colors.bg, palette.get(Role::SurfaceContainer).with_alpha(0.88));
+
+        config.decoration.active_border = Some(ColorRef::Hex(Color([0.0, 1.0, 0.0, 1.0])));
+        config.ui.fg = Some(ColorRef::Role(Role::Secondary, Some(0.5)));
+        let colors = resolve(&palette, &config);
+        assert_eq!(colors.accent, Color([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(colors.fg, palette.get(Role::Secondary).with_alpha(0.5));
+    }
+
+    #[test]
+    fn generation_moves_only_on_change() {
+        let config = Config::default();
+        let mut theme = Theme::new(Palette::builtin(), &config);
+        theme.update(None, &config);
+        assert_eq!(theme.generation, 1);
+        let mut other = Palette::builtin();
+        other.colors[Role::Primary as usize] = Color([1.0, 0.0, 0.0, 1.0]);
+        theme.update(Some(other), &config);
+        assert_eq!(theme.generation, 2);
+        assert_eq!(theme.colors.accent, Color([1.0, 0.0, 0.0, 1.0]));
+    }
+}

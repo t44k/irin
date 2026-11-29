@@ -76,10 +76,12 @@ thumbnail_fps = 30
 join = true
 titlebar_height = 28
 
+# Border colours come from [theme]; set them here to override it, with #rrggbb[aa] or a
+# theme role such as "primary", "tertiary" or "on_surface/0.35".
 [decoration]
 border_width = 2
-active_border = "#c4a7e7"
-inactive_border = "#45475a"
+# active_border = "primary"
+# inactive_border = "outline_variant"
 corner_radius = 10
 dim_special = 0.3
 background = "#121216"
@@ -90,16 +92,24 @@ background = "#121216"
 # image = "~/Pictures/wallpaper.jpg"
 mode = "fill"
 
-# lebedia's own UI: tab bars, lebmenu, the launcher and the lock screen.
-# Colours are #rrggbb or #rrggbbaa; the accent is decoration.active_border.
+# Where colours come from: "wallpaper" (a Material You palette from [background] image),
+# "system" (the GTK/KDE accent colour), "seed" (from `seed`) or "config" (lebedia's own).
+# mode is dark, light or auto (follows the desktop); scheme is tonal-spot, vibrant,
+# expressive, content, fidelity, neutral, monochrome, rainbow or fruit-salad.
+[theme]
+source = "wallpaper"
+mode = "dark"
+scheme = "tonal-spot"
+opacity = 0.88   # menubar, panel and launcher backgrounds
+# seed = "#6750a4"
+
+# lebedia's own UI: tab bars, lebmenu, the launcher and the lock screen. Colours come from
+# [theme]; any of bg, fg, dim, highlight, titlebar, warning and special can override one.
 [ui]
 font = "Noto Sans 10"
 icon_font = "MesloLGL Nerd Font Propo 11"
-bg = "#1a1724e0"
-fg = "#e0def4"
-dim = "#908caa"
-highlight = "#ffffff14"
-titlebar = "#1f1c29"
+# bg = "surface_container/0.88"
+# fg = "on_surface"
 radius = 12
 icon_theme = "breeze-dark"   # for the launcher
 

@@ -215,6 +215,12 @@ pub fn key_of(value: impl Hash) -> u64 {
     hasher.finish()
 }
 
+/// The parts of `[ui]` that change how things are drawn besides colors (those are covered by
+/// the theme's generation).
+pub fn style_key(ui: &crate::config::UiConfig) -> u64 {
+    key_of((&ui.font, &ui.icon_font, ui.radius.to_bits()))
+}
+
 pub fn set_color(cr: &cairo::Context, color: Color) {
     let [r, g, b, a] = color.0;
     cr.set_source_rgba(f64::from(r), f64::from(g), f64::from(b), f64::from(a));

@@ -210,18 +210,18 @@ impl Lebedia {
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
         let content = self.menu_content();
         let ui = &self.config.ui;
-        let accent = self.config.decoration.active_border;
+        let colors = &self.theme.colors;
         let key = crate::ui::key_of((
             geometry.size.w,
             geometry.size.h,
             scale.to_bits(),
             &content,
-            accent.0.map(f32::to_bits),
-            format!("{ui:?}"),
+            self.theme.generation,
+            crate::ui::style_key(ui),
         ));
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         buffer.update(renderer, key, geometry.size, |cr| {
-            crate::ui::lebmenu::draw(cr, scale, (rect.size.w, rect.size.h), &content, ui, accent);
+            crate::ui::lebmenu::draw(cr, scale, (rect.size.w, rect.size.h), &content, ui, colors);
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));
@@ -373,7 +373,7 @@ impl Lebedia {
             if slot.current && !slot.empty {
                 let outline = PlaneParams {
                     border_width: deco.border_width.max(1.5),
-                    border_color: deco.active_border.premultiplied(),
+                    border_color: self.theme.colors.accent.premultiplied(),
                     ..plate
                 };
                 out.push(OutputElements::Thumbnail(plane_element(
@@ -428,19 +428,19 @@ impl Lebedia {
                     &mut self.renderables,
                     shaders,
                     PlaneKey::Bar(titlebar.tile),
-                    Fill::Plate { color: self.config.ui.titlebar.premultiplied(), plus: false },
+                    Fill::Plate { color: self.theme.colors.titlebar.premultiplied(), plus: false },
                     &params,
                     output_loc,
                     scale,
                 )));
             }
             let (border_width, border_color) = match (slot.empty, slot.current) {
-                (true, true) => (deco.border_width.max(1.5), deco.active_border.premultiplied()),
-                (true, false) => (1.5, deco.inactive_border.premultiplied()),
+                (true, true) => (deco.border_width.max(1.5), self.theme.colors.accent.premultiplied()),
+                (true, false) => (1.5, self.theme.colors.inactive.premultiplied()),
                 (false, _) => (0.0, [0.0; 4]),
             };
             // The panel colour keeps plates visible over bright wallpapers.
-            let bg = self.config.ui.bg.0;
+            let bg = self.theme.colors.bg.0;
             let fill = Color([bg[0], bg[1], bg[2], bg[3] * if slot.empty { 0.55 } else { 0.8 }]).premultiplied();
             let params = PlaneParams { border_width, border_color, ..plate };
             out.push(OutputElements::Thumbnail(plane_element(
@@ -477,7 +477,7 @@ impl Lebedia {
             .map(|w| (w.title.clone(), w.app_id.clone()))
             .collect();
         let radius = self.config.decoration.corner_radius;
-        let accent = self.config.decoration.active_border;
+        let colors = &self.theme.colors;
         let ui = &self.config.ui;
         let key = crate::ui::key_of((
             geometry.size.w,
@@ -487,8 +487,8 @@ impl Lebedia {
             titlebar.active,
             focused,
             radius.to_bits(),
-            accent.0.map(f32::to_bits),
-            format!("{ui:?}"),
+            self.theme.generation,
+            crate::ui::style_key(ui),
         ));
         let buffer = self.renderables.titlebars.entry(titlebar.tile).or_default();
         buffer.update(renderer, key, geometry.size, |cr| {
@@ -504,7 +504,7 @@ impl Lebedia {
                 titlebar.active,
                 focused,
                 radius,
-                accent,
+                colors,
                 ui,
             );
         });
@@ -590,11 +590,7 @@ impl Lebedia {
         let border = mapped.border && !fullscreen && self.config.decoration.border_width > 0.0;
         if border && let Some(shaders) = shaders {
             let active = self.focused_window() == Some(id);
-            let color = if active {
-                self.config.decoration.active_border
-            } else {
-                self.config.decoration.inactive_border
-            };
+            let color = if active { self.theme.colors.accent } else { self.theme.colors.inactive };
             let width = self.config.decoration.border_width;
             // A tab bar above the window is part of it.
             let bar = self
