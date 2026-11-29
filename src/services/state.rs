@@ -146,6 +146,32 @@ pub struct WifiState {
     pub listed: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BluetoothDevice {
+    pub address: String,
+    pub name: String,
+    /// A freedesktop icon name (audio-headset, input-mouse, …).
+    pub icon: String,
+    pub paired: bool,
+    pub trusted: bool,
+    pub connected: bool,
+    pub battery: Option<u8>,
+    /// Signal while discovering.
+    pub rssi: Option<i16>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BluetoothState {
+    /// The adapter's name, if there is one.
+    pub adapter: Option<String>,
+    pub powered: bool,
+    pub discovering: bool,
+    /// Connected first, then paired, then the rest by signal.
+    pub devices: Vec<BluetoothDevice>,
+}
+
 /// Everything known about the services; `None` while a service hasn't reported (or is down).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -154,6 +180,7 @@ pub struct ServicesState {
     pub profiles: Option<ProfilesState>,
     pub logind: Option<LogindState>,
     pub wifi: Option<WifiState>,
+    pub bluetooth: Option<BluetoothState>,
 }
 
 /// "3 h 12 min" or "45 min".

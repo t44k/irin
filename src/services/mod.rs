@@ -8,12 +8,14 @@
 //! `LEBEDIA_SERVICES` picks the mode: `dbus`, `off`, or `fixture:<file.json>` (canned state,
 //! for screenshots). Headless runs default to `off`, so a test can't change the real machine.
 
+mod bluez;
 mod logind;
 mod nm;
 mod profiles;
 pub mod state;
 mod upower;
 
+pub use bluez::BluetoothCmd;
 pub use logind::LogindCmd;
 pub use nm::{WifiCmd, ssid_from_key};
 
@@ -24,7 +26,7 @@ use std::time::{Duration, Instant};
 use futures_lite::FutureExt;
 use smithay::reexports::calloop::{LoopHandle, channel};
 
-use self::state::{BatteryState, LogindState, ProfilesState, ServicesState, WifiState};
+use self::state::{BatteryState, BluetoothState, LogindState, ProfilesState, ServicesState, WifiState};
 use crate::state::{Lebedia, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +62,7 @@ pub enum ServiceCmd {
     SetProfile(String),
     Logind(LogindCmd),
     Wifi(WifiCmd),
+    Bluetooth(BluetoothCmd),
 }
 
 /// What services report.
@@ -69,6 +72,7 @@ pub enum ServiceEvent {
     Profiles(ProfilesState),
     Logind(LogindState),
     Wifi(WifiState),
+    Bluetooth(BluetoothState),
     /// The machine is about to sleep (`true`) or just woke up.
     PrepareForSleep(bool),
     /// `loginctl lock-session`.
@@ -139,6 +143,12 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
         let (profiles_tx, profiles_rx) = async_channel::unbounded::<String>();
         let (logind_tx, logind_rx) = async_channel::unbounded::<LogindCmd>();
         let (wifi_tx, wifi_rx) = async_channel::unbounded::<WifiCmd>();
+        let (bluetooth_tx, bluetooth_rx) = async_channel::unbounded::<BluetoothCmd>();
+        {
+            let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("bluez", events.clone(), move || bluez::run(system.clone(), events.clone(), bluetooth_rx.clone())))
+                .detach();
+        }
         {
             let (system, events) = (system.clone(), events.clone());
             ex.spawn(supervise("networkmanager", events.clone(), move || nm::run(system.clone(), events.clone(), wifi_rx.clone())))
@@ -173,6 +183,9 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
                 }
                 ServiceCmd::Wifi(cmd) => {
                     let _ = wifi_tx.send(cmd).await;
+                }
+                ServiceCmd::Bluetooth(cmd) => {
+                    let _ = bluetooth_tx.send(cmd).await;
                 }
             }
         }
@@ -216,7 +229,10 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles, logind, mut wifi } = state;
+    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth } = state;
+    if let Some(bluetooth) = &bluetooth {
+        let _ = events.send(ServiceEvent::Bluetooth(bluetooth.clone()));
+    }
     if let Some(wifi) = &wifi {
         let _ = events.send(ServiceEvent::Wifi(wifi.clone()));
     }
@@ -259,6 +275,26 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                 }
                 let _ = events.send(ServiceEvent::Wifi(wifi.clone()));
             }
+            ServiceCmd::Bluetooth(cmd) => {
+                let Some(bt) = &mut bluetooth else { continue };
+                let mut device = |address: &str, f: &dyn Fn(&mut state::BluetoothDevice)| {
+                    if let Some(d) = bt.devices.iter_mut().find(|d| d.address == address) {
+                        f(d);
+                    }
+                };
+                match cmd {
+                    BluetoothCmd::Power(on) => bt.powered = on,
+                    BluetoothCmd::Visible(shown) => bt.discovering = shown && bt.powered,
+                    BluetoothCmd::Connect(a) => device(&a, &|d| d.connected = true),
+                    BluetoothCmd::Disconnect(a) => device(&a, &|d| d.connected = false),
+                    BluetoothCmd::Pair(a) => device(&a, &|d| {
+                        d.paired = true;
+                        d.connected = true;
+                    }),
+                    BluetoothCmd::Forget(a) => bt.devices.retain(|d| d.address != a),
+                }
+                let _ = events.send(ServiceEvent::Bluetooth(bt.clone()));
+            }
         }
     }
 }
@@ -270,6 +306,7 @@ impl Lebedia {
             ServiceEvent::Battery(battery) => state.battery = Some(battery),
             ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
             ServiceEvent::Wifi(wifi) => state.wifi = Some(wifi),
+            ServiceEvent::Bluetooth(bluetooth) => state.bluetooth = Some(bluetooth),
             ServiceEvent::Logind(logind) => {
                 state.logind = Some(logind);
                 // A (re)started logind service holds nothing yet.
@@ -285,6 +322,7 @@ impl Lebedia {
                     "power-profiles" => state.profiles = None,
                     "logind" => state.logind = None,
                     "networkmanager" => state.wifi = None,
+                    "bluez" => state.bluetooth = None,
                     _ => {}
                 }
                 tracing::info!("{service} unavailable: {reason}");
