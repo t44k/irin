@@ -96,6 +96,8 @@ impl Lebedia {
             self.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(self.config.idle.lock_before_sleep)));
             self.loop_handle.insert_idle(|state| state.wake_monitors());
             self.rearm_idle_timer();
+            // Whatever changed while asleep.
+            self.refresh_weather();
         }
     }
 

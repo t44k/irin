@@ -189,6 +189,7 @@ pub struct Lebedia {
     pub services: crate::services::Services,
     pub services_state: crate::services::state::ServicesState,
     pub art: crate::services::art::ArtCache,
+    pub weather: crate::services::weather::Weather,
     pub config_writer: crate::config::edit::ConfigWriter,
     /// Hash of the config text we wrote last, so its reload is skipped.
     pub config_echo: Option<u64>,
@@ -228,6 +229,8 @@ impl State {
         );
         lebedia.rearm_idle_timer();
         lebedia.request_theme();
+        lebedia.services_state.weather = crate::services::weather::Weather::cached(&lebedia.config.weather());
+        lebedia.refresh_weather();
         State { backend, lebedia }
     }
 
@@ -478,6 +481,7 @@ impl Lebedia {
             services,
             services_state: Default::default(),
             art: crate::services::art::ArtCache::new(&loop_handle_for_art),
+            weather: crate::services::weather::Weather::new(&loop_handle_for_art),
             config_writer: crate::config::edit::ConfigWriter::new(),
             config_echo: None,
             pending_effects: Vec::new(),
@@ -870,6 +874,9 @@ impl Lebedia {
         }
         self.theme.update(None, &self.config);
         self.request_theme();
+        if self.config.weather() != old.weather() {
+            self.refresh_weather();
+        }
         // The startup level only applies when it changed in the file; runtime changes stay.
         if self.config.idle.keep_awake != old.idle.keep_awake {
             self.set_keep_awake(self.config.idle.keep_awake);

@@ -182,6 +182,8 @@ pub enum Action {
     Lid(bool),
     /// `player play-pause|play|pause|next|previous|stop`: the active media player.
     Player(crate::services::PlayerCmd),
+    /// `weather refresh`, or `weather place <name>` to look a place up and use it.
+    Weather(Option<String>),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -419,6 +421,15 @@ impl Action {
                     _ => bail!("`player` takes play-pause, play, pause, next, previous or stop"),
                 })
             }
+            "weather" => Action::Weather(match arg(0) {
+                Some("refresh") => None,
+                Some("place") => {
+                    let place = rest["place".len()..].trim();
+                    anyhow::ensure!(!place.is_empty(), "`weather place` needs a place");
+                    Some(place.to_string())
+                }
+                _ => bail!("`weather` takes refresh or place <name>"),
+            }),
             "lid" => Action::Lid(match arg(0) {
                 Some("close") => true,
                 Some("open") => false,

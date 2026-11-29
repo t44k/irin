@@ -214,6 +214,7 @@ pub struct ServicesState {
     pub players: Vec<PlayerState>,
     /// The one the controls act on: the last to start playing, or the one picked.
     pub active_player: Option<String>,
+    pub weather: Option<super::weather::WeatherState>,
 }
 
 /// "3 h 12 min" or "45 min".

@@ -43,6 +43,9 @@ pub struct Config {
     pub binds: BTreeMap<String, BindValue>,
     pub mouse_binds: BTreeMap<String, String>,
     pub window_rule: Vec<WindowRuleConfig>,
+    /// `[plugins.<id>]`: settings of built-in plugins (checked against their own types) and
+    /// external plugins (any table with an `exec`).
+    pub plugins: BTreeMap<String, toml::Table>,
 
     #[serde(skip)]
     pub compiled: Compiled,
@@ -73,6 +76,7 @@ impl Default for Config {
             binds: BTreeMap::new(),
             mouse_binds: BTreeMap::new(),
             window_rule: Vec::new(),
+            plugins: BTreeMap::new(),
             compiled: Compiled::default(),
         }
     }
@@ -440,6 +444,47 @@ impl Default for UiConfig {
             radius: 12.0,
             icon_theme: "breeze-dark".into(),
         }
+    }
+}
+
+/// `[plugins.weather]`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WeatherConfig {
+    pub enabled: bool,
+    /// A place name ("Budapest, Hungary"); looked up once, its coordinates are saved next to it.
+    pub location: Option<String>,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub units: WeatherUnits,
+    pub refresh_minutes: u64,
+}
+
+impl Default for WeatherConfig {
+    fn default() -> Self {
+        WeatherConfig { enabled: true, location: None, latitude: None, longitude: None, units: WeatherUnits::Metric, refresh_minutes: 30 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WeatherUnits {
+    #[default]
+    Metric,
+    Imperial,
+}
+
+impl Config {
+    /// A built-in plugin's settings, defaults where the table is missing.
+    pub fn plugin_settings<T: serde::de::DeserializeOwned + Default>(&self, id: &str) -> T {
+        self.plugins
+            .get(id)
+            .and_then(|table| toml::Value::Table(table.clone()).try_into().ok())
+            .unwrap_or_default()
+    }
+
+    pub fn weather(&self) -> WeatherConfig {
+        self.plugin_settings("weather")
     }
 }
 
@@ -819,6 +864,16 @@ impl Config {
             Some(key) => key,
             None => ModKey::parse(&self.general.mod_key).context("general.mod")?,
         };
+
+        // Built-in plugins' tables must fit their types; others must say what to run.
+        for (id, table) in &self.plugins {
+            let checked = match id.as_str() {
+                "weather" => toml::Value::Table(table.clone()).try_into::<WeatherConfig>().map(drop),
+                _ if table.contains_key("exec") => Ok(()),
+                _ => bail!("plugins.{id}: no built-in plugin `{id}`, and no `exec` to run an external one"),
+            };
+            checked.with_context(|| format!("plugins.{id}"))?;
+        }
 
         let menu = &self.menu;
         for id in menu.top.iter().chain(&menu.bottom).chain(&menu.temporary) {

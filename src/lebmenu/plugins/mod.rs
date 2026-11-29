@@ -10,6 +10,7 @@ mod media;
 mod power;
 mod settings;
 mod system;
+mod weather;
 mod wifi;
 mod workspace;
 
@@ -25,6 +26,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(wifi::Wifi::new()),
         Box::new(bluetooth::Bluetooth::new()),
         Box::new(media::Media::new()),
+        Box::new(weather::Weather::new()),
         Box::new(audio::Audio::new()),
         Box::new(display::Display::new()),
         Box::new(system::System::new()),
@@ -35,8 +37,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
 
 /// Ids of the built-in widgets, for checking `[menu]` lanes; external ones are `plugin:widget`.
 pub const BUILTIN_WIDGETS: &[&str] = &[
-    "clock", "date", "workspace", "battery", "power-profile", "keep-awake", "wifi", "bluetooth", "media", "volume",
-    "mic", "brightness", "cpu", "memory", "temperature", "launcher",
+    "clock", "date", "workspace", "battery", "power-profile", "keep-awake", "wifi", "bluetooth", "media", "weather",
+    "volume", "mic", "brightness", "cpu", "memory", "temperature", "launcher",
 ];
 
 /// A glyph from a ramp, by percent.

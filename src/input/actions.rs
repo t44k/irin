@@ -136,6 +136,8 @@ impl State {
             Action::Session(action) => lb.session_action(action),
             Action::Lid(closed) => self.on_lid(closed),
             Action::Player(cmd) => lb.player_cmd(cmd),
+            Action::Weather(None) => lb.refresh_weather(),
+            Action::Weather(Some(place)) => lb.set_weather_place(place),
             Action::PowerProfile(profile) => {
                 let profile = profile.or_else(|| {
                     let profiles = lb.services_state.profiles.as_ref()?;

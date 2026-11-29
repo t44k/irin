@@ -16,6 +16,7 @@ mod nm;
 mod profiles;
 pub mod state;
 mod upower;
+pub mod weather;
 
 pub use bluez::BluetoothCmd;
 pub use logind::LogindCmd;
@@ -78,6 +79,8 @@ pub enum ServiceEvent {
     Wifi(WifiState),
     Bluetooth(BluetoothState),
     Players(Vec<PlayerState>),
+    /// Only from fixtures (the real forecast comes from the weather worker).
+    Weather(weather::WeatherState),
     /// The machine is about to sleep (`true`) or just woke up.
     PrepareForSleep(bool),
     /// `loginctl lock-session`.
@@ -248,7 +251,10 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, .. } = state;
+    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, weather, .. } = state;
+    if let Some(weather) = weather {
+        let _ = events.send(ServiceEvent::Weather(weather));
+    }
     if !players.is_empty() {
         let _ = events.send(ServiceEvent::Players(players.clone()));
     }
@@ -380,6 +386,7 @@ impl Lebedia {
             ServiceEvent::Wifi(wifi) => state.wifi = Some(wifi),
             ServiceEvent::Bluetooth(bluetooth) => state.bluetooth = Some(bluetooth),
             ServiceEvent::Players(players) => self.players_changed(players),
+            ServiceEvent::Weather(weather) => state.weather = Some(weather),
             ServiceEvent::Logind(logind) => {
                 state.logind = Some(logind);
                 // A (re)started logind service holds nothing yet.
