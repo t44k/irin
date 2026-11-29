@@ -224,7 +224,7 @@ impl Plugin for Bluetooth {
             Some(device) => {
                 let view = WidgetView::glyph(CONNECTED);
                 Some(match device.battery {
-                    Some(battery) => view.with_text(format!("{battery}%")),
+                    Some(battery) => view.with_percent(battery),
                     None => view,
                 })
             }

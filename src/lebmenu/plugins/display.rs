@@ -35,7 +35,7 @@ impl Plugin for Display {
             return None;
         }
         let percent = cx.levels.brightness?;
-        Some(WidgetView::glyph(ramp(&BRIGHTNESS, percent)).with_progress(percent).with_text(format!("{percent}%")))
+        Some(WidgetView::glyph(ramp(&BRIGHTNESS, percent)).with_progress(percent).with_percent(percent))
     }
 
     fn control(&self, cx: &Cx<'_>) -> Option<Node> {

@@ -56,6 +56,9 @@ pub struct Lebmenu {
     layouts: HashMap<String, (Point<f64, Logical>, BarLayout)>,
     /// Plugins' pending `WakeIn` timers.
     ticks: HashMap<usize, smithay::reexports::calloop::RegistrationToken>,
+    /// The widest-looking text each lane widget showed per output, digits as zeros ("00%"):
+    /// its width stays reserved, so the lanes don't shift as numbers grow and shrink.
+    templates: HashMap<(String, String), String>,
 }
 
 impl Lebmenu {
@@ -79,6 +82,7 @@ impl Lebmenu {
             labels: Vec::new(),
             layouts: HashMap::new(),
             ticks: HashMap::new(),
+            templates: HashMap::new(),
         }
     }
 
@@ -125,6 +129,29 @@ impl Lebmenu {
 
     pub fn set_layout(&mut self, output: &str, origin: Point<f64, Logical>, layout: BarLayout) {
         self.layouts.insert(output.to_string(), (origin, layout));
+    }
+}
+
+/// `text` with its digits as zeros: "12%" → "00%".
+fn digit_template(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+}
+
+/// The text to keep room for: the widget's own reserve or the longest number-like text it
+/// showed (`template` remembers it), whichever is longer. Text that changes shape (other than
+/// its digits) starts over, so titles don't leave gaps behind.
+fn reserve(view: &WidgetView, template: &mut String) -> Option<String> {
+    if let Some(text) = view.text.as_deref().filter(|t| t.chars().count() <= 8 && t.chars().any(|c| c.is_ascii_digit())) {
+        let candidate = digit_template(text);
+        let shape = |t: &str| t.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
+        if shape(&candidate) != shape(template) || candidate.chars().count() > template.chars().count() {
+            *template = candidate;
+        }
+    }
+    let template = Some(template.as_str()).filter(|t| !t.is_empty());
+    match (view.reserve.as_deref(), template) {
+        (Some(own), Some(seen)) => Some(if seen.chars().count() > own.chars().count() { seen } else { own }.to_string()),
+        (own, seen) => own.or(seen).map(str::to_string),
     }
 }
 
@@ -202,8 +229,12 @@ impl Lebedia {
         let lane = |ids: &[String], this: &mut Lebedia| -> Vec<(String, WidgetView)> {
             ids.iter().filter_map(|id| this.widget_view(id, Some(output)).map(|view| (id.clone(), view))).collect()
         };
-        let top = lane(&menu.top, self);
-        let bottom = lane(&menu.bottom, self);
+        let mut top = lane(&menu.top, self);
+        let mut bottom = lane(&menu.bottom, self);
+        for (id, view) in top.iter_mut().chain(bottom.iter_mut()) {
+            let template = self.lebmenu.templates.entry((output.name(), id.clone())).or_default();
+            view.reserve = reserve(view, template);
+        }
         let now = Instant::now();
         let flash = match &self.lebmenu.flash {
             Some(flash) if flash.until > now && flash.output.as_ref().is_none_or(|o| *o == output.name()) => {
@@ -421,6 +452,21 @@ pub fn start(loop_handle: &LoopHandle<'static, State>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_widths_are_kept() {
+        let mut template = String::new();
+        let view = |text: &str| WidgetView { text: Some(text.into()), ..WidgetView::default() };
+        assert_eq!(reserve(&view("9%"), &mut template).as_deref(), Some("0%"));
+        assert_eq!(reserve(&view("10%"), &mut template).as_deref(), Some("00%"));
+        assert_eq!(reserve(&view("7%"), &mut template).as_deref(), Some("00%"), "the wider one stays");
+        assert_eq!(reserve(&view("2.1k"), &mut template).as_deref(), Some("0.0k"), "a new shape starts over");
+        let own = WidgetView { reserve: Some("100%".into()), ..view("5%") };
+        let mut template = String::new();
+        assert_eq!(reserve(&own, &mut template).as_deref(), Some("100%"));
+        let mut template = String::new();
+        assert_eq!(reserve(&view("Song title"), &mut template), None, "titles keep no room");
+    }
 
     #[test]
     fn builtin_widgets_are_declared_once() {

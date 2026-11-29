@@ -41,6 +41,7 @@ struct ViewMsg {
     color: Option<String>,
     bar: Option<String>,
     boxed: bool,
+    reserve: Option<String>,
 }
 
 impl ViewMsg {
@@ -53,6 +54,7 @@ impl ViewMsg {
             color: role(self.color),
             bar: role(self.bar),
             boxed: self.boxed,
+            reserve: self.reserve.map(|t| t.chars().take(16).collect()),
         }
     }
 }

@@ -39,19 +39,19 @@ impl Plugin for System {
         match id {
             "cpu" => {
                 let load = (info.cpu? * 100.0).round().clamp(0.0, 100.0) as u8;
-                let view = WidgetView::glyph(CPU).with_progress(load).with_text(format!("{load}%"));
+                let view = WidgetView::glyph(CPU).with_progress(load).with_percent(load);
                 Some(if load >= 90 { WidgetView { bar: Some(Role::Error), ..view } } else { view })
             }
             "memory" => {
                 let (used, total) = info.memory?;
                 let percent = (used as f64 / total.max(1) as f64 * 100.0).round() as u8;
                 let gib = used as f64 / (1u64 << 30) as f64;
-                let view = WidgetView::glyph(MEMORY).with_progress(percent).with_text(format!("{gib:.1}G"));
+                let view = WidgetView { reserve: Some("00.0G".into()), ..WidgetView::glyph(MEMORY).with_progress(percent).with_text(format!("{gib:.1}G")) };
                 Some(if percent >= 90 { WidgetView { bar: Some(Role::Error), ..view } } else { view })
             }
             "temperature" => {
                 let celsius = info.temperature?;
-                let view = WidgetView::glyph(TEMPERATURE).with_text(format!("{celsius:.0}°"));
+                let view = WidgetView { reserve: Some("100°".into()), ..WidgetView::glyph(TEMPERATURE).with_text(format!("{celsius:.0}°")) };
                 Some(if celsius >= 90.0 { view.with_color(Role::Error) } else { view })
             }
             _ => None,

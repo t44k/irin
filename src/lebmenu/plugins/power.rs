@@ -131,7 +131,7 @@ impl Plugin for Power {
             "battery" => {
                 let b = battery(cx)?;
                 let glyphs: &[&str] = if b.charging { &CHARGING } else { &BATTERY };
-                let view = WidgetView::glyph(ramp(glyphs, b.percent)).with_text(format!("{}%", b.percent));
+                let view = WidgetView::glyph(ramp(glyphs, b.percent)).with_percent(b.percent);
                 Some(if b.percent <= 15 && !b.charging { view.with_color(Role::Error) } else { view })
             }
             "power-profile" => {

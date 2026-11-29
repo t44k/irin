@@ -54,6 +54,9 @@ pub struct WidgetView {
     pub bar: Option<Role>,
     /// Drawn in a rounded box (the workspace).
     pub boxed: bool,
+    /// The text's widest likely value ("100%"): its width is kept, so changing values don't
+    /// push the widgets beside it around.
+    pub reserve: Option<String>,
 }
 
 impl WidgetView {
@@ -68,6 +71,13 @@ impl WidgetView {
 
     pub fn with_progress(mut self, percent: u8) -> WidgetView {
         self.progress = Some(percent.min(100));
+        self
+    }
+
+    /// "42%", with room kept for "100%".
+    pub fn with_percent(mut self, percent: u8) -> WidgetView {
+        self.text = Some(format!("{percent}%"));
+        self.reserve = Some("100%".into());
         self
     }
 

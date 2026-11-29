@@ -45,7 +45,7 @@ impl Plugin for Audio {
             }
             _ => return None,
         };
-        Some(WidgetView::glyph(glyph).with_progress(if muted { 0 } else { percent }).with_text(format!("{percent}%")))
+        Some(WidgetView::glyph(glyph).with_progress(if muted { 0 } else { percent }).with_percent(percent))
     }
 
     fn tiles(&self, cx: &Cx<'_>) -> Vec<Node> {

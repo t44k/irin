@@ -134,6 +134,16 @@ fn bar_width(card_width: f64) -> f64 {
     (card_width * 0.16).clamp(30.0, 70.0)
 }
 
+/// A widget's text laid out, and the width kept for it (at least its `reserve`'s).
+fn text_slot(cr: &cairo::Context, view: &WidgetView, style: &Style<'_>) -> Option<(pango::Layout, f64)> {
+    let text = view.text.as_ref()?;
+    let font = if view.boxed { &style.bold_small } else { &style.small_font };
+    let layout = layout_on(cr, font, text, None, false);
+    let reserved = view.reserve.as_ref().map_or(0.0, |r| layout_size(&layout_on(cr, font, r, None, false)).0);
+    let width = layout_size(&layout).0.max(reserved);
+    Some((layout, width))
+}
+
 /// The width a compact widget takes.
 fn widget_width(cr: &cairo::Context, view: &WidgetView, card_width: f64, style: &Style<'_>) -> f64 {
     let mut w = 0.0;
@@ -146,9 +156,8 @@ fn widget_width(cr: &cairo::Context, view: &WidgetView, card_width: f64, style: 
         w += bar_width(card_width);
         parts += 1;
     }
-    if let Some(text) = &view.text {
-        let font = if view.boxed { &style.bold_small } else { &style.small_font };
-        w += layout_size(&layout_on(cr, font, text, None, false)).0;
+    if let Some((_, slot)) = text_slot(cr, view, style) {
+        w += slot;
         parts += 1;
     }
     w += 5.0 * f64::from(parts - 1).max(0.0);
@@ -188,11 +197,11 @@ fn draw_widget(cr: &cairo::Context, x: f64, cy: f64, view: &WidgetView, card_wid
         draw_bar(cr, x, cy, w, f64::from(percent) / 100.0, colors.highlight, fill);
         x += w + 5.0;
     }
-    if let Some(text) = &view.text {
-        let font = if view.boxed { &style.bold_small } else { &style.small_font };
-        let layout = layout_on(cr, font, text, None, false);
-        let (_, th) = layout_size(&layout);
-        cr.move_to(x, cy - th / 2.0);
+    if let Some((layout, slot)) = text_slot(cr, view, style) {
+        let (tw, th) = layout_size(&layout);
+        // Numbers line up on the right of their room; a boxed label sits in the middle.
+        let dx = if view.boxed { (slot - tw) / 2.0 } else { slot - tw };
+        cr.move_to(x + dx, cy - th / 2.0);
         set_color(cr, ink);
         pangocairo::functions::show_layout(cr, &layout);
     }
