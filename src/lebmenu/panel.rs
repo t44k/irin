@@ -224,6 +224,7 @@ macro_rules! cx {
             config: &$lb.config,
             sysinfo: &$lb.sysinfo,
             levels: &$lb.lebmenu.levels,
+            services: &$lb.services_state,
             output: $output,
             widgets: &$lb.lebmenu.widgets,
         }

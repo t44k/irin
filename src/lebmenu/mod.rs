@@ -344,6 +344,7 @@ impl State {
                 match effect {
                     Effect::Action(action) => self.do_action(action, smithay::backend::input::InputTime::now()),
                     Effect::Media(action) => lb.media_action(action),
+                    Effect::Service(cmd) => lb.services.send(cmd),
                     Effect::Flash(widget) => lb.flash_widget(&widget, None),
                     Effect::OpenPage(page) => lb.open_panel(None, Some(page)),
                     Effect::ClosePanel => lb.close_panel(),
@@ -418,7 +419,8 @@ mod tests {
         let config = crate::config::Config::default();
         let sysinfo = Default::default();
         let levels = Levels::default();
-        let cx = Cx { now: chrono::Local::now(), config: &config, sysinfo: &sysinfo, levels: &levels, output: None, widgets: &[] };
+        let services = Default::default();
+        let cx = Cx { now: chrono::Local::now(), config: &config, sysinfo: &sysinfo, levels: &levels, services: &services, output: None, widgets: &[] };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));

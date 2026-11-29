@@ -51,12 +51,14 @@ mod tests {
         let config = Config::default();
         let sysinfo = Default::default();
         let levels = Levels::default();
+        let services = Default::default();
         let view = |label| {
             let cx = Cx {
                 now: chrono::Local::now(),
                 config: &config,
                 sysinfo: &sysinfo,
                 levels: &levels,
+                services: &services,
                 output: Some(OutputCx { workspace: label }),
                 widgets: &[],
             };

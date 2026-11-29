@@ -1,0 +1,103 @@
+//! What the system services report, as plain snapshots (also the fixture file format).
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChargeState {
+    #[default]
+    Unknown,
+    Charging,
+    Discharging,
+    Empty,
+    Full,
+    /// Plugged in, but not charging (e.g. held at a charge threshold).
+    NotCharging,
+}
+
+impl ChargeState {
+    /// From UPower's `State`.
+    pub fn from_upower(state: u32) -> ChargeState {
+        match state {
+            1 => ChargeState::Charging,
+            2 | 6 => ChargeState::Discharging,
+            3 => ChargeState::Empty,
+            4 => ChargeState::Full,
+            5 => ChargeState::NotCharging,
+            _ => ChargeState::Unknown,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChargeState::Unknown => "",
+            ChargeState::Charging => "Charging",
+            ChargeState::Discharging => "On battery",
+            ChargeState::Empty => "Empty",
+            ChargeState::Full => "Fully charged",
+            ChargeState::NotCharging => "Plugged in, not charging",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BatteryState {
+    pub percent: f64,
+    pub state: ChargeState,
+    /// Seconds, as UPower estimates them (0 when it doesn't know).
+    pub time_to_empty: u64,
+    pub time_to_full: u64,
+    /// Watts flowing in or out.
+    pub rate: f64,
+    /// Full capacity relative to the design capacity, in percent.
+    pub health: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProfilesState {
+    pub active: String,
+    /// In the daemon's order (power-saver, balanced, performance).
+    pub available: Vec<String>,
+    /// Why performance is held back, if it is.
+    pub degraded: String,
+}
+
+/// Everything known about the services; `None` while a service hasn't reported (or is down).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServicesState {
+    pub battery: Option<BatteryState>,
+    pub profiles: Option<ProfilesState>,
+}
+
+/// "3 h 12 min" or "45 min".
+pub fn duration_label(secs: u64) -> String {
+    let minutes = secs / 60;
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels() {
+        assert_eq!(duration_label(45_833), "12 h 43 min");
+        assert_eq!(duration_label(3600), "1 h");
+        assert_eq!(duration_label(59), "0 min");
+        assert_eq!(ChargeState::from_upower(4), ChargeState::Full);
+        let fixture: ServicesState = serde_json::from_str(
+            r#"{"battery":{"percent":73,"state":"discharging","time_to_empty":45833,"rate":4.5,"health":98.9},
+                "profiles":{"active":"balanced","available":["power-saver","balanced","performance"]}}"#,
+        )
+        .unwrap();
+        assert_eq!(fixture.battery.unwrap().state, ChargeState::Discharging);
+        assert_eq!(fixture.profiles.unwrap().available.len(), 3);
+    }
+}

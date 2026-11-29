@@ -1,0 +1,272 @@
+//! System services over D-Bus: battery (UPower) and power profiles for now.
+//!
+//! They run on one `lebedia-dbus` thread as async tasks, each supervised: when one fails it
+//! reports itself down and is restarted with a growing delay, without touching the others or
+//! the compositor. Services send whole snapshots of their state to the event loop; commands
+//! go the other way through a channel that never blocks the sender.
+//!
+//! `LEBEDIA_SERVICES` picks the mode: `dbus`, `off`, or `fixture:<file.json>` (canned state,
+//! for screenshots). Headless runs default to `off`, so a test can't change the real machine.
+
+mod profiles;
+pub mod state;
+mod upower;
+
+use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use futures_lite::FutureExt;
+use smithay::reexports::calloop::{LoopHandle, channel};
+
+use self::state::{BatteryState, ProfilesState, ServicesState};
+use crate::state::{Lebedia, State};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServicesMode {
+    Off,
+    Fixture(PathBuf),
+    Dbus,
+}
+
+impl ServicesMode {
+    /// `LEBEDIA_SERVICES`, else `off` for headless runs and D-Bus otherwise.
+    pub fn from_env(headless: bool) -> ServicesMode {
+        match std::env::var("LEBEDIA_SERVICES").ok().as_deref() {
+            Some("off") => ServicesMode::Off,
+            Some("dbus") => ServicesMode::Dbus,
+            Some(other) if other.starts_with("fixture:") => ServicesMode::Fixture(PathBuf::from(&other["fixture:".len()..])),
+            Some(other) => {
+                tracing::warn!("LEBEDIA_SERVICES={other} is not off, dbus or fixture:<file>; using the default");
+                ServicesMode::from_env_default(headless)
+            }
+            None => ServicesMode::from_env_default(headless),
+        }
+    }
+
+    fn from_env_default(headless: bool) -> ServicesMode {
+        if headless { ServicesMode::Off } else { ServicesMode::Dbus }
+    }
+}
+
+/// Requests for the services.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServiceCmd {
+    SetProfile(String),
+}
+
+/// What services report.
+#[derive(Debug, Clone)]
+pub enum ServiceEvent {
+    Battery(BatteryState),
+    Profiles(ProfilesState),
+    /// A service stopped (it's being restarted); its state is unknown meanwhile.
+    Down { service: &'static str, reason: String },
+    /// A request failed (shown in the panel).
+    Failed { what: String, error: String },
+}
+
+pub struct Services {
+    commands: Option<async_channel::Sender<ServiceCmd>>,
+    pub mode: ServicesMode,
+}
+
+impl Services {
+    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode) -> Services {
+        let (events, receiver) = channel::channel::<ServiceEvent>();
+        if let Err(err) = loop_handle.insert_source(receiver, |event, _, state| {
+            if let channel::Event::Msg(event) = event {
+                state.lebedia.service_event(event);
+            }
+        }) {
+            tracing::warn!("no services: {err}");
+            return Services { commands: None, mode: ServicesMode::Off };
+        }
+        let (commands, inbox) = async_channel::unbounded::<ServiceCmd>();
+        let spawned = match &mode {
+            ServicesMode::Off => return Services { commands: None, mode },
+            ServicesMode::Fixture(path) => {
+                let path = path.clone();
+                std::thread::Builder::new().name("lebedia-fixture".into()).spawn(move || run_fixture(&path, events, inbox))
+            }
+            ServicesMode::Dbus => std::thread::Builder::new()
+                .name("lebedia-dbus".into())
+                .spawn(move || async_io::block_on(run_dbus(events, inbox))),
+        };
+        match spawned {
+            Ok(_) => {
+                tracing::info!("services: {mode:?}");
+                Services { commands: Some(commands), mode }
+            }
+            Err(err) => {
+                tracing::warn!("no services thread: {err}");
+                Services { commands: None, mode: ServicesMode::Off }
+            }
+        }
+    }
+
+    pub fn send(&self, cmd: ServiceCmd) {
+        if let Some(commands) = &self.commands {
+            let _ = commands.try_send(cmd);
+        }
+    }
+}
+
+async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::Receiver<ServiceCmd>) {
+    let ex = async_executor::LocalExecutor::new();
+    ex.run(async {
+        let system = match zbus::Connection::system().await {
+            Ok(connection) => connection,
+            Err(err) => {
+                let _ = events.send(ServiceEvent::Down { service: "system bus", reason: err.to_string() });
+                return;
+            }
+        };
+        let (profiles_tx, profiles_rx) = async_channel::unbounded::<String>();
+        {
+            let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("upower", events.clone(), move || upower::run(system.clone(), events.clone()))).detach();
+        }
+        {
+            let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("power-profiles", events.clone(), move || {
+                profiles::run(system.clone(), events.clone(), profiles_rx.clone())
+            }))
+            .detach();
+        }
+        // Route requests to the service that handles them.
+        while let Ok(cmd) = inbox.recv().await {
+            match cmd {
+                ServiceCmd::SetProfile(profile) => {
+                    let _ = profiles_tx.send(profile).await;
+                }
+            }
+        }
+    })
+    .await;
+}
+
+/// Runs a service over and over: after a failure (or panic) it reports itself down and comes
+/// back after 1 s, 2 s, 4 s… up to a minute (reset once it has run for a minute).
+async fn supervise<F, Fut>(name: &'static str, events: channel::Sender<ServiceEvent>, mut start: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<()>>,
+{
+    let mut delay = Duration::from_secs(1);
+    loop {
+        let started = Instant::now();
+        let reason = match AssertUnwindSafe(start()).catch_unwind().await {
+            Ok(Ok(())) => "stopped".to_string(),
+            Ok(Err(err)) => format!("{err:#}"),
+            Err(_) => "panicked".to_string(),
+        };
+        tracing::debug!("service {name} down: {reason}");
+        if events.send(ServiceEvent::Down { service: name, reason }).is_err() {
+            return;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            delay = Duration::from_secs(1);
+        }
+        async_io::Timer::after(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(60));
+    }
+}
+
+/// Canned state from a JSON file; requests change it as the real services would.
+fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, inbox: async_channel::Receiver<ServiceCmd>) {
+    let state: ServicesState = match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| Ok(serde_json::from_str(&t)?)) {
+        Ok(state) => state,
+        Err(err) => {
+            tracing::warn!("services fixture {}: {err:#}", path.display());
+            return;
+        }
+    };
+    let ServicesState { battery, mut profiles } = state;
+    if let Some(battery) = battery {
+        let _ = events.send(ServiceEvent::Battery(battery));
+    }
+    if let Some(profiles) = &profiles {
+        let _ = events.send(ServiceEvent::Profiles(profiles.clone()));
+    }
+    while let Ok(cmd) = inbox.recv_blocking() {
+        match cmd {
+            ServiceCmd::SetProfile(profile) => {
+                if let Some(profiles) = &mut profiles {
+                    profiles.active = profile;
+                    let _ = events.send(ServiceEvent::Profiles(profiles.clone()));
+                }
+            }
+        }
+    }
+}
+
+impl Lebedia {
+    fn service_event(&mut self, event: ServiceEvent) {
+        let state = &mut self.services_state;
+        match event {
+            ServiceEvent::Battery(battery) => state.battery = Some(battery),
+            ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
+            ServiceEvent::Down { service, reason } => {
+                match service {
+                    "upower" => state.battery = None,
+                    "power-profiles" => state.profiles = None,
+                    _ => {}
+                }
+                tracing::info!("{service} unavailable: {reason}");
+            }
+            ServiceEvent::Failed { what, error } => self.panel_error(format!("{what}: {error}")),
+        }
+        self.refresh_menu();
+        self.refresh_panel();
+    }
+}
+
+/// Helpers for reading `GetAll` results.
+pub(crate) mod props {
+    use std::collections::HashMap;
+
+    use zbus::zvariant::{OwnedValue, Value};
+
+    pub type Props = HashMap<String, OwnedValue>;
+
+    pub fn f64(props: &Props, name: &str) -> Option<f64> {
+        match props.get(name).map(|v| &**v)? {
+            Value::F64(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn u64(props: &Props, name: &str) -> Option<u64> {
+        match props.get(name).map(|v| &**v)? {
+            Value::I64(v) => u64::try_from(*v).ok(),
+            Value::U64(v) => Some(*v),
+            Value::U32(v) => Some(u64::from(*v)),
+            Value::I32(v) => u64::try_from(*v).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn u32(props: &Props, name: &str) -> Option<u32> {
+        match props.get(name).map(|v| &**v)? {
+            Value::U32(v) => Some(*v),
+            Value::U8(v) => Some(u32::from(*v)),
+            _ => None,
+        }
+    }
+
+    pub fn bool(props: &Props, name: &str) -> Option<bool> {
+        match props.get(name).map(|v| &**v)? {
+            Value::Bool(v) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn string(props: &Props, name: &str) -> Option<String> {
+        match props.get(name).map(|v| &**v)? {
+            Value::Str(v) => Some(v.to_string()),
+            Value::ObjectPath(v) => Some(v.to_string()),
+            _ => None,
+        }
+    }
+}

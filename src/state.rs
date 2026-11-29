@@ -176,6 +176,9 @@ pub struct Lebedia {
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// The menubar and its plugins.
     pub lebmenu: crate::lebmenu::Lebmenu,
+    /// D-Bus services and what they last reported.
+    pub services: crate::services::Services,
+    pub services_state: crate::services::state::ServicesState,
     pub config_writer: crate::config::edit::ConfigWriter,
     /// Hash of the config text we wrote last, so its reload is skipped.
     pub config_echo: Option<u64>,
@@ -372,6 +375,8 @@ impl Lebedia {
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
         let locker = crate::ui::lock::Locker::new(&loop_handle);
         let media = crate::ui::media::Media::new(&loop_handle);
+        let headless = matches!(backend, Backend::Headless(_));
+        let services = crate::services::Services::start(&loop_handle, crate::services::ServicesMode::from_env(headless));
 
         Lebedia {
             config,
@@ -446,6 +451,8 @@ impl Lebedia {
             last_activity: std::time::Instant::now(),
             idle_timer: None,
             lebmenu: crate::lebmenu::Lebmenu::new(),
+            services,
+            services_state: Default::default(),
             config_writer: crate::config::edit::ConfigWriter::new(),
             config_echo: None,
             pending_effects: Vec::new(),

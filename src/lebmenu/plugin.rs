@@ -9,6 +9,8 @@ use std::time::Duration;
 use crate::config::action::MediaAction;
 use crate::config::edit::ConfigEdit;
 use crate::config::{Action, Config};
+use crate::services::ServiceCmd;
+use crate::services::state::ServicesState;
 use crate::theme::Role;
 use crate::ui::node::{Node, UiEvent};
 use crate::ui::sysinfo::SysInfo;
@@ -109,6 +111,7 @@ pub struct Cx<'a> {
     pub config: &'a Config,
     pub sysinfo: &'a SysInfo,
     pub levels: &'a Levels,
+    pub services: &'a ServicesState,
     pub output: Option<OutputCx>,
     /// Every widget of every plugin.
     pub widgets: &'a [WidgetEntry],
@@ -120,6 +123,8 @@ pub enum Effect {
     /// A compositor action, as from a bind.
     Action(Action),
     Media(MediaAction),
+    /// A request to a system service.
+    Service(ServiceCmd),
     /// Shows a widget under the clock for a moment.
     Flash(String),
     /// Opens the control center on a plugin's page.

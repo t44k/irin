@@ -7,8 +7,12 @@ description = "A small Wayland compositor built around a Stage Manager-style lay
 
 [dependencies]
 anyhow = "1"
+async-channel = "2"
+async-executor = "1"
+async-io = "2"
 cairo-rs = "0.22"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+futures-lite = "2"
 fuzzy-matcher = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 inotify = { version = "0.11", default-features = false }
@@ -26,6 +30,7 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 xcursor = "0.3"
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 zeroize = "1"
 
 [dependencies.smithay-drm-extras]

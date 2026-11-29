@@ -11,6 +11,7 @@ mod paths;
 mod protocols;
 mod render;
 mod secret;
+mod services;
 mod spawn;
 mod state;
 mod theme;
@@ -40,7 +41,7 @@ lebedia: a Wayland compositor built around a Stage Manager-style layout
 usage:
   lebedia [--backend udev|winit|headless] [--config PATH] [--autostart|--no-autostart]
           [--no-export-env]
-  lebedia msg [--json] <action>|version|windows|workspaces|outputs|focused|theme|panel|widgets
+  lebedia msg [--json] <action>|version|windows|workspaces|outputs|focused|theme|panel|widgets|services
   lebedia validate [PATH]
 
 The backend defaults to winit (nested, Mod = Alt) inside another Wayland or X11 session and to
