@@ -180,6 +180,8 @@ pub enum Action {
     PowerProfile(Option<String>),
     /// `lid open|close`: acts as if the lid moved (for testing).
     Lid(bool),
+    /// `player play-pause|play|pause|next|previous|stop`: the active media player.
+    Player(crate::services::PlayerCmd),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -405,6 +407,18 @@ impl Action {
                 "cycle" => None,
                 name => Some(name.to_string()),
             }),
+            "player" => {
+                use crate::services::PlayerCmd;
+                Action::Player(match arg(0) {
+                    Some("play-pause") | Some("toggle") => PlayerCmd::PlayPause,
+                    Some("play") => PlayerCmd::Play,
+                    Some("pause") => PlayerCmd::Pause,
+                    Some("next") => PlayerCmd::Next,
+                    Some("previous") | Some("prev") => PlayerCmd::Previous,
+                    Some("stop") => PlayerCmd::Stop,
+                    _ => bail!("`player` takes play-pause, play, pause, next, previous or stop"),
+                })
+            }
             "lid" => Action::Lid(match arg(0) {
                 Some("close") => true,
                 Some("open") => false,

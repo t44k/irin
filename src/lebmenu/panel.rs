@@ -488,12 +488,17 @@ impl Lebedia {
             radius: self.config.ui.radius,
         };
         let icons = &mut self.icons;
+        let art = &mut self.art;
         let icon_theme = self.config.ui.icon_theme.clone();
         // Images are loaded asynchronously: ask for them now, draw what's ready.
         let mut ready: HashMap<String, cairo::ImageSurface> = HashMap::new();
         collect_images(&page, &mut |src, size| {
             let px = (size * scale).round() as u32;
-            let name = src.strip_prefix("file:").map(|p| crate::paths::expand_home(p).display().to_string()).or_else(|| src.strip_prefix("icon:").map(str::to_string));
+            let name = src
+                .strip_prefix("file:")
+                .map(|p| crate::paths::expand_home(p).display().to_string())
+                .or_else(|| src.strip_prefix("icon:").map(str::to_string))
+                .or_else(|| src.strip_prefix("url:").and_then(|url| art.get(url)).map(|p| p.display().to_string()));
             if let Some(name) = name
                 && let Some(surface) = icons.get(&name, px.max(1), &icon_theme)
             {

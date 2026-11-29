@@ -344,7 +344,7 @@ impl State {
                 match effect {
                     Effect::Action(action) => self.do_action(action, smithay::backend::input::InputTime::now()),
                     Effect::Media(action) => lb.media_action(action),
-                    Effect::Service(cmd) => lb.services.send(cmd),
+                    Effect::Service(cmd) => lb.service_cmd(cmd),
                     Effect::Flash(widget) => lb.flash_widget(&widget, None),
                     Effect::OpenPage(page) => lb.open_panel(None, Some(page)),
                     Effect::ClosePanel => lb.close_panel(),

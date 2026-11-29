@@ -188,6 +188,7 @@ pub struct Lebedia {
     /// D-Bus services and what they last reported.
     pub services: crate::services::Services,
     pub services_state: crate::services::state::ServicesState,
+    pub art: crate::services::art::ArtCache,
     pub config_writer: crate::config::edit::ConfigWriter,
     /// Hash of the config text we wrote last, so its reload is skipped.
     pub config_echo: Option<u64>,
@@ -393,6 +394,7 @@ impl Lebedia {
         let media = crate::ui::media::Media::new(&loop_handle);
         let headless = matches!(backend, Backend::Headless(_));
         let real = matches!(backend, Backend::Udev(_));
+        let loop_handle_for_art = loop_handle.clone();
         let services = crate::services::Services::start(&loop_handle, crate::services::ServicesMode::from_env(headless), real);
 
         Lebedia {
@@ -475,6 +477,7 @@ impl Lebedia {
             lebmenu: crate::lebmenu::Lebmenu::new(),
             services,
             services_state: Default::default(),
+            art: crate::services::art::ArtCache::new(&loop_handle_for_art),
             config_writer: crate::config::edit::ConfigWriter::new(),
             config_echo: None,
             pending_effects: Vec::new(),

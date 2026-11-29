@@ -172,6 +172,35 @@ pub struct BluetoothState {
     pub devices: Vec<BluetoothDevice>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlaybackStatus {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayerState {
+    /// Its D-Bus name, `org.mpris.MediaPlayer2.<…>`.
+    pub bus: String,
+    pub identity: String,
+    pub status: PlaybackStatus,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub art_url: String,
+    pub track_id: String,
+    pub length_us: i64,
+    pub position_us: i64,
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_seek: bool,
+    pub can_control: bool,
+}
+
 /// Everything known about the services; `None` while a service hasn't reported (or is down).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -181,6 +210,10 @@ pub struct ServicesState {
     pub logind: Option<LogindState>,
     pub wifi: Option<WifiState>,
     pub bluetooth: Option<BluetoothState>,
+    /// Media players, as MPRIS reports them.
+    pub players: Vec<PlayerState>,
+    /// The one the controls act on: the last to start playing, or the one picked.
+    pub active_player: Option<String>,
 }
 
 /// "3 h 12 min" or "45 min".

@@ -8,8 +8,10 @@
 //! `LEBEDIA_SERVICES` picks the mode: `dbus`, `off`, or `fixture:<file.json>` (canned state,
 //! for screenshots). Headless runs default to `off`, so a test can't change the real machine.
 
+pub mod art;
 mod bluez;
 mod logind;
+mod mpris;
 mod nm;
 mod profiles;
 pub mod state;
@@ -17,6 +19,7 @@ mod upower;
 
 pub use bluez::BluetoothCmd;
 pub use logind::LogindCmd;
+pub use mpris::{MediaCmd, PlayerCmd};
 pub use nm::{WifiCmd, ssid_from_key};
 
 use std::panic::AssertUnwindSafe;
@@ -26,7 +29,7 @@ use std::time::{Duration, Instant};
 use futures_lite::FutureExt;
 use smithay::reexports::calloop::{LoopHandle, channel};
 
-use self::state::{BatteryState, BluetoothState, LogindState, ProfilesState, ServicesState, WifiState};
+use self::state::{BatteryState, BluetoothState, LogindState, PlayerState, ProfilesState, ServicesState, WifiState};
 use crate::state::{Lebedia, State};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +66,7 @@ pub enum ServiceCmd {
     Logind(LogindCmd),
     Wifi(WifiCmd),
     Bluetooth(BluetoothCmd),
+    Media(MediaCmd),
 }
 
 /// What services report.
@@ -73,6 +77,7 @@ pub enum ServiceEvent {
     Logind(LogindState),
     Wifi(WifiState),
     Bluetooth(BluetoothState),
+    Players(Vec<PlayerState>),
     /// The machine is about to sleep (`true`) or just woke up.
     PrepareForSleep(bool),
     /// `loginctl lock-session`.
@@ -144,6 +149,17 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
         let (logind_tx, logind_rx) = async_channel::unbounded::<LogindCmd>();
         let (wifi_tx, wifi_rx) = async_channel::unbounded::<WifiCmd>();
         let (bluetooth_tx, bluetooth_rx) = async_channel::unbounded::<BluetoothCmd>();
+        let (media_tx, media_rx) = async_channel::unbounded::<MediaCmd>();
+        match zbus::Connection::session().await {
+            Ok(session) => {
+                let events = events.clone();
+                ex.spawn(supervise("mpris", events.clone(), move || mpris::run(session.clone(), events.clone(), media_rx.clone())))
+                    .detach();
+            }
+            Err(err) => {
+                let _ = events.send(ServiceEvent::Down { service: "mpris", reason: format!("no session bus: {err}") });
+            }
+        }
         {
             let (system, events) = (system.clone(), events.clone());
             ex.spawn(supervise("bluez", events.clone(), move || bluez::run(system.clone(), events.clone(), bluetooth_rx.clone())))
@@ -187,6 +203,9 @@ async fn run_dbus(events: channel::Sender<ServiceEvent>, inbox: async_channel::R
                 ServiceCmd::Bluetooth(cmd) => {
                     let _ = bluetooth_tx.send(cmd).await;
                 }
+                ServiceCmd::Media(cmd) => {
+                    let _ = media_tx.send(cmd).await;
+                }
             }
         }
     })
@@ -229,7 +248,10 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth } = state;
+    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, .. } = state;
+    if !players.is_empty() {
+        let _ = events.send(ServiceEvent::Players(players.clone()));
+    }
     if let Some(bluetooth) = &bluetooth {
         let _ = events.send(ServiceEvent::Bluetooth(bluetooth.clone()));
     }
@@ -295,11 +317,61 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                 }
                 let _ = events.send(ServiceEvent::Bluetooth(bt.clone()));
             }
+            ServiceCmd::Media(MediaCmd::Player { bus, cmd }) => {
+                use self::state::PlaybackStatus as S;
+                if let Some(player) = players.iter_mut().find(|p| p.bus == bus) {
+                    player.status = match (cmd, player.status) {
+                        (PlayerCmd::PlayPause, S::Playing) | (PlayerCmd::Pause, _) => S::Paused,
+                        (PlayerCmd::PlayPause, _) | (PlayerCmd::Play, _) => S::Playing,
+                        (PlayerCmd::Stop, _) => S::Stopped,
+                        (_, status) => status,
+                    };
+                }
+                let _ = events.send(ServiceEvent::Players(players.clone()));
+            }
+            ServiceCmd::Media(MediaCmd::Poll(_) | MediaCmd::Choose(_)) => {}
         }
     }
 }
 
 impl Lebedia {
+    /// New player states: a player that starts playing becomes the active one.
+    fn players_changed(&mut self, players: Vec<PlayerState>) {
+        use self::state::PlaybackStatus;
+        let state = &mut self.services_state;
+        let started = players.iter().find(|p| {
+            p.status == PlaybackStatus::Playing
+                && !state.players.iter().any(|old| old.bus == p.bus && old.status == PlaybackStatus::Playing)
+        });
+        let active_gone = state.active_player.as_ref().is_none_or(|bus| !players.iter().any(|p| p.bus == *bus));
+        if let Some(player) = started {
+            state.active_player = Some(player.bus.clone());
+        } else if active_gone {
+            let playing = players.iter().find(|p| p.status == PlaybackStatus::Playing);
+            state.active_player = playing.or(players.first()).map(|p| p.bus.clone());
+        }
+        state.players = players;
+    }
+
+    /// A request from a plugin: most go to the services thread.
+    pub fn service_cmd(&mut self, cmd: ServiceCmd) {
+        match cmd {
+            ServiceCmd::Media(MediaCmd::Choose(bus)) => {
+                self.services_state.active_player = Some(bus);
+                self.refresh_menu();
+                self.refresh_panel();
+            }
+            other => self.services.send(other),
+        }
+    }
+
+    /// Sends a player command to the active player.
+    pub fn player_cmd(&mut self, cmd: PlayerCmd) {
+        if let Some(bus) = self.services_state.active_player.clone() {
+            self.services.send(ServiceCmd::Media(MediaCmd::Player { bus, cmd }));
+        }
+    }
+
     fn service_event(&mut self, event: ServiceEvent) {
         let state = &mut self.services_state;
         match event {
@@ -307,6 +379,7 @@ impl Lebedia {
             ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
             ServiceEvent::Wifi(wifi) => state.wifi = Some(wifi),
             ServiceEvent::Bluetooth(bluetooth) => state.bluetooth = Some(bluetooth),
+            ServiceEvent::Players(players) => self.players_changed(players),
             ServiceEvent::Logind(logind) => {
                 state.logind = Some(logind);
                 // A (re)started logind service holds nothing yet.
@@ -323,6 +396,7 @@ impl Lebedia {
                     "logind" => state.logind = None,
                     "networkmanager" => state.wifi = None,
                     "bluez" => state.bluetooth = None,
+                    "mpris" => state.players.clear(),
                     _ => {}
                 }
                 tracing::info!("{service} unavailable: {reason}");

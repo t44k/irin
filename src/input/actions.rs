@@ -18,6 +18,7 @@ impl State {
                 | Action::Media(_)
                 | Action::Quit
                 | Action::Lid(_)
+                | Action::Player(_)
                 | Action::Session(SessionAction::Suspend | SessionAction::Reboot | SessionAction::PowerOff)
         );
         if lb.is_locked() && !allowed_locked {
@@ -134,6 +135,7 @@ impl State {
             }
             Action::Session(action) => lb.session_action(action),
             Action::Lid(closed) => self.on_lid(closed),
+            Action::Player(cmd) => lb.player_cmd(cmd),
             Action::PowerProfile(profile) => {
                 let profile = profile.or_else(|| {
                     let profiles = lb.services_state.profiles.as_ref()?;
