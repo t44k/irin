@@ -5,9 +5,10 @@ Stage Manager-style layout (the *command center*). Windows live in **sets**: the
 tiled on the stage (dwindle, with tab groups), and every set has a live, cover-flow tilted
 preview in a strip on the left that always ends with an empty set. lebedia draws its own
 shell: **lebmenu**, a menubar card above the strip whose widgets come from plugins, with a
-control center under it (session buttons, power, Wi-Fi, Bluetooth, media, weather, settings);
-**leblaunch** (the app launcher); a lock screen; the wallpaper; and colors taken from the
-wallpaper or the desktop's accent. Shells such as [noctalia](https://github.com/noctalia-dev/noctalia)
+toolbar folding out under it on hover, notification pop-ups, and a control center (session
+buttons, power, Wi-Fi, Bluetooth, media, weather, notifications, settings); **leblaunch** (the
+app launcher); a lock screen (password or fingerprint); the wallpaper; and colors taken from
+the wallpaper or the desktop's accent. Shells such as [noctalia](https://github.com/noctalia-dev/noctalia)
 still work through the usual protocols.
 
 ## Status
@@ -16,6 +17,11 @@ still work through the usual protocols.
 |---|---|
 | Sets on the stage: dwindle tiling, tab groups with tab bars, the always-visible strip of composed set previews with an empty slot, click to stage a set or a window | done, unit-tested, verified visually (headless) |
 | lebmenu: plugin widgets in two lanes, temporary widgets, the workspace indicator; the control center with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media, weather and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| lebmenu's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) and steady widget widths | done, verified headless |
+| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page, do not disturb | done, verified headless over a private bus with notify-send |
+| Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent); Wi-Fi scanning | done; pairing to be confirmed on hardware |
+| Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
+| Blur behind special workspaces (dual Kawase) | done |
 | External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, lebmenu, the launcher, tab bars and the lock screen | done |
 | Power: idle lock/screen-off/sleep, keep-awake levels, the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
@@ -25,7 +31,7 @@ still work through the usual protocols.
 | Rounded corners and borders, animations (window moves, strip↔stage morphs, slot moves, workspace and scratchpad slides) | done |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
 | XWayland | through `xwayland-satellite` when installed |
-| More tiling algorithms (master, columns), notifications, a polkit agent, Bluetooth PIN pairing | planned |
+| More tiling algorithms (master, columns), a polkit agent | planned |
 
 ## Build and run
 
@@ -57,9 +63,11 @@ Actions:
   (pages: home, power, wifi, bluetooth, media, weather, settings, external plugin ids),
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
-  `weather <refresh|place <name>>`, `plugin <id> <args…>`.
+  `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|
+  clear|dismiss [id]|invoke <id> [action]|take-over>`.
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
+- **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
 - **Windows and workspaces:** `spawn <cmd>`, `close`, `quit`, `reload`, `fullscreen`,
   `maximize`, `toggle-floating`, `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-special [name]`, `move-to-special [name]`, `focus-output <dir|next|name>`,
@@ -107,17 +115,20 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
 - `src/wm/`: windows, workspaces, outputs, set actions and the redraw state machine.
 - `src/render/`: element collection, thumbnails (offscreen copies with mipmaps, re-rendered
   only on commit and at most `thumbnail_fps`), rounded clipping, borders, animations, the
-  wallpaper.
+  wallpaper, and the blur behind special workspaces (`blur.rs`: an offscreen copy redrawn on
+  damage, dual-Kawase pixel shaders).
 - `src/ui/`: cairo/pango drawing into textures that redraw only when their content changes:
   tab bars, leblaunch (`.desktop` index, icon themes, fuzzy ranking), the lock screen (PAM on a
   worker thread), the media actions, and `node/`, the declarative toolkit plugin pages are made
   of (layout, drawing, hit regions).
-- `src/lebmenu/`: the menubar, the control center panel, the plugin interface, the built-in
-  plugins and the host for external ones.
-- `src/services/`: D-Bus services (UPower, power profiles, logind, NetworkManager, BlueZ,
-  MPRIS) as supervised tasks on one thread, sending snapshots to the event loop; weather and
-  album art through curl on workers. `LEBEDIA_SERVICES=off|dbus|fixture:<json>` (headless runs
-  default to off, so tests can't act on the machine).
+- `src/lebmenu/`: the menubar (with its toolbar and the notification pop-ups, `popups.rs`), the
+  control center panel, the plugin interface, the built-in plugins and the host for external
+  ones.
+- `src/services/`: D-Bus services (UPower, power profiles, logind, NetworkManager, BlueZ with a
+  pairing agent, MPRIS, fprintd, and the notification server) as supervised tasks on one
+  thread, sending snapshots to the event loop; weather and album art through curl on workers. `LEBEDIA_SERVICES=off|dbus|fixture:<json>` (headless runs
+  default to off, so tests can't act on the machine); `LEBEDIA_NOTIFICATIONS=dbus` runs the
+  notification server alone, for tests in a private bus (`dbus-run-session`).
 - `src/power/`: idle stages, keep-awake, the lid, lock before sleep.
 - `src/theme/`: Material color roles, palettes generated from the wallpaper or an accent
   (material-colors), cached for the next start.

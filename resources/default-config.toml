@@ -84,6 +84,7 @@ border_width = 2
 # inactive_border = "outline_variant"
 corner_radius = 10
 dim_special = 0.3
+special_blur = 5              # blur behind special workspaces: passes, 0 = none
 background = "#121216"
 
 # The wallpaper: png, jpeg or webp; mode is fill, fit, center, stretch or tile.
@@ -115,17 +116,30 @@ icon_theme = "breeze-dark"   # for the launcher
 
 # lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins.
 # Built in: workspace, cpu, memory, temperature, battery, power-profile, keep-awake, wifi,
-# bluetooth, media, weather, volume, mic, brightness, launcher; external plugins add
-# `<plugin>:<widget>`. Widgets in `temporary` show under the clock for a moment when they
-# change. Clicking one opens its page in the control center; Settings rearranges them.
+# bluetooth, media, weather, volume, mic, brightness, launcher, notifications; external
+# plugins add `<plugin>:<widget>`. Widgets in `temporary` show under the clock for a moment
+# when they change. Clicking one opens its page in the control center; Settings rearranges
+# them. Notifications pop up under the card, and while the pointer is on it the toolbar folds
+# out along its bottom: launcher, screenshot, wifi, bluetooth, keep-awake, notifications,
+# dnd, settings, power, lock (and `<plugin>:<tool>`).
 [menu]
 enabled = true
 height = 64
 clock_format = "%H:%M"     # strftime
 date_format = "%a %d %b"
 top = ["workspace", "keep-awake", "cpu"]
-bottom = ["bluetooth", "wifi", "battery"]
+bottom = ["notifications", "bluetooth", "wifi", "battery"]
 temporary = ["volume", "mic", "brightness", "media"]
+toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "settings", "power"]
+
+# Desktop notifications. lebedia never takes them from another server (noctalia, mako): it
+# waits for that one to quit, or the notifications page's Take over asks it to let go.
+[notifications]
+enabled = true
+take_over = false
+max_popups = 3      # under the menubar at once; the rest wait ("+2 more")
+timeout = 6         # seconds, when the app doesn't say; critical ones stay
+history = 100
 
 # Plugins: built-in ones take their settings here, external ones are any program speaking
 # JSON lines (see docs/plugins.md).
@@ -139,6 +153,7 @@ temporary = ["volume", "mic", "brightness", "media"]
 # ext-session-lock keep working.
 [lock]
 pam_service = "login"
+fingerprint = true          # an enrolled finger unlocks too (fprintd), while the screen is on
 
 # When you're away, in seconds without input (0 = never). The power page changes these.
 # keep_awake is the level at startup (off, monitors, machine or lid); the power page and
