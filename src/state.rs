@@ -86,6 +86,8 @@ pub enum LockState {
     /// Waiting until every output has shown a locked frame before confirming.
     Locking(SessionLocker),
     Locked,
+    /// Locked with the built-in lock screen.
+    Internal,
 }
 
 pub struct Lebedia {
@@ -163,6 +165,9 @@ pub struct Lebedia {
     pub sysinfo: crate::ui::sysinfo::SysInfo,
     pub launcher: crate::ui::launcher::Launcher,
     pub icons: crate::ui::icons::IconCache,
+    pub locker: crate::ui::lock::Locker,
+    /// The last input event, for the idle timeouts.
+    pub last_activity: std::time::Instant,
     /// A value that just changed, shown in lebmenu until the instant.
     pub osd: Option<(crate::ui::lebmenu::Osd, std::time::Instant)>,
     /// What lebmenu showed last (to redraw only on change).
@@ -346,6 +351,8 @@ impl Lebedia {
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
         crate::ui::lebmenu::start(&loop_handle);
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
+        let locker = crate::ui::lock::Locker::new(&loop_handle);
+        crate::ui::lock::start_idle_timer(&loop_handle);
 
         Lebedia {
             config,
@@ -413,6 +420,8 @@ impl Lebedia {
             sysinfo: Default::default(),
             launcher: Default::default(),
             icons,
+            locker,
+            last_activity: std::time::Instant::now(),
             osd: None,
             menu_shown: None,
             animations: Animations::default(),

@@ -53,6 +53,7 @@ impl State {
         );
         if is_activity {
             self.lebedia.idle_notifier_state.notify_activity(&self.lebedia.seat);
+            self.lebedia.last_activity = std::time::Instant::now();
             self.wake_monitors();
         }
 

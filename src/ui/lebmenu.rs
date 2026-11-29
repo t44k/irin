@@ -243,6 +243,10 @@ impl crate::state::Lebedia {
             self.osd = None;
         }
         self.refresh_menu();
+        if self.is_internally_locked() {
+            // The lock screen shows the time too.
+            self.queue_redraw_all();
+        }
 
         let now = chrono::Local::now();
         let into_minute =

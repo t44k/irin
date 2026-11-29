@@ -151,6 +151,8 @@ pub enum Action {
     MoveToOutput(OutputTarget),
     SendShortcut(Shortcut),
     Dpms(Toggle),
+    /// Locks the session with the built-in lock screen.
+    Lock,
     /// leblaunch: `launcher [toggle|open|close|type <text>]`.
     Launcher(crate::ui::launcher::LauncherCmd),
     /// Interactive move of the window under the pointer (mouse binds only).
@@ -302,6 +304,10 @@ impl Action {
                 other => bail!("unknown shortcut `{other}` (copy, cut or paste)"),
             }),
             "dpms" => Action::Dpms(Toggle::parse(arg(0))?),
+            "lock" => {
+                no_args()?;
+                Action::Lock
+            }
             "launcher" => {
                 use crate::ui::launcher::LauncherCmd;
                 Action::Launcher(match arg(0) {

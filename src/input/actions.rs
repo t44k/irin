@@ -110,6 +110,7 @@ impl State {
                 }
             }
             Action::Launcher(cmd) => lb.launcher_cmd(cmd),
+            Action::Lock => lb.lock_now(),
             Action::MoveWindow | Action::ResizeWindow => (),
         }
         self.apply_pending_focus();

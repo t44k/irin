@@ -29,6 +29,7 @@ pub struct Config {
     pub background: BackgroundConfig,
     pub ui: UiConfig,
     pub menu: MenuConfig,
+    pub lock: LockConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
     pub xwayland: Xwayland,
@@ -55,6 +56,7 @@ impl Default for Config {
             background: BackgroundConfig::default(),
             ui: UiConfig::default(),
             menu: MenuConfig::default(),
+            lock: LockConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
             xwayland: Xwayland::default(),
@@ -419,6 +421,24 @@ impl Default for UiConfig {
             radius: 12.0,
             icon_theme: "breeze-dark".into(),
         }
+    }
+}
+
+/// The built-in lock screen and the idle timeouts.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockConfig {
+    /// PAM service that checks the password.
+    pub pam_service: String,
+    /// Seconds without input before locking; 0 turns it off.
+    pub idle_timeout: u64,
+    /// Seconds without input before turning the monitors off; 0 turns it off.
+    pub dpms_timeout: u64,
+}
+
+impl Default for LockConfig {
+    fn default() -> Self {
+        LockConfig { pam_service: "login".into(), idle_timeout: 0, dpms_timeout: 0 }
     }
 }
 

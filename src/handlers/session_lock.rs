@@ -14,6 +14,11 @@ impl SessionLockHandler for State {
     fn lock(&mut self, confirmation: SessionLocker) {
         let lb = &mut self.lebedia;
         tracing::info!("locking session");
+        if lb.is_internally_locked() {
+            // The built-in lock screen is up; dropping the locker tells the client it's finished.
+            tracing::info!("already locked by the built-in lock screen");
+            return;
+        }
         if matches!(lb.lock, LockState::Locked) {
             // A new locker replacing one that died: the screen is already locked.
             confirmation.lock();

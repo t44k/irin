@@ -100,6 +100,10 @@ impl Lebedia {
 
         self.cursor_elements(renderer, output, scale, &mut elements);
 
+        if self.is_internally_locked() {
+            self.lock_screen_elements(renderer, output, scale, &mut elements);
+            return elements;
+        }
         if self.is_locked() {
             let lock = self.output_state(output).and_then(|o| o.lock_surface.clone());
             if let Some(lock) = lock {

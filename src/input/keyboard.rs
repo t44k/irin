@@ -152,6 +152,7 @@ impl Lebedia {
         let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
             return FilterResult::Forward;
         };
+        let held = mods.ctrl || mods.alt || mods.logo;
         let mods = Mods::from_state(mods);
         let locked = self.is_locked();
         let inhibited = !locked && self.shortcuts_inhibited();
@@ -167,6 +168,12 @@ impl Lebedia {
                 action: bind.action.clone(),
                 repeat: bind.repeat,
             }));
+        }
+        // Everything else typed on the built-in lock screen goes to its password field.
+        if self.is_internally_locked() {
+            self.suppressed_keys.insert(keycode);
+            self.lock_key(handle.modified_sym(), held);
+            return FilterResult::Intercept(None);
         }
         FilterResult::Forward
     }

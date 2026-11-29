@@ -111,6 +111,13 @@ height = 64
 clock_format = "%H:%M"     # strftime
 date_format = "%a %d %b"
 
+# The built-in lock screen (Mod+Shift+L, `lebedia msg lock`) and idle timeouts in
+# seconds (0 = off). Lockers that use ext-session-lock keep working.
+[lock]
+pam_service = "login"
+idle_timeout = 0      # lock after this long without input
+dpms_timeout = 0      # turn the monitors off after this long
+
 [animations]
 enabled = true
 windows = { curve = "easy", ms = 150 }
@@ -159,7 +166,7 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 
 # noctalia
 "Mod+Space" = "launcher"
-"Mod+Shift+L" = "spawn noctalia msg session lock"
+"Mod+Shift+L" = "lock"
 "Mod+Shift+X" = "spawn noctalia msg panel-toggle control-center"
 "Mod+Shift+V" = "spawn noctalia msg panel-toggle clipboard"
 "Print" = "spawn noctalia msg screenshot-region"
