@@ -127,6 +127,9 @@ impl Lebedia {
         if let Some(launcher) = self.launcher_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(launcher));
         }
+        if let Some(panel) = self.panel_element(renderer, output, scale) {
+            elements.push(OutputElements::Ui(panel));
+        }
 
         self.update_thumbnails(renderer, output, scale);
 

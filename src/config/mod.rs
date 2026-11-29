@@ -1,6 +1,7 @@
 //! `~/.config/lebedia/config.toml`.
 
 pub mod action;
+pub mod edit;
 pub mod keys;
 
 use std::collections::BTreeMap;
@@ -32,6 +33,7 @@ pub struct Config {
     pub theme: ThemeConfig,
     pub ui: UiConfig,
     pub menu: MenuConfig,
+    pub panel: PanelConfig,
     pub lock: LockConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
@@ -60,6 +62,7 @@ impl Default for Config {
             theme: ThemeConfig::default(),
             ui: UiConfig::default(),
             menu: MenuConfig::default(),
+            panel: PanelConfig::default(),
             lock: LockConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
@@ -435,6 +438,21 @@ impl Default for UiConfig {
             radius: 12.0,
             icon_theme: "breeze-dark".into(),
         }
+    }
+}
+
+/// The control center under lebmenu.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelConfig {
+    /// Logical pixels (at least as wide as the menubar card).
+    pub width: f64,
+    pub max_height: f64,
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        PanelConfig { width: 460.0, max_height: 680.0 }
     }
 }
 

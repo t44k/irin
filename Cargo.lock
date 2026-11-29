@@ -1140,6 +1140,7 @@ dependencies = [
  "smithay",
  "smithay-drm-extras",
  "toml",
+ "toml_edit",
  "tracing",
  "tracing-subscriber",
  "xcursor",
@@ -2438,6 +2439,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

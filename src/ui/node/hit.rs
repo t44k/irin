@@ -49,7 +49,10 @@ pub struct Scrollable {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Regions {
+    /// What can be clicked now: cut to the scroll viewports, hidden ones left out.
     pub regions: Vec<Region>,
+    /// Every region at its full size, scrolled out of sight or not (keyboard and scripts).
+    pub all: Vec<Region>,
     pub scrollables: Vec<Scrollable>,
 }
 
@@ -60,7 +63,7 @@ impl Regions {
     }
 
     pub fn by_key(&self, key: &str) -> Option<&Region> {
-        self.regions.iter().find(|r| r.target.key() == key)
+        self.all.iter().find(|r| r.target.key() == key)
     }
 
     /// The innermost scrollable area under the point.
@@ -77,6 +80,7 @@ pub fn regions(laid: &Laid<'_>) -> Regions {
 }
 
 fn push(out: &mut Regions, clip: Option<Bounds>, bounds: Bounds, target: Target, enabled: bool) {
+    out.all.push(Region { bounds, target: target.clone(), enabled });
     let bounds = match clip {
         Some(clip) => match bounds.intersect(&clip) {
             Some(b) => b,

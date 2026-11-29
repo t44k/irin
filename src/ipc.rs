@@ -232,6 +232,8 @@ impl State {
                     },
                 })
             }
+            Some("panel") => json!({ "ok": true, "panel": lb.panel_snapshot() }),
+            Some("widgets") => json!({ "ok": true, "widgets": lb.widget_list() }),
             Some("focused") => {
                 let w = lb.focused_window().and_then(|id| lb.window(id));
                 json!({ "ok": true, "window": w.map(|w| json!({ "id": w.id.0, "app_id": w.app_id, "title": w.title })) })
@@ -265,7 +267,7 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
     true
 }
 
-const QUERIES: &[&str] = &["version", "windows", "workspaces", "outputs", "focused", "theme", "event-stream"];
+const QUERIES: &[&str] = &["version", "windows", "workspaces", "outputs", "focused", "theme", "panel", "widgets", "event-stream"];
 
 impl crate::state::Lebedia {
     /// Compact state for event-stream subscribers.

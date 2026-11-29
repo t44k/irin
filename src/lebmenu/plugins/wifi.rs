@@ -16,6 +16,7 @@ impl Wifi {
                 id: "wifi".into(),
                 title: "Wi-Fi".into(),
                 glyph: "\u{f0928}".into(),
+                page: false,
                 widgets: vec![WidgetSpec::new("wifi", "Wi-Fi signal")],
             },
         }

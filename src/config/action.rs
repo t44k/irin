@@ -104,6 +104,11 @@ pub enum MediaAction {
     VolumeMute,
     MicMute,
     Brightness(i32),
+    /// Absolute levels in percent (the panel's sliders).
+    SetVolume(u8),
+    SetBrightness(u8),
+    /// Reads the current levels without showing them.
+    Read,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +170,8 @@ pub enum Action {
     Media(MediaAction),
     /// leblaunch: `launcher [toggle|open|close|type <text>]`.
     Launcher(crate::ui::launcher::LauncherCmd),
+    /// The control center: `menu [toggle|open|close] [page]`, `menu press <region>`, `menu type <text>`.
+    Menu(crate::lebmenu::panel::MenuCmd),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -324,7 +331,16 @@ impl Action {
                         },
                     }
                 };
+                let level = || -> anyhow::Result<u8> {
+                    let n = arg(1).context("expected a level in percent")?;
+                    match n.trim_end_matches('%').parse::<u8>() {
+                        Ok(n) if n <= 100 => Ok(n),
+                        _ => bail!("bad level `{n}` (0 to 100)"),
+                    }
+                };
                 Action::Media(match (verb, arg(0)) {
+                    ("volume", Some("set")) => MediaAction::SetVolume(level()?),
+                    ("brightness", Some("set")) => MediaAction::SetBrightness(level()?),
                     ("volume", Some("up")) => MediaAction::Volume(step(1)?),
                     ("volume", Some("down")) => MediaAction::Volume(-step(1)?),
                     ("volume", Some("mute")) => MediaAction::VolumeMute,
@@ -332,8 +348,8 @@ impl Action {
                     ("brightness", Some("down")) => MediaAction::Brightness(-step(1)?),
                     ("mic-mute", None) => MediaAction::MicMute,
                     ("mic-mute", Some(_)) => bail!("`mic-mute` takes no arguments"),
-                    ("volume", _) => bail!("`volume` takes up [step], down [step] or mute"),
-                    _ => bail!("`brightness` takes up [step] or down [step]"),
+                    ("volume", _) => bail!("`volume` takes up [step], down [step], set <percent> or mute"),
+                    _ => bail!("`brightness` takes up [step], down [step] or set <percent>"),
                 })
             }
             "lock" => {
@@ -348,6 +364,20 @@ impl Action {
                     Some("close") => LauncherCmd::Close,
                     Some("type") => LauncherCmd::Type(rest["type".len()..].trim_start().to_string()),
                     Some(other) => bail!("unknown launcher command `{other}` (toggle, open, close, type <text>)"),
+                })
+            }
+            "menu" => {
+                use crate::lebmenu::panel::MenuCmd;
+                let page = || arg(1).map(str::to_string);
+                Action::Menu(match arg(0) {
+                    None => MenuCmd::Toggle(None),
+                    Some("toggle") => MenuCmd::Toggle(page()),
+                    Some("open") => MenuCmd::Open(page()),
+                    Some("close") => MenuCmd::Close,
+                    Some("press") => MenuCmd::Press(arg(1).context("`menu press` needs a region, see `lebedia msg panel`")?.to_string()),
+                    Some("type") => MenuCmd::Type(rest["type".len()..].trim_start().to_string()),
+                    // `menu wifi` opens that page.
+                    Some(page) => MenuCmd::Toggle(Some(page.to_string())),
                 })
             }
             "move-window" => Action::MoveWindow,
@@ -412,12 +442,24 @@ mod tests {
     }
 
     #[test]
+    fn parses_menu_actions() {
+        use crate::lebmenu::panel::MenuCmd;
+        assert_eq!(Action::parse("menu").unwrap(), Action::Menu(MenuCmd::Toggle(None)));
+        assert_eq!(Action::parse("menu open settings").unwrap(), Action::Menu(MenuCmd::Open(Some("settings".into()))));
+        assert_eq!(Action::parse("menu wifi").unwrap(), Action::Menu(MenuCmd::Toggle(Some("wifi".into()))));
+        assert_eq!(Action::parse("menu press button:home/lock").unwrap(), Action::Menu(MenuCmd::Press("button:home/lock".into())));
+        assert!(Action::parse("menu press").is_err());
+    }
+
+    #[test]
     fn parses_media_actions() {
         assert_eq!(Action::parse("volume up").unwrap(), Action::Media(MediaAction::Volume(5)));
         assert_eq!(Action::parse("volume down 2").unwrap(), Action::Media(MediaAction::Volume(-2)));
         assert_eq!(Action::parse("volume mute").unwrap(), Action::Media(MediaAction::VolumeMute));
         assert_eq!(Action::parse("brightness up 10%").unwrap(), Action::Media(MediaAction::Brightness(10)));
         assert_eq!(Action::parse("mic-mute").unwrap(), Action::Media(MediaAction::MicMute));
+        assert_eq!(Action::parse("volume set 40%").unwrap(), Action::Media(MediaAction::SetVolume(40)));
+        assert!(Action::parse("brightness set 101").is_err());
         assert!(Action::parse("volume loud").is_err());
         assert!(Action::parse("brightness up 0").is_err());
     }

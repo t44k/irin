@@ -15,6 +15,7 @@ impl Workspace {
                 id: "workspace".into(),
                 title: "Workspace".into(),
                 glyph: "\u{f0570}".into(),
+                page: false,
                 widgets: vec![WidgetSpec { per_output: true, ..WidgetSpec::new("workspace", "Workspace") }],
             },
         }
@@ -56,7 +57,8 @@ mod tests {
                 config: &config,
                 sysinfo: &sysinfo,
                 levels: &levels,
-                output: Some(OutputCx { name: "eDP-1", workspace: label }),
+                output: Some(OutputCx { workspace: label }),
+                widgets: &[],
             };
             Workspace::new().widget("workspace", &cx).unwrap()
         };

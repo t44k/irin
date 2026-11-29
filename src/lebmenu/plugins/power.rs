@@ -24,6 +24,7 @@ impl Power {
                 id: "power".into(),
                 title: "Power".into(),
                 glyph: "\u{f0079}".into(),
+                page: false,
                 widgets: vec![WidgetSpec::new("battery", "Battery")],
             },
         }

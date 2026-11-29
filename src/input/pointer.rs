@@ -32,6 +32,8 @@ pub enum PointerHit {
     Menu,
     /// The launcher panel.
     Launcher,
+    /// The control center (or a slider in it being dragged).
+    Panel,
     /// The dimmed area around a shown special workspace.
     Blocked,
     Nothing,
@@ -74,6 +76,9 @@ impl Lebedia {
 
         if self.launcher_hit(pos).is_some() {
             return PointerHit::Launcher;
+        }
+        if self.panel_hit(pos) || self.lebmenu.panel.dragging() {
+            return PointerHit::Panel;
         }
 
         let layers = layer_map_for_output(&output);
@@ -294,6 +299,10 @@ impl State {
         if self.lebedia.launcher.output.is_some() {
             self.lebedia.launcher_hover(pos);
         }
+        if self.lebedia.lebmenu.panel.is_open() {
+            self.lebedia.panel_motion(pos);
+            self.run_effects();
+        }
         pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });
         pointer.frame(self);
 
@@ -336,12 +345,24 @@ impl State {
         let serial = SERIAL_COUNTER.next_serial();
         let pos = pointer.current_location();
 
+        if state == ButtonState::Released && self.lebedia.lebmenu.panel.is_open() {
+            self.lebedia.panel_release(pos);
+            self.run_effects();
+        }
         if state == ButtonState::Released && self.lebedia.swallowed_button == Some(button) {
             self.lebedia.swallowed_button = None;
             return;
         }
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            // The control center is modal too: a click outside closes it.
+            if self.lebedia.lebmenu.panel.is_open() {
+                self.lebedia.panel_press(pos);
+                self.lebedia.swallowed_button = Some(button);
+                self.run_effects();
+                self.apply_pending_focus();
+                return;
+            }
             // The launcher is modal: a click picks a result or, outside, closes it.
             if self.lebedia.launcher.output.is_some() {
                 self.lebedia.launcher_click(pos);
@@ -467,6 +488,11 @@ impl State {
         let pos = self.lebedia.pointer_location();
         if self.lebedia.launcher_hit(pos).is_some() {
             self.lebedia.launcher_axis(vertical * factor);
+            return;
+        }
+        if self.lebedia.panel_hit(pos) {
+            self.lebedia.panel_axis(pos, vertical * factor);
+            self.run_effects();
             return;
         }
 

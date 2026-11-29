@@ -110,6 +110,10 @@ impl State {
                 }
             }
             Action::Launcher(cmd) => lb.launcher_cmd(cmd),
+            Action::Menu(cmd) => {
+                lb.menu_cmd(cmd);
+                self.run_effects();
+            }
             Action::Lock => lb.lock_now(),
             Action::Media(action) => lb.media_action(action),
             Action::MoveWindow | Action::ResizeWindow => (),

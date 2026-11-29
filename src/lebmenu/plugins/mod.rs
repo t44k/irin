@@ -3,8 +3,10 @@
 mod audio;
 mod clock;
 mod display;
+mod home;
 mod launcher;
 mod power;
+mod settings;
 mod system;
 mod wifi;
 mod workspace;
@@ -14,6 +16,7 @@ use super::plugin::Plugin;
 /// One of each, in tab order.
 pub fn builtin() -> Vec<Box<dyn Plugin>> {
     vec![
+        Box::new(home::Home::new()),
         Box::new(clock::Clock::new()),
         Box::new(workspace::Workspace::new()),
         Box::new(power::Power::new()),
@@ -22,6 +25,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(display::Display::new()),
         Box::new(system::System::new()),
         Box::new(launcher::Launcher::new()),
+        Box::new(settings::Settings::new()),
     ]
 }
 

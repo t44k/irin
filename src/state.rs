@@ -176,8 +176,11 @@ pub struct Lebedia {
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     /// The menubar and its plugins.
     pub lebmenu: crate::lebmenu::Lebmenu,
-    /// What plugins asked for, carried out where `&mut State` is around.
-    pub pending_effects: Vec<crate::lebmenu::plugin::Effect>,
+    pub config_writer: crate::config::edit::ConfigWriter,
+    /// Hash of the config text we wrote last, so its reload is skipped.
+    pub config_echo: Option<u64>,
+    /// What plugins asked for (and which plugin), carried out where `&mut State` is around.
+    pub pending_effects: Vec<(Option<usize>, crate::lebmenu::plugin::Effect)>,
     pub animations: Animations,
     pub xwayland_display: Option<String>,
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
@@ -271,6 +274,12 @@ impl State {
     }
 
     pub fn reload_config(&mut self) {
+        // Our own settings write coming back: already applied.
+        if let Ok(text) = std::fs::read_to_string(&self.lebedia.config_path)
+            && self.lebedia.config_echo == Some(crate::config::edit::text_hash(&text))
+        {
+            return;
+        }
         match Config::load(&self.lebedia.config_path, self.lebedia.mod_override) {
             Ok(config) => {
                 info!("config reloaded");
@@ -437,6 +446,8 @@ impl Lebedia {
             last_activity: std::time::Instant::now(),
             idle_timer: None,
             lebmenu: crate::lebmenu::Lebmenu::new(),
+            config_writer: crate::config::edit::ConfigWriter::new(),
+            config_echo: None,
             pending_effects: Vec::new(),
             animations: Animations::default(),
             xwayland_display: None,

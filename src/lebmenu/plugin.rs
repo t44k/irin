@@ -4,22 +4,14 @@
 //! Plugins are views over state: they read what they need from [`Cx`] and answer with widget
 //! views and node trees; what they want done comes back as [`Effect`]s.
 
-use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
+use crate::config::action::MediaAction;
+use crate::config::edit::ConfigEdit;
 use crate::config::{Action, Config};
 use crate::theme::Role;
+use crate::ui::node::{Node, UiEvent};
 use crate::ui::sysinfo::SysInfo;
-
-/// How a widget shows in the menubar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum WidgetMode {
-    /// In its lane, whenever it has something to show.
-    Show,
-    /// For a moment under the clock when its value changes.
-    Temporary,
-    Off,
-}
 
 #[derive(Debug, Clone)]
 pub struct WidgetSpec {
@@ -43,6 +35,8 @@ pub struct PluginInfo {
     /// Nerd Font glyph for its tab.
     pub glyph: String,
     pub widgets: Vec<WidgetSpec>,
+    /// Has a page in the control center (a tab, in registry order).
+    pub page: bool,
 }
 
 /// A widget as drawn in the menubar: a glyph, an optional bar and a short text.
@@ -88,8 +82,7 @@ pub enum WorkspaceLabel {
 }
 
 /// The output a per-output widget is drawn on.
-pub struct OutputCx<'a> {
-    pub name: &'a str,
+pub struct OutputCx {
     pub workspace: WorkspaceLabel,
 }
 
@@ -102,13 +95,23 @@ pub struct Levels {
     pub brightness: Option<u8>,
 }
 
+/// A widget any plugin offers, for the settings page.
+#[derive(Debug, Clone)]
+pub struct WidgetEntry {
+    pub id: String,
+    pub title: String,
+    pub plugin: String,
+}
+
 /// What plugins see.
 pub struct Cx<'a> {
     pub now: chrono::DateTime<chrono::Local>,
     pub config: &'a Config,
     pub sysinfo: &'a SysInfo,
     pub levels: &'a Levels,
-    pub output: Option<OutputCx<'a>>,
+    pub output: Option<OutputCx>,
+    /// Every widget of every plugin.
+    pub widgets: &'a [WidgetEntry],
 }
 
 /// What plugins ask for.
@@ -116,6 +119,20 @@ pub struct Cx<'a> {
 pub enum Effect {
     /// A compositor action, as from a bind.
     Action(Action),
+    Media(MediaAction),
+    /// Shows a widget under the clock for a moment.
+    Flash(String),
+    /// Opens the control center on a plugin's page.
+    OpenPage(String),
+    ClosePanel,
+    /// Changes the config file (and applies it).
+    EditConfig(Vec<ConfigEdit>),
+    /// Calls the plugin's `tick` after this long.
+    WakeIn(Duration),
+    /// The plugin's own state changed: redraw its page.
+    Changed,
+    /// Shown briefly in the panel.
+    Error(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,14 +140,45 @@ pub enum WidgetInput {
     Click { button: u32 },
 }
 
+/// Node ids are the plugin's own: the panel namespaces them and hands events back with them.
 pub trait Plugin {
     fn info(&self) -> &PluginInfo;
 
     /// The widget's current look, or `None` when it has nothing to show.
-    fn widget(&self, id: &str, cx: &Cx<'_>) -> Option<WidgetView>;
-
-    /// A click on one of its menubar widgets.
-    fn widget_input(&mut self, _id: &str, _input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
-        out.push(Effect::Action(Action::Launcher(crate::ui::launcher::LauncherCmd::Open)));
+    fn widget(&self, _id: &str, _cx: &Cx<'_>) -> Option<WidgetView> {
+        None
     }
+
+    /// A click on one of its menubar widgets; opens its page (or the home page) by default.
+    fn widget_input(&mut self, _id: &str, _input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        out.push(Effect::OpenPage(self.info().id.clone()));
+    }
+
+    /// Its control-center page.
+    fn page(&self, _cx: &Cx<'_>) -> Option<Node> {
+        None
+    }
+
+    /// A shortcut tile on the home page.
+    fn tile(&self, _cx: &Cx<'_>) -> Option<Node> {
+        None
+    }
+
+    /// A control row (a slider) in the home page's controls card.
+    fn control(&self, _cx: &Cx<'_>) -> Option<Node> {
+        None
+    }
+
+    /// A card on the home page.
+    fn card(&self, _cx: &Cx<'_>) -> Option<Node> {
+        None
+    }
+
+    fn event(&mut self, _event: UiEvent, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
+
+    /// Its page was shown or hidden (to start or stop scanning, polling, countdowns).
+    fn page_visible(&mut self, _visible: bool, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
+
+    /// Called after a `WakeIn`.
+    fn tick(&mut self, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
 }

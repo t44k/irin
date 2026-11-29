@@ -18,6 +18,7 @@ impl System {
                 id: "system".into(),
                 title: "System".into(),
                 glyph: CPU.into(),
+                page: false,
                 widgets: vec![
                     WidgetSpec::new("cpu", "CPU load"),
                     WidgetSpec::new("memory", "Memory"),

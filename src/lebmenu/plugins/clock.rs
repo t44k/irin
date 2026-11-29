@@ -13,6 +13,7 @@ impl Clock {
                 id: "clock".into(),
                 title: "Clock".into(),
                 glyph: "\u{f0954}".into(),
+                page: false,
                 widgets: vec![WidgetSpec::new("clock", "Clock"), WidgetSpec::new("date", "Date")],
             },
         }

@@ -9,6 +9,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat
 use super::KeyRepeat;
 use crate::config::Action;
 use crate::config::keys::Mods;
+use crate::lebmenu::panel::{MenuCmd, PanelKey};
 use crate::state::{Lebedia, State};
 use crate::ui::launcher::{LauncherCmd, LauncherKey};
 
@@ -149,6 +150,26 @@ impl Lebedia {
             }));
         }
 
+        // So does an open control center. Text typed into one of its fields goes straight in,
+        // never through an action (actions are logged).
+        if self.lebmenu.panel.is_open() && !self.is_locked() && !mods.logo {
+            self.suppressed_keys.insert(keycode);
+            let sym = handle.modified_sym();
+            let ctrl = mods.ctrl || mods.alt;
+            if self.lebmenu.panel.has_focus()
+                && !ctrl
+                && let Some(ch) = sym.key_char().filter(|c| !c.is_control())
+            {
+                self.panel_type(&ch.to_string());
+                return FilterResult::Intercept(None);
+            }
+            let key = panel_key(sym, ctrl);
+            return FilterResult::Intercept(key.map(|key| KeyAction::Bind {
+                action: Action::Menu(MenuCmd::Key(key)),
+                repeat: key.repeats(),
+            }));
+        }
+
         let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
             return FilterResult::Forward;
         };
@@ -187,6 +208,28 @@ impl Lebedia {
             .keyboard_shortcuts_inhibitor_for_surface(&surface)
             .is_some_and(|inhibitor| inhibitor.is_active())
     }
+}
+
+/// What a key does in the control center (`ctrl` is Ctrl or Alt held).
+fn panel_key(sym: Keysym, ctrl: bool) -> Option<PanelKey> {
+    use PanelKey as K;
+    Some(match sym {
+        Keysym::Escape => K::Escape,
+        Keysym::Return | Keysym::KP_Enter => K::Enter,
+        Keysym::space => K::Space,
+        Keysym::BackSpace if ctrl => K::DeleteWord,
+        Keysym::BackSpace => K::Backspace,
+        Keysym::w if ctrl => K::DeleteWord,
+        Keysym::u if ctrl => K::Clear,
+        Keysym::Up | Keysym::KP_Up => K::Up,
+        Keysym::Down | Keysym::KP_Down => K::Down,
+        Keysym::Left | Keysym::KP_Left => K::Left,
+        Keysym::Right | Keysym::KP_Right => K::Right,
+        Keysym::Tab => K::Tab,
+        Keysym::ISO_Left_Tab => K::BackTab,
+        _ if ctrl => return None,
+        other => K::Digit(other.key_char().and_then(|c| c.to_digit(10)).filter(|d| *d > 0)? as u8),
+    })
 }
 
 /// What a key does in the launcher (`ctrl` is Ctrl or Alt held).

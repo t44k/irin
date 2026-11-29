@@ -40,6 +40,7 @@ impl IconCache {
             if let channel::Event::Msg((name, size, pixels)) = event {
                 state.lebedia.icons.loaded(name, size, pixels);
                 state.lebedia.launcher_icons_changed();
+                state.lebedia.refresh_panel();
             }
         });
         let (requests, queue) = mpsc::channel::<(String, u32, String)>();
@@ -245,7 +246,8 @@ fn rasterize(path: &Path, size: u32) -> Option<IconPixels> {
         // tiny-skia pixels are already premultiplied RGBA.
         pixmap.take()
     } else {
-        let image = image::open(path).ok()?.to_rgba8();
+        // By content, not extension: `~/.face` has none.
+        let image = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?.to_rgba8();
         let (w, h) = image.dimensions();
         let s = size as f64 / f64::from(w.max(h).max(1));
         let (sw, sh) = (((f64::from(w) * s).round() as u32).max(1), ((f64::from(h) * s).round() as u32).max(1));

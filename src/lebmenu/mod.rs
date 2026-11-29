@@ -5,6 +5,7 @@
 //! brightness keys flash theirs even when the value stays put).
 
 pub mod menubar;
+pub mod panel;
 pub mod plugin;
 pub mod plugins;
 
@@ -18,7 +19,8 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point};
 
 use self::menubar::{BarContent, BarLayout};
-use self::plugin::{Cx, Effect, Levels, OutputCx, Plugin, WidgetInput, WidgetView, WorkspaceLabel};
+use self::panel::{Panel, cx};
+use self::plugin::{Cx, Effect, Levels, OutputCx, Plugin, WidgetEntry, WidgetInput, WidgetView, WorkspaceLabel};
 use crate::state::{Lebedia, State};
 use crate::wm::WorkspaceKind;
 
@@ -38,6 +40,9 @@ pub struct Flash {
 
 pub struct Lebmenu {
     plugins: Vec<Slot>,
+    /// Every plugin's widgets, for the settings page.
+    widgets: Vec<WidgetEntry>,
+    pub panel: Panel,
     pub levels: Levels,
     pub flash: Option<Flash>,
     /// What each output's menubar showed last.
@@ -48,18 +53,31 @@ pub struct Lebmenu {
     labels: Vec<(String, WorkspaceLabel)>,
     /// Widget boxes of each output's card from its last render (global logical).
     layouts: HashMap<String, (Point<f64, Logical>, BarLayout)>,
+    /// Plugins' pending `WakeIn` timers.
+    ticks: HashMap<usize, smithay::reexports::calloop::RegistrationToken>,
 }
 
 impl Lebmenu {
     pub fn new() -> Lebmenu {
+        let plugins: Vec<Slot> = plugins::builtin().into_iter().map(|plugin| Slot { plugin, crashed: None }).collect();
+        let widgets = plugins
+            .iter()
+            .flat_map(|slot| {
+                let info = slot.plugin.info();
+                info.widgets.iter().map(|w| WidgetEntry { id: w.id.clone(), title: w.title.clone(), plugin: info.title.clone() })
+            })
+            .collect();
         Lebmenu {
-            plugins: plugins::builtin().into_iter().map(|plugin| Slot { plugin, crashed: None }).collect(),
+            plugins,
+            widgets,
+            panel: Panel::default(),
             levels: Levels::default(),
             flash: None,
             shown: HashMap::new(),
             last_views: HashMap::new(),
             labels: Vec::new(),
             layouts: HashMap::new(),
+            ticks: HashMap::new(),
         }
     }
 
@@ -142,14 +160,7 @@ impl Lebedia {
     fn widget_view(&mut self, widget: &str, output: Option<&Output>) -> Option<WidgetView> {
         let index = self.lebmenu.provider(widget)?;
         let label = output.and_then(|o| self.workspace_label(o));
-        let name = output.map(|o| o.name());
-        let cx = Cx {
-            now: chrono::Local::now(),
-            config: &self.config,
-            sysinfo: &self.sysinfo,
-            levels: &self.lebmenu.levels,
-            output: name.as_deref().zip(label).map(|(name, workspace)| OutputCx { name, workspace }),
-        };
+        let cx = cx!(self, label.map(|workspace| OutputCx { workspace }));
         let slot = &mut self.lebmenu.plugins[index];
         guarded(slot, |plugin| plugin.widget(widget, &cx)).flatten()
     }
@@ -273,32 +284,95 @@ impl Lebedia {
         match widget.as_deref().and_then(|w| self.lebmenu.provider(w).map(|i| (w, i))) {
             Some((widget, index)) => {
                 let label = self.workspace_label(output);
-                let name = output.name();
-                let cx = Cx {
-                    now: chrono::Local::now(),
-                    config: &self.config,
-                    sysinfo: &self.sysinfo,
-                    levels: &self.lebmenu.levels,
-                    output: label.map(|workspace| OutputCx { name: &name, workspace }),
-                };
+                let cx = cx!(self, label.map(|workspace| OutputCx { workspace }));
                 let slot = &mut self.lebmenu.plugins[index];
                 guarded(slot, |plugin| plugin.widget_input(widget, WidgetInput::Click { button }, &cx, &mut effects));
+                self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
             }
-            None => effects.push(Effect::Action(crate::config::Action::Launcher(crate::ui::launcher::LauncherCmd::Open))),
+            // The card itself opens the home page.
+            None => self.pending_effects.push((None, Effect::OpenPage("home".into()))),
         }
-        self.pending_effects.extend(effects);
+    }
+
+    /// Every widget and where it shows, for `lebedia msg widgets`.
+    pub fn widget_list(&self) -> serde_json::Value {
+        let menu = &self.config.menu;
+        let mode = |id: &str| {
+            if menu.top.iter().any(|w| w == id) {
+                "top"
+            } else if menu.bottom.iter().any(|w| w == id) {
+                "bottom"
+            } else if menu.temporary.iter().any(|w| w == id) {
+                "temporary"
+            } else {
+                "off"
+            }
+        };
+        serde_json::Value::Array(
+            self.lebmenu
+                .widgets
+                .iter()
+                .map(|w| serde_json::json!({ "id": w.id, "title": w.title, "plugin": w.plugin, "mode": mode(&w.id) }))
+                .collect(),
+        )
+    }
+
+    /// Calls a plugin's `tick`, as it asked with `WakeIn`.
+    fn plugin_tick(&mut self, index: usize) {
+        self.lebmenu.ticks.remove(&index);
+        let Some(slot) = self.lebmenu.plugins.get(index) else { return };
+        if slot.crashed.is_some() {
+            return;
+        }
+        let mut effects = Vec::new();
+        let cx = cx!(self, None);
+        guarded(&mut self.lebmenu.plugins[index], |plugin| plugin.tick(&cx, &mut effects));
+        self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
     }
 }
 
 impl State {
-    /// Carries out what plugins asked for.
+    /// Carries out what plugins asked for (which may ask for more).
     pub fn run_effects(&mut self) {
-        let effects = std::mem::take(&mut self.lebedia.pending_effects);
-        for effect in effects {
-            match effect {
-                Effect::Action(action) => self.do_action(action, smithay::backend::input::InputTime::now()),
+        for _ in 0..16 {
+            let effects = std::mem::take(&mut self.lebedia.pending_effects);
+            if effects.is_empty() {
+                return;
+            }
+            for (source, effect) in effects {
+                let lb = &mut self.lebedia;
+                match effect {
+                    Effect::Action(action) => self.do_action(action, smithay::backend::input::InputTime::now()),
+                    Effect::Media(action) => lb.media_action(action),
+                    Effect::Flash(widget) => lb.flash_widget(&widget, None),
+                    Effect::OpenPage(page) => lb.open_panel(None, Some(page)),
+                    Effect::ClosePanel => lb.close_panel(),
+                    Effect::EditConfig(edits) => lb.edit_config(&edits),
+                    Effect::WakeIn(after) => {
+                        if let Some(index) = source {
+                            if let Some(token) = lb.lebmenu.ticks.remove(&index) {
+                                lb.loop_handle.remove(token);
+                            }
+                            let timer = lb.loop_handle.insert_source(Timer::from_duration(after), move |_, _, state| {
+                                state.lebedia.plugin_tick(index);
+                                state.lebedia.refresh_panel();
+                                state.run_effects();
+                                TimeoutAction::Drop
+                            });
+                            if let Ok(token) = timer {
+                                lb.lebmenu.ticks.insert(index, token);
+                            }
+                        }
+                    }
+                    Effect::Changed => {
+                        lb.refresh_panel();
+                        lb.refresh_menu();
+                    }
+                    Effect::Error(message) => lb.panel_error(message),
+                }
             }
         }
+        tracing::warn!("lebmenu: plugins keep asking for more; stopping");
     }
 }
 
@@ -339,12 +413,12 @@ mod tests {
                 panic!("boom")
             }
         }
-        let info = plugin::PluginInfo { id: "bad".into(), title: "Bad".into(), glyph: String::new(), widgets: vec![] };
+        let info = plugin::PluginInfo { id: "bad".into(), title: "Bad".into(), glyph: String::new(), widgets: vec![], page: false };
         let mut slot = Slot { plugin: Box::new(Bad(info)), crashed: None };
         let config = crate::config::Config::default();
         let sysinfo = Default::default();
         let levels = Levels::default();
-        let cx = Cx { now: chrono::Local::now(), config: &config, sysinfo: &sysinfo, levels: &levels, output: None };
+        let cx = Cx { now: chrono::Local::now(), config: &config, sysinfo: &sysinfo, levels: &levels, output: None, widgets: &[] };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));

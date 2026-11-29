@@ -27,6 +27,14 @@ pub struct Osd {
     pub muted: bool,
 }
 
+/// What a batch read back: the values, and which one to flash in lebmenu (keys only; a slider
+/// or a plain read shows nothing).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Readback {
+    values: Vec<Osd>,
+    flash: Option<OsdKind>,
+}
+
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
@@ -36,10 +44,10 @@ pub struct Media {
 
 impl Media {
     pub fn new(loop_handle: &LoopHandle<'static, State>) -> Media {
-        let (results, receiver) = channel::channel::<Osd>();
+        let (results, receiver) = channel::channel::<Readback>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
-            if let channel::Event::Msg(osd) = event {
-                state.lebedia.show_osd(osd);
+            if let channel::Event::Msg(readback) = event {
+                state.lebedia.levels_read(readback.values, readback.flash);
             }
         });
         let (commands, queue) = mpsc::channel::<MediaAction>();
@@ -47,9 +55,8 @@ impl Media {
             while let Ok(first) = queue.recv() {
                 let mut batch = vec![first];
                 batch.extend(queue.try_iter());
-                if let Some(osd) = run(&merge(&batch))
-                    && results.send(osd).is_err()
-                {
+                let readback = run(&merge(&batch));
+                if !readback.values.is_empty() && results.send(readback).is_err() {
                     break;
                 }
             }
@@ -69,8 +76,21 @@ struct Plan {
     toggle_mute: bool,
     toggle_mic: bool,
     brightness: i32,
-    /// What to show afterwards: the last thing touched.
+    /// Absolute levels; they replace the steps before them.
+    set_volume: Option<u8>,
+    set_brightness: Option<u8>,
+    /// What to flash afterwards: the last thing a key touched.
     show: Option<OsdKind>,
+    /// What to read back.
+    read: Vec<OsdKind>,
+}
+
+impl Plan {
+    fn read(&mut self, kind: OsdKind) {
+        if !self.read.contains(&kind) {
+            self.read.push(kind);
+        }
+    }
 }
 
 fn merge(batch: &[MediaAction]) -> Plan {
@@ -93,7 +113,25 @@ fn merge(batch: &[MediaAction]) -> Plan {
                 plan.brightness += step;
                 plan.show = Some(OsdKind::Brightness);
             }
+            MediaAction::SetVolume(level) => {
+                plan.set_volume = Some(level);
+                plan.volume = 0;
+                plan.read(OsdKind::Volume);
+            }
+            MediaAction::SetBrightness(level) => {
+                plan.set_brightness = Some(level);
+                plan.brightness = 0;
+                plan.read(OsdKind::Brightness);
+            }
+            MediaAction::Read => {
+                plan.read(OsdKind::Volume);
+                plan.read(OsdKind::Mic);
+                plan.read(OsdKind::Brightness);
+            }
         }
+    }
+    if let Some(kind) = plan.show {
+        plan.read(kind);
     }
     plan
 }
@@ -116,7 +154,14 @@ fn step_arg(step: i32) -> String {
     format!("{}%{}", step.unsigned_abs(), if step > 0 { '+' } else { '-' })
 }
 
-fn run(plan: &Plan) -> Option<Osd> {
+fn run(plan: &Plan) -> Readback {
+    if let Some(level) = plan.set_volume {
+        command("wpctl", &["set-volume", "-l", "1.0", SINK, &format!("{level}%")]);
+    }
+    if let Some(level) = plan.set_brightness {
+        // Keep the screen from going fully dark from a slider dragged to the left.
+        command("brightnessctl", &["-q", "-n", "set", &format!("{}%", level.max(1))]);
+    }
     if plan.volume != 0 {
         command("wpctl", &["set-volume", "-l", "1.0", SINK, &step_arg(plan.volume)]);
         if plan.volume > 0 {
@@ -133,13 +178,15 @@ fn run(plan: &Plan) -> Option<Osd> {
     if plan.brightness != 0 {
         command("brightnessctl", &["-q", "-n", "set", &step_arg(plan.brightness)]);
     }
-    let kind = plan.show?;
-    let (percent, muted) = match kind {
-        OsdKind::Volume => parse_wpctl_volume(&command("wpctl", &["get-volume", SINK])?)?,
-        OsdKind::Mic => parse_wpctl_volume(&command("wpctl", &["get-volume", SOURCE])?)?,
-        OsdKind::Brightness => (read_backlight(Path::new("/sys/class/backlight"))?, false),
+    let read = |kind: OsdKind| -> Option<Osd> {
+        let (percent, muted) = match kind {
+            OsdKind::Volume => parse_wpctl_volume(&command("wpctl", &["get-volume", SINK])?)?,
+            OsdKind::Mic => parse_wpctl_volume(&command("wpctl", &["get-volume", SOURCE])?)?,
+            OsdKind::Brightness => (read_backlight(Path::new("/sys/class/backlight"))?, false),
+        };
+        Some(Osd { kind, percent, muted })
     };
-    Some(Osd { kind, percent, muted })
+    Readback { values: plan.read.iter().filter_map(|&kind| read(kind)).collect(), flash: plan.show }
 }
 
 /// `Volume: 0.45 [MUTED]` → (45, true).
@@ -167,29 +214,27 @@ impl Lebedia {
         }
     }
 
-    /// Remembers a changed value and flashes its widget in lebmenu, even when it stayed the
-    /// same (turning the volume up at 100% still shows it).
-    pub fn show_osd(&mut self, osd: Osd) {
+    /// Remembers read-back levels; a key's change also flashes its widget in lebmenu, even
+    /// when the value stayed the same (turning the volume up at 100% still shows it).
+    fn levels_read(&mut self, values: Vec<Osd>, flash: Option<OsdKind>) {
         let levels = &mut self.lebmenu.levels;
-        let widget = match osd.kind {
-            OsdKind::Volume => {
-                levels.volume = Some((osd.percent, osd.muted));
-                "volume"
+        for osd in values {
+            match osd.kind {
+                OsdKind::Volume => levels.volume = Some((osd.percent, osd.muted)),
+                OsdKind::Mic => levels.mic = Some((osd.percent, osd.muted)),
+                OsdKind::Brightness => levels.brightness = Some(osd.percent),
             }
-            OsdKind::Mic => {
-                levels.mic = Some((osd.percent, osd.muted));
-                "mic"
-            }
-            OsdKind::Brightness => {
-                levels.brightness = Some(osd.percent);
-                "brightness"
-            }
-        };
-        if self.config.menu.temporary.iter().any(|w| w == widget) {
-            self.flash_widget(widget, None);
-        } else {
-            self.refresh_menu();
         }
+        let widget = flash.map(|kind| match kind {
+            OsdKind::Volume => "volume",
+            OsdKind::Mic => "mic",
+            OsdKind::Brightness => "brightness",
+        });
+        match widget {
+            Some(widget) if self.config.menu.temporary.iter().any(|w| w == widget) => self.flash_widget(widget, None),
+            _ => self.refresh_menu(),
+        }
+        self.refresh_panel();
     }
 }
 
@@ -206,11 +251,17 @@ mod tests {
             MediaAction::VolumeMute,
             MediaAction::VolumeMute,
         ]);
-        assert_eq!(plan, Plan { volume: 5, show: Some(OsdKind::Volume), ..Plan::default() });
+        assert_eq!(plan, Plan { volume: 5, show: Some(OsdKind::Volume), read: vec![OsdKind::Volume], ..Plan::default() });
         let plan = merge(&[MediaAction::MicMute, MediaAction::Brightness(-10)]);
         assert!(plan.toggle_mic);
         assert_eq!(plan.brightness, -10);
         assert_eq!(plan.show, Some(OsdKind::Brightness));
+        // A slider's absolute level replaces earlier steps; on its own it reads back without flashing.
+        let plan = merge(&[MediaAction::Volume(5), MediaAction::SetVolume(30)]);
+        assert_eq!((plan.volume, plan.set_volume), (0, Some(30)));
+        let plan = merge(&[MediaAction::SetVolume(30), MediaAction::Read]);
+        assert_eq!(plan.show, None);
+        assert_eq!(plan.read, vec![OsdKind::Volume, OsdKind::Mic, OsdKind::Brightness]);
         assert_eq!(step_arg(10), "10%+");
         assert_eq!(step_arg(-5), "5%-");
     }

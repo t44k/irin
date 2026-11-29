@@ -109,6 +109,8 @@ fn set_font_options(context: &pango::Context) {
     if let Ok(mut options) = cairo::FontOptions::new() {
         options.set_antialias(cairo::Antialias::Gray);
         options.set_hint_style(cairo::HintStyle::Slight);
+        // Unhinted advances scale linearly, so text measured at 1× fits where it's drawn at any scale.
+        options.set_hint_metrics(cairo::HintMetrics::Off);
         pangocairo::functions::context_set_font_options(context, Some(&options));
     }
 }
@@ -118,7 +120,8 @@ pub fn configure(layout: &pango::Layout, font: &str, text: &str, max_width: Opti
     layout.set_font_description(Some(&pango::FontDescription::from_string(font)));
     layout.set_text(text);
     if let Some(width) = max_width {
-        layout.set_width((width.max(1.0) * f64::from(pango::SCALE)) as i32);
+        // Rounded up with half a pixel to spare: text measured to fit exactly must not ellipsize.
+        layout.set_width(((width.max(1.0) + 0.5) * f64::from(pango::SCALE)).ceil() as i32);
         if wrap {
             layout.set_wrap(pango::WrapMode::WordChar);
         } else {

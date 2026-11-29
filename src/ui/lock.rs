@@ -168,6 +168,7 @@ impl Lebedia {
         self.locker.clear();
         self.locker.status = LockStatus::Idle;
         self.close_launcher();
+        self.close_panel();
         self.refresh_focus();
         self.queue_redraw_all();
     }

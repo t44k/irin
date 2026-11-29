@@ -1,6 +1,8 @@
 //! A menubar button that opens leblaunch.
 
-use crate::lebmenu::plugin::{Cx, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use crate::config::Action;
+use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetInput, WidgetSpec, WidgetView};
+use crate::ui::launcher::LauncherCmd;
 
 const APPS: &str = "\u{f003b}";
 
@@ -15,6 +17,7 @@ impl Launcher {
                 id: "launcher".into(),
                 title: "Launcher".into(),
                 glyph: APPS.into(),
+                page: false,
                 widgets: vec![WidgetSpec::new("launcher", "Launcher button")],
             },
         }
@@ -28,5 +31,9 @@ impl Plugin for Launcher {
 
     fn widget(&self, _id: &str, _cx: &Cx<'_>) -> Option<WidgetView> {
         Some(WidgetView::glyph(APPS))
+    }
+
+    fn widget_input(&mut self, _id: &str, _input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        out.push(Effect::Action(Action::Launcher(LauncherCmd::Open)));
     }
 }
