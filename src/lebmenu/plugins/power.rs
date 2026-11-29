@@ -5,7 +5,7 @@ use super::ramp;
 use crate::config::action::Toggle;
 use crate::config::edit::{ConfigEdit, EditValue};
 use crate::config::Action;
-use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetInput, WidgetSpec, WidgetView};
 use crate::power::KeepAwake;
 use crate::services::ServiceCmd;
 use crate::services::state::{ChargeState, duration_label};
@@ -144,6 +144,25 @@ impl Plugin for Power {
                 Some(WidgetView::glyph(keep_awake_glyph(cx.keep_awake)).with_color(Role::Tertiary))
             }
             _ => None,
+        }
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec::new("keep-awake", "Keep awake")]
+    }
+
+    fn tool(&self, _id: &str, cx: &Cx<'_>) -> Option<ToolView> {
+        Some(ToolView::new(keep_awake_glyph(cx.keep_awake), cx.keep_awake != KeepAwake::Off))
+    }
+
+    /// Off ↔ screens stay on; the other levels are on the page (right click).
+    fn tool_input(&mut self, _id: &str, input: WidgetInput, cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        let WidgetInput::Click { button } = input;
+        if button == 0x111 {
+            out.push(Effect::OpenPage("power".into()));
+        } else {
+            let level = if cx.keep_awake == KeepAwake::Off { KeepAwake::Monitors } else { KeepAwake::Off };
+            out.push(Effect::Action(Action::KeepAwake(Some(level))));
         }
     }
 

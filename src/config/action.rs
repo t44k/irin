@@ -180,6 +180,10 @@ pub enum Action {
     PowerProfile(Option<String>),
     /// `lid open|close`: acts as if the lid moved (for testing).
     Lid(bool),
+    /// `pointer move <x> <y>` (global logical) or `pointer click [left|right|middle]`: acts
+    /// as the mouse would (for testing).
+    PointerMove(f64, f64),
+    PointerClick(u32),
     /// `player play-pause|play|pause|next|previous|stop`: the active media player.
     Player(crate::services::PlayerCmd),
     /// `weather refresh`, or `weather place <name>` to look a place up and use it.
@@ -441,6 +445,21 @@ impl Action {
                 Some("open") => false,
                 _ => bail!("`lid` takes open or close"),
             }),
+            "pointer" => match arg(0) {
+                Some("move") => {
+                    let coord = |i: usize| -> anyhow::Result<f64> {
+                        arg(i).and_then(|v| v.parse().ok()).context("`pointer move` takes x and y")
+                    };
+                    Action::PointerMove(coord(1)?, coord(2)?)
+                }
+                Some("click") => Action::PointerClick(match arg(1).unwrap_or("left") {
+                    "left" => 0x110,
+                    "right" => 0x111,
+                    "middle" => 0x112,
+                    other => bail!("`pointer click` takes left, right or middle, not `{other}`"),
+                }),
+                _ => bail!("`pointer` takes move <x> <y> or click [left|right|middle]"),
+            },
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,
             other => bail!("unknown action `{other}`"),

@@ -580,6 +580,8 @@ pub struct MenuConfig {
     pub bottom: Vec<String>,
     /// Widgets shown for a moment under the clock when their value changes.
     pub temporary: Vec<String>,
+    /// Buttons along the bottom of the card while the pointer is on it (`[]` for none).
+    pub toolbar: Vec<String>,
     /// How long a temporary widget stays, in milliseconds.
     pub flash_ms: u64,
 }
@@ -596,6 +598,7 @@ impl Default for MenuConfig {
             top: ids(&["workspace", "keep-awake", "cpu"]),
             bottom: ids(&["bluetooth", "wifi", "battery"]),
             temporary: ids(&["volume", "mic", "brightness", "media"]),
+            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "settings", "power"]),
             flash_ms: 2000,
         }
     }
@@ -883,6 +886,11 @@ impl Config {
                     "menu: unknown widget `{id}` (built in: {})",
                     crate::lebmenu::plugins::BUILTIN_WIDGETS.join(", ")
                 );
+            }
+        }
+        for id in &menu.toolbar {
+            if !id.contains(':') && !crate::lebmenu::plugins::BUILTIN_TOOLS.contains(&id.as_str()) {
+                bail!("menu: unknown toolbar button `{id}` (built in: {})", crate::lebmenu::plugins::BUILTIN_TOOLS.join(", "));
             }
         }
 

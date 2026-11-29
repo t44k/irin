@@ -135,6 +135,16 @@ impl State {
             }
             Action::Session(action) => lb.session_action(action),
             Action::Lid(closed) => self.on_lid(closed),
+            Action::PointerMove(x, y) => {
+                let pos = smithay::utils::Point::from((x, y));
+                let under = self.lebedia.pointer_focus(pos);
+                self.pointer_moved_to(pos, under, smithay::utils::SERIAL_COUNTER.next_serial(), time);
+            }
+            Action::PointerClick(button) => {
+                use smithay::backend::input::ButtonState;
+                self.pointer_button(button, ButtonState::Pressed, time);
+                self.pointer_button(button, ButtonState::Released, time);
+            }
             Action::Player(cmd) => lb.player_cmd(cmd),
             Action::Plugin(id, args) => lb.plugin_ipc(&id, args),
             Action::Weather(None) => lb.refresh_weather(),

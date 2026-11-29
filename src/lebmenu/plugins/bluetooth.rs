@@ -1,7 +1,7 @@
 //! Bluetooth: a widget, a home tile and the page with connected, paired and nearby devices, and
 //! the questions pairing asks (a PIN, a passkey, "does it show 123456?").
 
-use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetSpec, WidgetView};
 use crate::services::state::{AgentRequest, AgentRequestKind, BluetoothDevice, BluetoothState, passkey_label};
 use crate::services::{AgentAnswer, BluetoothCmd, ServiceCmd};
 use crate::theme::Role;
@@ -230,6 +230,20 @@ impl Plugin for Bluetooth {
             }
             None => Some(WidgetView::glyph(ON)),
         }
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec::new("bluetooth", "Bluetooth")]
+    }
+
+    fn tool(&self, _id: &str, cx: &Cx<'_>) -> Option<ToolView> {
+        let bt = cx.services.bluetooth.as_ref().filter(|b| b.adapter.is_some())?;
+        let connected = bt.devices.iter().any(|d| d.connected);
+        Some(match (bt.powered, connected) {
+            (false, _) => ToolView::new(OFF, false),
+            (true, true) => ToolView::new(CONNECTED, true),
+            (true, false) => ToolView::new(ON, true),
+        })
     }
 
     fn tiles(&self, cx: &Cx<'_>) -> Vec<Node> {

@@ -276,7 +276,7 @@ impl State {
         // Without real vblanks (nested, headless), a rendered frame counts as shown.
         let presents = !matches!(self.backend, Backend::Udev(_));
         let lebedia = &mut self.lebedia;
-        let animating = lebedia.animations.is_running(output);
+        let animating = lebedia.animations.is_running(output) || lebedia.menu_animating(output);
         let locked = !matches!(lebedia.lock, LockState::Unlocked);
         let Some(os) = lebedia.output_state_mut(output) else {
             return;

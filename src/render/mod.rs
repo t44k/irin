@@ -208,7 +208,8 @@ impl Lebedia {
     }
 
     fn menu_elements(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
-        let Some(rect) = self.menu_rect(output) else { return };
+        let Some(rect) = self.menu_card_rect(output) else { return };
+        let base = self.config.menu.height;
         let output_loc = output_geometry(output).loc.to_f64();
         let local = Rectangle::new(rect.loc - output_loc, rect.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
@@ -226,7 +227,7 @@ impl Lebedia {
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         let mut drawn = None;
         buffer.update(renderer, key, geometry.size, |cr| {
-            drawn = Some(crate::lebmenu::menubar::draw(cr, scale, (rect.size.w, rect.size.h), &content, ui, colors, palette));
+            drawn = Some(crate::lebmenu::menubar::draw(cr, scale, (rect.size.w, rect.size.h), base, &content, ui, colors, palette));
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));

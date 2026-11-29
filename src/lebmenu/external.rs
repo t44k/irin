@@ -18,7 +18,7 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, RegistrationToken};
 
-use super::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use super::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetInput, WidgetSpec, WidgetView};
 use crate::state::Lebedia;
 use crate::theme::Role;
 use crate::ui::node::{Node, UiEvent};
@@ -67,6 +67,24 @@ struct WidgetDecl {
 }
 
 #[derive(Debug, Deserialize)]
+struct ToolDecl {
+    id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    glyph: Option<String>,
+}
+
+/// A toolbar button's look as plugins send it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct ToolMsg {
+    glyph: Option<String>,
+    active: bool,
+    badge: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 enum FromPlugin {
     Hello {
@@ -77,11 +95,17 @@ enum FromPlugin {
         #[serde(default)]
         widgets: Vec<WidgetDecl>,
         #[serde(default)]
+        tools: Vec<ToolDecl>,
+        #[serde(default)]
         page: bool,
     },
     Widget {
         id: String,
         view: Option<ViewMsg>,
+    },
+    Tool {
+        id: String,
+        view: Option<ToolMsg>,
     },
     Flash {
         id: String,
@@ -123,6 +147,9 @@ pub struct External {
     pub settings: Value,
     pub status: Status,
     views: HashMap<String, WidgetView>,
+    /// Its toolbar buttons (ids as `plugin:tool`) and how they look.
+    tools: Vec<ToolSpec>,
+    tool_views: HashMap<String, ToolView>,
     page: Option<Node>,
     tile: Option<Node>,
     process: Option<Process>,
@@ -147,6 +174,8 @@ impl External {
             settings,
             status: Status::Starting,
             views: HashMap::new(),
+            tools: Vec::new(),
+            tool_views: HashMap::new(),
             page: None,
             tile: None,
             process: None,
@@ -211,6 +240,21 @@ impl Plugin for External {
 
     fn tiles(&self, _cx: &Cx<'_>) -> Vec<Node> {
         self.tile.clone().into_iter().collect()
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.tools.clone()
+    }
+
+    fn tool(&self, id: &str, _cx: &Cx<'_>) -> Option<ToolView> {
+        let local = id.strip_prefix(&format!("{}:", self.info.id))?;
+        self.tool_views.get(local).cloned()
+    }
+
+    fn tool_input(&mut self, id: &str, input: WidgetInput, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {
+        let Some(local) = id.strip_prefix(&format!("{}:", self.info.id)) else { return };
+        let WidgetInput::Click { button } = input;
+        self.send(&json!({ "type": "event", "id": format!("tool:{local}"), "event": { "kind": "click", "button": button } }));
     }
 
     fn page(&self, _cx: &Cx<'_>) -> Option<Node> {
@@ -409,7 +453,7 @@ impl Lebedia {
         let mut flash = None;
         let mut widgets_changed = false;
         match message {
-            FromPlugin::Hello { api, title, glyph, widgets, page } => {
+            FromPlugin::Hello { api, title, glyph, widgets, tools, page } => {
                 if api > API {
                     tracing::warn!("plugin {id} speaks api {api}; lebedia knows {API}");
                 }
@@ -422,6 +466,13 @@ impl Lebedia {
                     .take(16)
                     .map(|w| WidgetSpec::new(&format!("{id}:{}", w.id), w.title.as_deref().unwrap_or(&w.id)))
                     .collect();
+                plugin.tools.clear();
+                plugin.tool_views.clear();
+                for tool in tools.into_iter().take(8) {
+                    let glyph: String = tool.glyph.unwrap_or_else(|| plugin.info.glyph.clone()).chars().take(4).collect();
+                    plugin.tools.push(ToolSpec::new(&format!("{id}:{}", tool.id), tool.title.as_deref().unwrap_or(&tool.id)));
+                    plugin.tool_views.insert(tool.id, ToolView::new(&glyph, false));
+                }
                 plugin.info.page = page;
                 plugin.status = Status::Running;
                 plugin.restarts = 0;
@@ -433,6 +484,20 @@ impl Lebedia {
                 }
                 None => {
                     plugin.views.remove(&widget);
+                }
+            },
+            FromPlugin::Tool { id: tool, view } => match view {
+                Some(view) => {
+                    let glyph = view.glyph.map(|g| g.chars().take(4).collect::<String>());
+                    let entry = plugin.tool_views.entry(tool).or_default();
+                    if let Some(glyph) = glyph {
+                        entry.glyph = glyph;
+                    }
+                    entry.active = view.active;
+                    entry.badge = view.badge.map(|b| b.chars().take(4).collect());
+                }
+                None => {
+                    plugin.tool_views.remove(&tool);
                 }
             },
             FromPlugin::Flash { id: widget } => flash = Some(plugin.widget_id(&widget)),

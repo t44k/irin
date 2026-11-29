@@ -21,7 +21,7 @@ use smithay::utils::{Logical, Point};
 
 use self::menubar::{BarContent, BarLayout};
 use self::panel::{Panel, cx};
-use self::plugin::{Cx, Effect, Levels, OutputCx, Plugin, WidgetEntry, WidgetInput, WidgetView, WorkspaceLabel};
+use self::plugin::{Cx, Effect, Levels, OutputCx, Plugin, ToolEntry, ToolView, WidgetEntry, WidgetInput, WidgetView, WorkspaceLabel};
 use crate::state::{Lebedia, State};
 use crate::wm::WorkspaceKind;
 
@@ -29,6 +29,41 @@ struct Slot {
     plugin: Box<dyn Plugin>,
     /// Set when a call panicked; the plugin is skipped from then on.
     crashed: Option<String>,
+}
+
+/// How tall the toolbar row is.
+pub const TOOLBAR_H: f64 = 46.0;
+/// How long the toolbar takes to fold out or in.
+const FOLD: Duration = Duration::from_millis(170);
+/// How long the toolbar stays after the pointer left the card.
+const FOLD_IN_AFTER: Duration = Duration::from_millis(350);
+
+/// Where the pointer is on a menubar card.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuHover {
+    pub output: String,
+    /// The toolbar button under it.
+    pub tool: Option<String>,
+}
+
+/// The toolbar folding out (to 1) or in (to 0).
+#[derive(Debug, Clone, Copy)]
+struct Fold {
+    from: f64,
+    to: f64,
+    since: Instant,
+}
+
+impl Fold {
+    fn at(&self, now: Instant) -> f64 {
+        let t = (now.saturating_duration_since(self.since).as_secs_f64() / FOLD.as_secs_f64()).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        self.from + (self.to - self.from) * eased
+    }
+
+    fn running(&self, now: Instant) -> bool {
+        self.from != self.to && now.saturating_duration_since(self.since) < FOLD
+    }
 }
 
 /// A temporary widget being shown, on one output or (`None`) all of them.
@@ -59,6 +94,14 @@ pub struct Lebmenu {
     /// The widest-looking text each lane widget showed per output, digits as zeros ("00%"):
     /// its width stays reserved, so the lanes don't shift as numbers grow and shrink.
     templates: HashMap<(String, String), String>,
+    /// Every plugin's toolbar buttons, for the settings page.
+    tools: Vec<ToolEntry>,
+    /// Which plugin offers each toolbar button.
+    tool_owner: HashMap<String, usize>,
+    /// Where the pointer is on a card.
+    pub hover: Option<MenuHover>,
+    /// The toolbar's fold on each output.
+    folds: HashMap<String, Fold>,
 }
 
 impl Lebmenu {
@@ -71,7 +114,7 @@ impl Lebmenu {
                 info.widgets.iter().map(|w| WidgetEntry { id: w.id.clone(), title: w.title.clone(), plugin: info.title.clone() })
             })
             .collect();
-        Lebmenu {
+        let mut lebmenu = Lebmenu {
             plugins,
             widgets,
             panel: Panel::default(),
@@ -83,6 +126,24 @@ impl Lebmenu {
             layouts: HashMap::new(),
             ticks: HashMap::new(),
             templates: HashMap::new(),
+            tools: Vec::new(),
+            tool_owner: HashMap::new(),
+            hover: None,
+            folds: HashMap::new(),
+        };
+        lebmenu.refresh_tool_list();
+        lebmenu
+    }
+
+    /// Rebuilds the toolbar buttons' list and owners (plugins come and go).
+    fn refresh_tool_list(&mut self) {
+        self.tools.clear();
+        self.tool_owner.clear();
+        for (index, slot) in self.plugins.iter().enumerate() {
+            for tool in slot.plugin.tools() {
+                self.tool_owner.entry(tool.id.clone()).or_insert(index);
+                self.tools.push(ToolEntry { id: tool.id, title: tool.title, plugin: slot.plugin.info().title.clone() });
+            }
         }
     }
 
@@ -109,10 +170,12 @@ impl Lebmenu {
     pub fn add_external(&mut self, plugin: external::External) {
         let at = self.plugins.iter().position(|s| s.plugin.info().id == "settings").unwrap_or(self.plugins.len());
         self.plugins.insert(at, Slot { plugin: Box::new(plugin), crashed: None });
+        self.refresh_tool_list();
     }
 
     pub fn remove_plugin(&mut self, id: &str) {
         self.plugins.retain(|s| s.plugin.info().id != id);
+        self.refresh_tool_list();
     }
 
     /// Rebuilds the list of widgets (external plugins announce theirs late).
@@ -125,6 +188,7 @@ impl Lebmenu {
                 info.widgets.iter().map(|w| WidgetEntry { id: w.id.clone(), title: w.title.clone(), plugin: info.title.clone() })
             })
             .collect();
+        self.refresh_tool_list();
     }
 
     pub fn set_layout(&mut self, output: &str, origin: Point<f64, Logical>, layout: BarLayout) {
@@ -192,6 +256,104 @@ impl Lebedia {
         ))
     }
 
+    /// How far the card reaches below its menubar part: the toolbar folding out.
+    pub fn menu_extension(&self, output: &Output) -> f64 {
+        if self.config.menu.toolbar.is_empty() {
+            return 0.0;
+        }
+        self.lebmenu.folds.get(&output.name()).map_or(0.0, |f| f.at(Instant::now())) * TOOLBAR_H
+    }
+
+    /// The whole card on `output`, with what folded out under the menubar.
+    pub fn menu_card_rect(&self, output: &Output) -> Option<crate::layout::tiling::Rect> {
+        let mut rect = self.menu_rect(output)?;
+        rect.size.h += self.menu_extension(output);
+        Some(rect)
+    }
+
+    /// The card is changing size on `output` (keep drawing frames).
+    pub fn menu_animating(&self, output: &Output) -> bool {
+        self.lebmenu.folds.get(&output.name()).is_some_and(|f| f.running(Instant::now()))
+    }
+
+    /// Folds `output`'s toolbar out or in (at once, without `animate`).
+    fn fold(&mut self, output: &str, out: bool, animate: bool) {
+        let now = Instant::now();
+        let to = if out { 1.0 } else { 0.0 };
+        let from = match self.lebmenu.folds.get(output) {
+            Some(fold) if fold.to == to && (animate || !fold.running(now)) => return,
+            Some(fold) => fold.at(now),
+            None if !out => return,
+            None => 0.0,
+        };
+        let from = if animate && self.config.animations.enabled { from } else { to };
+        self.lebmenu.folds.insert(output.to_string(), Fold { from, to, since: now });
+        if let Some(output) = self.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == output) {
+            self.queue_redraw(&output);
+        }
+    }
+
+    /// Folds every toolbar away at once (a panel or the launcher opens below the card).
+    pub fn fold_menus(&mut self) {
+        self.lebmenu.hover = None;
+        let outputs: Vec<String> = self.lebmenu.folds.keys().cloned().collect();
+        for output in outputs {
+            self.fold(&output, false, false);
+        }
+    }
+
+    /// The pointer moved to `pos`: the toolbar folds out under it, and in again a moment after
+    /// it left.
+    pub fn menu_motion(&mut self, pos: Point<f64, Logical>) {
+        let over = self
+            .outputs
+            .iter()
+            .map(|o| o.output.clone())
+            .find(|o| self.menu_visible(o) && self.menu_card_rect(o).is_some_and(|r| r.contains(pos)));
+        let hover = over.map(|output| {
+            let tool = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
+                let local = pos - *origin;
+                layout.tools.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, id)| id.clone())
+            });
+            MenuHover { output: output.name(), tool }
+        });
+        if hover == self.lebmenu.hover {
+            return;
+        }
+        let before = std::mem::replace(&mut self.lebmenu.hover, hover.clone());
+        if !self.config.menu.toolbar.is_empty() {
+            if let Some(hover) = &hover {
+                self.fold(&hover.output, true, true);
+            }
+            if let Some(before) = before.filter(|b| hover.as_ref().is_none_or(|h| h.output != b.output)) {
+                let output = before.output;
+                let _ = self.loop_handle.insert_source(Timer::from_duration(FOLD_IN_AFTER), move |_, _, state| {
+                    let lb = &mut state.lebedia;
+                    if lb.lebmenu.hover.as_ref().is_none_or(|h| h.output != output) {
+                        lb.fold(&output, false, true);
+                    }
+                    TimeoutAction::Drop
+                });
+            }
+        }
+        self.refresh_menu();
+    }
+
+    /// The toolbar buttons of `output`'s card.
+    fn tool_views(&mut self, output: &Output) -> Vec<(String, ToolView)> {
+        let label = self.workspace_label(output);
+        let cx = cx!(self, label.map(|workspace| OutputCx { workspace }));
+        let mut views = Vec::new();
+        for id in &self.config.menu.toolbar {
+            let Some(&index) = self.lebmenu.tool_owner.get(id) else { continue };
+            let slot = &mut self.lebmenu.plugins[index];
+            if let Some(view) = guarded(slot, |plugin| plugin.tool(id, &cx)).flatten() {
+                views.push((id.clone(), view));
+            }
+        }
+        views
+    }
+
     /// Whether lebmenu is drawn on `output`: not while locked, and not under a fullscreen or
     /// maximized window (of the regular or a shown special workspace).
     pub fn menu_visible(&self, output: &Output) -> bool {
@@ -243,12 +405,19 @@ impl Lebedia {
             }
             _ => None,
         };
+        let tools = self.tool_views(output);
+        let hover_tool = self.lebmenu.hover.as_ref().filter(|h| h.output == output.name()).and_then(|h| h.tool.clone());
+        // The hovered button's name shows where the date is.
+        let hint = hover_tool.as_ref().and_then(|t| self.lebmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone());
         BarContent {
             clock: menu.clock.then(|| self.widget_view("clock", Some(output))).flatten().and_then(|v| v.text),
             date: menu.clock.then(|| self.widget_view("date", Some(output))).flatten().and_then(|v| v.text),
             flash,
             top,
             bottom,
+            tools,
+            hover_tool,
+            hint,
         }
     }
 
@@ -338,6 +507,29 @@ impl Lebedia {
 
     /// A click on `output`'s menubar at `pos` (global logical).
     pub fn menu_click(&mut self, output: &Output, pos: Point<f64, Logical>, button: u32) {
+        let tool = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
+            let local = pos - *origin;
+            layout.tools.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, id)| id.clone())
+        });
+        if let Some(tool) = tool {
+            let Some(&index) = self.lebmenu.tool_owner.get(&tool) else { return };
+            let label = self.workspace_label(output);
+            let cx = cx!(self, label.map(|workspace| OutputCx { workspace }));
+            let mut effects = Vec::new();
+            let slot = &mut self.lebmenu.plugins[index];
+            guarded(slot, |plugin| plugin.tool_input(&tool, WidgetInput::Click { button }, &cx, &mut effects));
+            // Toggles stay to show their new state; anything that opens or grabs something
+            // folds the toolbar out of the way (and out of a screenshot).
+            let stays = effects.iter().all(|e| {
+                matches!(e, Effect::Action(crate::config::Action::KeepAwake(_)) | Effect::Service(_) | Effect::Changed | Effect::EditConfig(_))
+            });
+            if !stays {
+                self.fold_menus();
+            }
+            self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
+            self.refresh_menu();
+            return;
+        }
         let widget = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
             let local = pos - *origin;
             layout.widgets.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, id)| id.clone())
@@ -505,6 +697,7 @@ mod tests {
             keep_awake: Default::default(),
             output: None,
             widgets: &[],
+            tools: &[],
         };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();

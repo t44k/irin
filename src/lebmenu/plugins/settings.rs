@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::config::edit::{ConfigEdit, EditValue};
-use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetEntry};
+use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolEntry, ToolSpec, ToolView, WidgetEntry};
 use crate::theme::{SchemeKind, ThemeMode, ThemeSource};
 use crate::ui::node::{Align, Node, Num, TextStyle, UiEvent, Variant};
 
@@ -83,6 +83,49 @@ fn reordered(config: &Config, id: &str, step: isize) -> Option<[Vec<String>; 3]>
         }
     }
     None
+}
+
+/// The toolbar with `id` shown (at the end) or not.
+fn toolbar_toggled(config: &Config, id: &str, on: bool) -> Vec<String> {
+    let mut tools: Vec<String> = config.menu.toolbar.iter().filter(|t| *t != id).cloned().collect();
+    if on {
+        tools.push(id.to_string());
+    }
+    tools
+}
+
+/// The toolbar with `id` one place earlier (`-1`) or later (`1`).
+fn toolbar_moved(config: &Config, id: &str, step: isize) -> Option<Vec<String>> {
+    let mut tools = config.menu.toolbar.clone();
+    let i = tools.iter().position(|t| t == id)?;
+    let j = i.checked_add_signed(step).filter(|j| *j < tools.len())?;
+    tools.swap(i, j);
+    Some(tools)
+}
+
+fn toolbar_edit(tools: Vec<String>) -> Effect {
+    Effect::EditConfig(vec![ConfigEdit::set(&["menu", "toolbar"], EditValue::List(tools))])
+}
+
+/// The toolbar's buttons, shown ones first in their order.
+fn tool_rows(config: &Config, tools: &[ToolEntry]) -> Vec<Node> {
+    let shown = &config.menu.toolbar;
+    let mut entries: Vec<&ToolEntry> = tools.iter().collect();
+    entries.sort_by_key(|t| shown.iter().position(|s| *s == t.id).unwrap_or(usize::MAX));
+    entries
+        .into_iter()
+        .map(|tool| {
+            let at = shown.iter().position(|s| *s == tool.id);
+            Node::row(vec![
+                Node::label(&tool.title),
+                Node::styled(&tool.plugin, TextStyle::Small),
+                Node::spacer(),
+                icon_button(format!("tool-up:{}", tool.id), "\u{f0143}", at.is_some_and(|i| i > 0)),
+                icon_button(format!("tool-down:{}", tool.id), "\u{f0140}", at.is_some_and(|i| i + 1 < shown.len())),
+                Node::Toggle { id: format!("tool:{}", tool.id), label: None, value: at.is_some(), enabled: true },
+            ])
+        })
+        .collect()
 }
 
 fn lane_edits(lanes: [Vec<String>; 3]) -> Effect {
@@ -167,6 +210,14 @@ impl Plugin for Settings {
         &self.info
     }
 
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec::new("settings", "Settings")]
+    }
+
+    fn tool(&self, _id: &str, _cx: &Cx<'_>) -> Option<ToolView> {
+        Some(ToolView::new(&self.info.glyph, false))
+    }
+
     fn page(&self, cx: &Cx<'_>) -> Option<Node> {
         let config = cx.config;
         let mut widgets: Vec<&WidgetEntry> = cx.widgets.iter().filter(|w| !FIXED.contains(&w.id.as_str())).collect();
@@ -182,6 +233,16 @@ impl Plugin for Settings {
             Node::Toggle { id: "clock".into(), label: Some("Clock and date".into()), value: config.menu.clock, enabled: true },
         ];
         menubar.extend(widgets.iter().map(|w| widget_row(config, w)));
+        let mut toolbar = vec![
+            Node::styled("Toolbar", TextStyle::Title),
+            Node::Label {
+                text: "Buttons along the bottom of the menubar while the pointer is on it.".into(),
+                style: TextStyle::Small,
+                color: None,
+                wrap: true,
+            },
+        ];
+        toolbar.extend(tool_rows(config, cx.tools));
 
         let theme = &config.theme;
         let source = SOURCES.iter().position(|(s, _, _)| *s == theme.source).unwrap_or(0);
@@ -209,6 +270,8 @@ impl Plugin for Settings {
             children: vec![
                 Node::Column { gap: Some(Num(6.0)), align: Align::Default, children: menubar },
                 Node::Separator,
+                Node::Column { gap: Some(Num(6.0)), align: Align::Default, children: toolbar },
+                Node::Separator,
                 Node::Column { gap: Some(Num(8.0)), align: Align::Default, children: colors },
             ],
         })
@@ -229,6 +292,19 @@ impl Plugin for Settings {
                     && let Some((_, value, _)) = THEME_MODES.get(index)
                 {
                     out.push(set(&["theme", "mode"], EditValue::Str(value.to_string())));
+                }
+            }
+            UiEvent::Toggle { id, value } if id.starts_with("tool:") => {
+                out.push(toolbar_edit(toolbar_toggled(config, &id["tool:".len()..], value)));
+            }
+            UiEvent::Click { id } if id.starts_with("tool-") => {
+                let (step, tool) = match (id.strip_prefix("tool-up:"), id.strip_prefix("tool-down:")) {
+                    (Some(t), _) => (-1, t),
+                    (_, Some(t)) => (1, t),
+                    _ => return,
+                };
+                if let Some(tools) = toolbar_moved(config, tool, step) {
+                    out.push(toolbar_edit(tools));
                 }
             }
             UiEvent::Click { id } => {
@@ -280,5 +356,16 @@ mod tests {
         assert_eq!(top, vec!["cpu".to_string(), "workspace".into()]);
         assert!(reordered(&config, "workspace", -1).is_none());
         assert!(reordered(&config, "volume", 1).is_none());
+    }
+
+    #[test]
+    fn toolbar_buttons_toggle_and_reorder() {
+        let mut config = Config::default();
+        config.menu.toolbar = vec!["launcher".into(), "wifi".into()];
+        assert_eq!(toolbar_toggled(&config, "lock", true), ["launcher", "wifi", "lock"]);
+        assert_eq!(toolbar_toggled(&config, "launcher", false), ["wifi"]);
+        assert_eq!(toolbar_moved(&config, "wifi", -1).unwrap(), ["wifi", "launcher"]);
+        assert!(toolbar_moved(&config, "launcher", -1).is_none());
+        assert!(toolbar_moved(&config, "lock", 1).is_none());
     }
 }

@@ -30,6 +30,42 @@ impl WidgetSpec {
     }
 }
 
+/// A toolbar button a plugin offers.
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub id: String,
+    /// Shown while the pointer is on it, and on the settings page.
+    pub title: String,
+}
+
+impl ToolSpec {
+    pub fn new(id: &str, title: &str) -> ToolSpec {
+        ToolSpec { id: id.into(), title: title.into() }
+    }
+}
+
+/// A toolbar button as drawn: a glyph, lit while its thing is on, with an optional count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ToolView {
+    pub glyph: String,
+    pub active: bool,
+    pub badge: Option<String>,
+}
+
+impl ToolView {
+    pub fn new(glyph: &str, active: bool) -> ToolView {
+        ToolView { glyph: glyph.into(), active, badge: None }
+    }
+}
+
+/// A tool any plugin offers, for the settings page.
+#[derive(Debug, Clone)]
+pub struct ToolEntry {
+    pub id: String,
+    pub title: String,
+    pub plugin: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginInfo {
     pub id: String,
@@ -126,6 +162,8 @@ pub struct Cx<'a> {
     pub output: Option<OutputCx>,
     /// Every widget of every plugin.
     pub widgets: &'a [WidgetEntry],
+    /// Every toolbar button of every plugin.
+    pub tools: &'a [ToolEntry],
 }
 
 /// What plugins ask for.
@@ -165,6 +203,21 @@ pub trait Plugin {
 
     /// A click on one of its menubar widgets; opens its page (or the home page) by default.
     fn widget_input(&mut self, _id: &str, _input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        out.push(Effect::OpenPage(self.info().id.clone()));
+    }
+
+    /// The toolbar buttons it offers (shown under the menubar while the pointer is on it).
+    fn tools(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+
+    /// A toolbar button's current look, or `None` when it has nothing to offer now.
+    fn tool(&self, _id: &str, _cx: &Cx<'_>) -> Option<ToolView> {
+        None
+    }
+
+    /// A click on one of its toolbar buttons; opens its page by default.
+    fn tool_input(&mut self, _id: &str, _input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
         out.push(Effect::OpenPage(self.info().id.clone()));
     }
 

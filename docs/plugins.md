@@ -31,6 +31,7 @@ The program runs through `/bin/sh -c "exec …"` with the session environment
 |---|---|
 | `{"type":"hello","api":1,"title":"Fans","glyph":"󰈐","widgets":[{"id":"rpm","title":"Fan speed"}],"page":true}` | Who it is: send this first. `page` gives it a tab in the control center. |
 | `{"type":"widget","id":"rpm","view":{"glyph":"󰈐","text":"2.1k","progress":40,"color":"error","bar":"primary","boxed":false,"reserve":"8.8k"}}` | A widget's look (all fields optional). `reserve` is the widest text you expect: its width is kept so other widgets don't shift (numbers are also kept at their widest seen width). `"view":null` hides it. |
+| `{"type":"tool","id":"boost","view":{"glyph":"󰓅","active":true,"badge":"2"}}` | A toolbar button's look: lit when `active`, with a small `badge`. `"view":null` hides it. Declare buttons in `hello` as `"tools":[{"id":"boost","title":"Boost","glyph":"󰓅"}]`; they're named `<id>:<tool>` in `[menu] toolbar`. |
 | `{"type":"flash","id":"rpm"}` | Shows the widget under the clock for a moment. |
 | `{"type":"page","node":{…}}` | Its page, as a node tree (below); `null` clears it. |
 | `{"type":"tile","node":{…}}` | A tile for the home page (usually a `tile` node). |
@@ -49,6 +50,7 @@ an alpha (`on_surface/0.5`), or `#rrggbb`.
 | `{"type":"visible","page":true}` | Its page was shown (or hidden): a good time to start or stop work. |
 | `{"type":"event","id":"units","event":{"kind":"select","index":1}}` | Something happened on its page. |
 | `{"type":"ipc","args":["…"]}` | `lebedia msg plugin <id> …` was run. |
+| `{"type":"event","id":"tool:boost","event":{"kind":"click","button":272}}` | One of its toolbar buttons was clicked (272 left, 273 right, 274 middle). |
 | `{"type":"shutdown"}` | It's about to be stopped. |
 
 Event kinds: `click`, `toggle` (`value`), `select` (`index`), `slide` (`value` 0..1, `done`),

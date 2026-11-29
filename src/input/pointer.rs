@@ -99,7 +99,7 @@ impl Lebedia {
         }
 
         let workspaces: Vec<_> = os.special.into_iter().chain(std::iter::once(os.workspace)).collect();
-        let on_menu = self.menu_visible(&output) && self.menu_rect(&output).is_some_and(|r| r.contains(pos));
+        let on_menu = self.menu_visible(&output) && self.menu_card_rect(&output).is_some_and(|r| r.contains(pos));
         // Fullscreen windows cover the top layer.
         for &ws in &workspaces {
             let Some(workspace) = self.workspace(ws) else { continue };
@@ -194,7 +194,7 @@ impl Lebedia {
         None
     }
 
-    fn pointer_focus(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    pub(super) fn pointer_focus(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         match self.hit_test(pos) {
             PointerHit::Surface { surface, origin, .. } => Some((surface, origin)),
             _ => None,
@@ -287,7 +287,7 @@ impl State {
         self.pointer_moved_to(pos, under, serial, event.time());
     }
 
-    fn pointer_moved_to(
+    pub(super) fn pointer_moved_to(
         &mut self,
         pos: Point<f64, Logical>,
         under: Option<(WlSurface, Point<f64, Logical>)>,
@@ -302,6 +302,8 @@ impl State {
         if self.lebedia.lebmenu.panel.is_open() {
             self.lebedia.panel_motion(pos);
             self.run_effects();
+        } else if self.lebedia.launcher.output.is_none() && !pointer.is_grabbed() {
+            self.lebedia.menu_motion(pos);
         }
         pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });
         pointer.frame(self);
@@ -339,9 +341,12 @@ impl State {
     }
 
     pub(super) fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        self.pointer_button(event.button_code(), event.state(), event.time());
+    }
+
+    /// A button pressed or released at the pointer (from a device, or `pointer click`).
+    pub(super) fn pointer_button(&mut self, button: u32, state: ButtonState, time: smithay::backend::input::InputTime) {
         let pointer = self.lebedia.seat.get_pointer().unwrap();
-        let button = event.button_code();
-        let state = event.state();
         let serial = SERIAL_COUNTER.next_serial();
         let pos = pointer.current_location();
 
@@ -404,7 +409,7 @@ impl State {
                     }
                     other => {
                         self.lebedia.swallowed_button = Some(button);
-                        self.do_action(other, event.time());
+                        self.do_action(other, time);
                         return;
                     }
                 }
@@ -463,7 +468,7 @@ impl State {
             self.apply_pending_focus();
         }
 
-        pointer.button(self, &ButtonEvent { button, state: state.into(), serial, time: event.time() });
+        pointer.button(self, &ButtonEvent { button, state: state.into(), serial, time: time });
         pointer.frame(self);
     }
 

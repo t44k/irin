@@ -1,7 +1,7 @@
 //! Wi-Fi: the signal widget, a home tile, and the page to pick a network (NetworkManager), with
 //! the kernel's link quality as a fallback for the widget.
 
-use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetSpec, WidgetView};
 use crate::services::state::{Network, Security, WifiState};
 use crate::services::{ServiceCmd, WifiCmd, signal_bars, ssid_from_key};
 use crate::theme::Role;
@@ -197,6 +197,19 @@ impl Plugin for Wifi {
         let bars = cx.sysinfo.wifi.bars();
         let view = WidgetView::glyph(SIGNAL[usize::from(bars.min(4))]);
         Some(if bars == 0 { view.with_color(Role::OnSurfaceVariant) } else { view })
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec::new("wifi", "Wi-Fi")]
+    }
+
+    fn tool(&self, _id: &str, cx: &Cx<'_>) -> Option<ToolView> {
+        let wifi = cx.services.wifi.as_ref().filter(|w| w.device.is_some())?;
+        Some(match (wifi.enabled, wifi.connected.is_some()) {
+            (false, _) => ToolView::new(OFF, false),
+            (true, true) => ToolView::new(signal_glyph(wifi.signal.unwrap_or(0)), true),
+            (true, false) => ToolView::new(SIGNAL[0], false),
+        })
     }
 
     fn tiles(&self, cx: &Cx<'_>) -> Vec<Node> {

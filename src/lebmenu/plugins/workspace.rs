@@ -62,6 +62,7 @@ mod tests {
                 keep_awake: Default::default(),
                 output: Some(OutputCx { workspace: label }),
                 widgets: &[],
+                tools: &[],
             };
             Workspace::new().widget("workspace", &cx).unwrap()
         };

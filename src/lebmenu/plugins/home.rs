@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use crate::config::Action;
-use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo};
+use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetInput};
 use crate::power::session::SessionAction;
 use crate::ui::node::{Node, Num, TextStyle, UiEvent, Variant};
 
@@ -153,6 +153,25 @@ fn uptime() -> Option<String> {
 impl Plugin for Home {
     fn info(&self) -> &PluginInfo {
         &self.info
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec::new("power", "Session"), ToolSpec::new("lock", "Lock")]
+    }
+
+    fn tool(&self, id: &str, _cx: &Cx<'_>) -> Option<ToolView> {
+        match id {
+            "power" => Some(ToolView::new("\u{f0425}", false)),
+            "lock" => Some(ToolView::new("\u{f033e}", false)),
+            _ => None,
+        }
+    }
+
+    fn tool_input(&mut self, id: &str, _input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        match id {
+            "lock" => out.push(Effect::Action(crate::config::Action::Lock)),
+            _ => out.push(Effect::OpenPage("home".into())),
+        }
     }
 
     fn page(&self, cx: &Cx<'_>) -> Option<Node> {

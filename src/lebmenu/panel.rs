@@ -241,6 +241,7 @@ macro_rules! cx {
             keep_awake: $lb.keep_awake,
             output: $output,
             widgets: &$lb.lebmenu.widgets,
+            tools: &$lb.lebmenu.tools,
         }
     };
 }
@@ -287,6 +288,7 @@ impl Lebedia {
             return;
         };
         self.launcher.output = None;
+        self.fold_menus();
         let pages = self.lebmenu.page_ids();
         let page = page.filter(|p| pages.iter().any(|(id, _)| id == p)).unwrap_or_else(|| {
             if self.lebmenu.panel.is_open() { self.lebmenu.panel.page.clone() } else { "home".into() }

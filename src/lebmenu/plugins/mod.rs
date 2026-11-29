@@ -8,6 +8,7 @@ mod home;
 mod launcher;
 mod media;
 mod power;
+mod screenshot;
 mod settings;
 mod system;
 mod weather;
@@ -31,6 +32,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(display::Display::new()),
         Box::new(system::System::new()),
         Box::new(launcher::Launcher::new()),
+        Box::new(screenshot::Screenshot::new()),
         Box::new(settings::Settings::new()),
     ]
 }
@@ -40,6 +42,9 @@ pub const BUILTIN_WIDGETS: &[&str] = &[
     "clock", "date", "workspace", "battery", "power-profile", "keep-awake", "wifi", "bluetooth", "media", "weather",
     "volume", "mic", "brightness", "cpu", "memory", "temperature", "launcher",
 ];
+
+/// Ids of the built-in toolbar buttons, for checking `[menu] toolbar`.
+pub const BUILTIN_TOOLS: &[&str] = &["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "settings", "power", "lock"];
 
 /// A glyph from a ramp, by percent.
 pub(super) fn ramp(glyphs: &[&'static str], percent: u8) -> &'static str {

@@ -1,10 +1,11 @@
 //! The menubar card: the clock with the date (or a temporary widget) under it on the left, and
-//! two right-aligned lanes of compact widgets.
+//! two right-aligned lanes of compact widgets. While the pointer is on it, a row of toolbar
+//! buttons folds out along its bottom.
 
 use crate::config::{Color, UiConfig};
-use crate::lebmenu::plugin::WidgetView;
-use crate::theme::Colors;
-use crate::theme::Palette;
+use crate::lebmenu::TOOLBAR_H;
+use crate::lebmenu::plugin::{ToolView, WidgetView};
+use crate::theme::{Colors, Palette, Role};
 use crate::ui::node::layout::Bounds;
 use crate::ui::node::text::{Fonts, layout_on};
 use crate::ui::{layout_size, rounded_rect, set_color};
@@ -22,12 +23,18 @@ pub struct BarContent {
     pub flash: Option<WidgetView>,
     pub top: Vec<(String, WidgetView)>,
     pub bottom: Vec<(String, WidgetView)>,
+    /// The toolbar's buttons (drawn while it's folded out).
+    pub tools: Vec<(String, ToolView)>,
+    pub hover_tool: Option<String>,
+    /// Shown instead of the date: the hovered button's name.
+    pub hint: Option<String>,
 }
 
-/// Where each widget ended up (card-local logical pixels), for clicks.
+/// Where each widget and toolbar button ended up (card-local logical pixels), for clicks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BarLayout {
     pub widgets: Vec<(Bounds, String)>,
+    pub tools: Vec<(Bounds, String)>,
 }
 
 struct Style<'a> {
@@ -35,6 +42,7 @@ struct Style<'a> {
     clock_font: String,
     small_font: String,
     bold_small: String,
+    bold_tiny: String,
     colors: &'a Colors,
     palette: &'a Palette,
 }
@@ -45,11 +53,14 @@ impl Style<'_> {
     }
 }
 
-/// Draws the card into `cr` (physical pixels at `scale`), `width`×`height` logical pixels.
+/// Draws the card into `cr` (physical pixels at `scale`), `width`×`height` logical pixels, of
+/// which the top `base` are the menubar and the rest the toolbar folding out.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     cr: &cairo::Context,
     scale: f64,
     (width, height): (f64, f64),
+    base: f64,
     content: &BarContent,
     ui: &UiConfig,
     colors: &Colors,
@@ -68,17 +79,20 @@ pub fn draw(
         clock_font: fonts.scaled(1.8, true),
         small_font: fonts.scaled(0.9, false),
         bold_small: fonts.scaled(0.9, true),
+        bold_tiny: fonts.scaled(0.72, true),
         fonts,
         colors,
         palette,
     };
 
+    let card_h = height;
+    let height = base.min(card_h);
     // Left: the clock over the date or a temporary widget.
     let mut left_w: f64 = 0.0;
     let clock = content.clock.as_ref().map(|c| layout_on(cr, &style.clock_font, c, None, false));
     let (clock_w, clock_h) = clock.as_ref().map_or((0.0, 0.0), layout_size);
     let line_h = layout_size(&layout_on(cr, &style.small_font, "Ag", None, false)).1;
-    let block_h = clock_h + if content.date.is_some() || content.flash.is_some() { line_h } else { 0.0 };
+    let block_h = clock_h + if content.date.is_some() || content.flash.is_some() || content.hint.is_some() { line_h } else { 0.0 };
     let top = (height - block_h) / 2.0;
     if let Some(clock) = &clock {
         cr.move_to(PAD, top);
@@ -87,14 +101,29 @@ pub fn draw(
         left_w = clock_w;
     }
     let line2 = top + clock_h;
-    if let Some(flash) = &content.flash {
-        left_w = left_w.max(draw_flash(cr, PAD, line2, line_h, width, flash, &style));
-    } else if let Some(date) = &content.date {
-        let layout = layout_on(cr, &style.small_font, date, Some(width * 0.45), false);
+    let date = content.date.as_ref().map(|d| layout_on(cr, &style.small_font, d, Some(width * 0.45), false));
+    // The column under the clock is as wide as the clock or the date, whatever shows on its
+    // second line, so the lanes beside it never move; a flash or a hint fits itself in.
+    let column = match &clock {
+        Some(_) => left_w.max(date.as_ref().map_or(0.0, |d| layout_size(d).0)),
+        None => width * 0.45,
+    };
+    if let Some(hint) = &content.hint {
+        let layout = layout_on(cr, &style.small_font, hint, Some(column), false);
         cr.move_to(PAD, line2);
-        set_color(cr, colors.dim);
+        set_color(cr, colors.accent);
         pangocairo::functions::show_layout(cr, &layout);
         left_w = left_w.max(layout_size(&layout).0);
+    } else if let Some(flash) = &content.flash {
+        left_w = left_w.max(draw_flash(cr, PAD, line2, line_h, column, flash, &style));
+    } else if let Some(date) = &date {
+        cr.move_to(PAD, line2);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, date);
+        left_w = left_w.max(layout_size(date).0);
+    }
+    if clock.is_some() {
+        left_w = column;
     }
 
     // Right: the lanes, right-aligned; widgets that don't fit are left out from the end.
@@ -122,7 +151,68 @@ pub fn draw(
             x += w + WIDGET_GAP;
         }
     }
+
+    if !content.tools.is_empty() && card_h > base + 0.5 {
+        let reveal = ((card_h - base) / TOOLBAR_H).clamp(0.0, 1.0);
+        cr.save();
+        rounded_rect(cr, 0.0, 0.0, width, card_h, [ui.radius; 4]);
+        cr.clip();
+        cr.push_group();
+        out.tools = draw_toolbar(cr, width, base, content, &style);
+        let _ = cr.pop_group_to_source();
+        let _ = cr.paint_with_alpha(reveal);
+        cr.restore();
+    }
     out
+}
+
+/// The toolbar row under the menubar part, starting at `top`. Returns the buttons' boxes.
+fn draw_toolbar(cr: &cairo::Context, width: f64, top: f64, content: &BarContent, style: &Style<'_>) -> Vec<(Bounds, String)> {
+    let colors = style.colors;
+    cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
+    set_color(cr, colors.highlight);
+    let _ = cr.fill();
+    let size = 32.0;
+    let n = content.tools.len() as f64;
+    let step = ((width - 2.0 * PAD) / n).min(size + 14.0);
+    let x0 = (width - step * n) / 2.0;
+    let cy = top + TOOLBAR_H / 2.0;
+    let icon_font = style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 1.15));
+    let mut boxes = Vec::new();
+    for (i, (id, view)) in content.tools.iter().enumerate() {
+        let cx = x0 + step * (i as f64 + 0.5);
+        let hovered = content.hover_tool.as_deref() == Some(id.as_str());
+        if view.active || hovered {
+            rounded_rect(cr, cx - size / 2.0, cy - size / 2.0, size, size, [size / 2.0; 4]);
+            let fill = if view.active { style.palette.get(Role::SecondaryContainer) } else { colors.fg.with_alpha(0.08) };
+            set_color(cr, fill);
+            let _ = cr.fill();
+            if view.active && hovered {
+                rounded_rect(cr, cx - size / 2.0, cy - size / 2.0, size, size, [size / 2.0; 4]);
+                set_color(cr, colors.fg.with_alpha(0.08));
+                let _ = cr.fill();
+            }
+        }
+        let layout = layout_on(cr, &icon_font, &view.glyph, None, false);
+        let (gw, gh) = layout_size(&layout);
+        cr.move_to(cx - gw / 2.0, cy - gh / 2.0);
+        set_color(cr, if view.active { style.palette.get(Role::OnSecondaryContainer) } else { colors.fg });
+        pangocairo::functions::show_layout(cr, &layout);
+        if let Some(badge) = &view.badge {
+            let layout = layout_on(cr, &style.bold_tiny, badge, None, false);
+            let (bw, bh) = layout_size(&layout);
+            let pill_w = (bw + 8.0).max(bh + 2.0);
+            let (px, py) = (cx + size / 2.0 - pill_w * 0.6, cy - size / 2.0 - 3.0);
+            rounded_rect(cr, px, py, pill_w, bh + 2.0, [(bh + 2.0) / 2.0; 4]);
+            set_color(cr, style.palette.get(Role::Primary));
+            let _ = cr.fill();
+            cr.move_to(px + (pill_w - bw) / 2.0, py + 1.0);
+            set_color(cr, style.palette.get(Role::OnPrimary));
+            pangocairo::functions::show_layout(cr, &layout);
+        }
+        boxes.push((Bounds::new(cx - step / 2.0, top, step, TOOLBAR_H), id.clone()));
+    }
+    boxes
 }
 
 fn lane_width(sized: &[(&String, &WidgetView, f64)]) -> f64 {
@@ -207,31 +297,36 @@ fn draw_widget(cr: &cairo::Context, x: f64, cy: f64, view: &WidgetView, card_wid
     }
 }
 
-/// A temporary widget under the clock: accent glyph, a wider bar and the value. Returns its width.
-fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, card_width: f64, view: &WidgetView, style: &Style<'_>) -> f64 {
+/// A temporary widget under the clock, within `max_w`: accent glyph, a bar taking the room the
+/// glyph and the value leave, and the value. Returns its width.
+fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, max_w: f64, view: &WidgetView, style: &Style<'_>) -> f64 {
     let colors = style.colors;
     let cy = top + line_h / 2.0;
     if view.boxed {
-        draw_widget(cr, x, cy, view, card_width, style);
-        return widget_width(cr, view, card_width, style);
+        draw_widget(cr, x, cy, view, max_w, style);
+        return widget_width(cr, view, max_w, style);
     }
+    let glyph = view.glyph.as_ref().map(|g| layout_on(cr, &style.fonts.icon(None), g, None, false));
+    let glyph_w = glyph.as_ref().map_or(0.0, |g| layout_size(g).0 + 6.0);
+    // The value keeps its widest width, so the bar doesn't change length with it.
+    let text_w = |t: &str| layout_size(&layout_on(cr, &style.small_font, t, None, false)).0;
+    let value_w = view.text.as_deref().map_or(0.0, |t| text_w(t).max(view.reserve.as_deref().map_or(0.0, text_w)));
+    let bar_w = view.progress.map(|_| (max_w - glyph_w - value_w - 6.0).clamp(24.0, 90.0));
     let mut cx = x;
-    if let Some(glyph) = &view.glyph {
-        let layout = layout_on(cr, &style.fonts.icon(None), glyph, None, false);
-        let (gw, gh) = layout_size(&layout);
+    if let Some(glyph) = &glyph {
+        let (_, gh) = layout_size(glyph);
         cr.move_to(cx, cy - gh / 2.0);
         set_color(cr, style.color(view, colors.accent));
-        pangocairo::functions::show_layout(cr, &layout);
-        cx += gw + 6.0;
+        pangocairo::functions::show_layout(cr, glyph);
+        cx += glyph_w;
     }
-    if let Some(percent) = view.progress {
-        let w = (card_width * 0.22).clamp(36.0, 90.0);
+    if let (Some(percent), Some(w)) = (view.progress, bar_w) {
         let fill = view.bar.map_or(colors.accent, |role| style.palette.get(role));
         draw_bar(cr, cx, cy, w, f64::from(percent) / 100.0, colors.highlight, fill);
         cx += w + 6.0;
     }
     if let Some(text) = &view.text {
-        let layout = layout_on(cr, &style.small_font, text, Some((card_width * 0.5 - (cx - x)).max(20.0)), false);
+        let layout = layout_on(cr, &style.small_font, text, Some((x + max_w - cx).max(20.0)), false);
         let (tw, th) = layout_size(&layout);
         cr.move_to(cx, cy - th / 2.0);
         set_color(cr, style.color(view, colors.fg));
