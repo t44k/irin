@@ -706,7 +706,10 @@ impl Config {
         };
 
         let mut binds = Vec::new();
-        for (combo, value) in &self.binds {
+        // Binds naming Alt go last, so the plain ones win where a forced Mod=Alt makes them clash.
+        let mut entries: Vec<_> = self.binds.iter().collect();
+        entries.sort_by_key(|(combo, _)| combo.to_ascii_lowercase().split('+').any(|m| m == "alt"));
+        for (combo, value) in entries {
             let (action, repeat, locked) = match value {
                 BindValue::Action(action) => (action.as_str(), false, false),
                 BindValue::Table { action, repeat, locked } => (action.as_str(), *repeat, *locked),
@@ -714,6 +717,12 @@ impl Config {
             let combo = parse_key_combo(combo, mod_key).with_context(|| format!("bind `{combo}`"))?;
             let action = Action::parse(action).with_context(|| format!("bind `{combo:?}`"))?;
             if let Some(dup) = binds.iter().find(|b: &&KeyBind| b.combo == combo) {
+                // With Mod forced to Alt (nested sessions), `Mod+Alt+x` lands on `Mod+x`: keep
+                // the first rather than refusing the whole file.
+                if mod_override.is_some_and(|key| key != ModKey::parse(&self.general.mod_key).unwrap_or(key)) {
+                    tracing::debug!("bind {combo:?} for {action:?} is shadowed by {:?} with Mod overridden", dup.action);
+                    continue;
+                }
                 bail!("two binds for the same keys: {:?} and {:?}", dup.action, action);
             }
             binds.push(KeyBind { combo, action, repeat, locked });
@@ -876,6 +885,15 @@ mod tests {
         let config = Config::parse(DEFAULT_CONFIG, Some(ModKey::Alt)).unwrap();
         let close = config.compiled.binds.iter().find(|b| b.action == Action::Close).unwrap();
         assert!(close.combo.mods.alt && !close.combo.mods.logo);
+        // `Mod+Right` and `Mod+Alt+Right` both become Alt+Right: the plain bind wins.
+        let right = config
+            .compiled
+            .binds
+            .iter()
+            .filter(|b| b.combo.key == smithay::input::keyboard::Keysym::Right && b.combo.mods == close.combo.mods);
+        assert_eq!(right.map(|b| &b.action).collect::<Vec<_>>(), [&Action::Focus(action::Direction::Right)]);
+        // Without the override the same file still rejects real duplicates.
+        assert!(Config::parse("[binds]\n\"Mod+Q\" = \"close\"\n\"Super+Q\" = \"quit\"\n", None).is_err());
     }
 
     #[test]

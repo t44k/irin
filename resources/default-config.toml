@@ -2,7 +2,7 @@
 # `lebedia validate` checks this file without touching the running session.
 
 # Commands started once the compositor is up.
-autostart = ["noctalia"]
+autostart = []
 
 [env]
 QT_QPA_PLATFORM = "wayland;xcb"
@@ -153,6 +153,8 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 
 [binds]
 "Mod+Return" = "spawn alacritty"
+"Mod+Space" = "launcher"
+"Mod+Shift+L" = "lock"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+F" = "fullscreen"
@@ -164,21 +166,70 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 "Mod+X" = "send-shortcut cut"
 "Mod+V" = "send-shortcut paste"
 
-# noctalia
-"Mod+Space" = "launcher"
-"Mod+Shift+L" = "lock"
-"Mod+Shift+X" = "spawn noctalia msg panel-toggle control-center"
-"Mod+Shift+V" = "spawn noctalia msg panel-toggle clipboard"
-"Print" = "spawn noctalia msg screenshot-region"
+# Screenshots to the clipboard: a region, or the whole screen with Shift.
+"Print" = 'spawn grim -g "$(slurp)" - | wl-copy'
+"Shift+Print" = "spawn grim - | wl-copy"
 
-# Command center (stage layout)
+# The strip: walk it, jump back to the last set, reorder it, start a new set.
 "Mod+Up" = "stage cycle-prev"
 "Mod+Down" = "stage cycle-next"
 "Mod+Shift+J" = "stage toggle-last"
+"Mod+Ctrl+Shift+Up" = "set-move up"
+"Mod+Ctrl+Shift+Down" = "set-move down"
+"Mod+N" = "move-to-set new"
+# Sets by position; Shift moves the window there, Alt moves it and follows.
+"Mod+1" = "stage select 1"
+"Mod+2" = "stage select 2"
+"Mod+3" = "stage select 3"
+"Mod+4" = "stage select 4"
+"Mod+5" = "stage select 5"
+"Mod+6" = "stage select 6"
+"Mod+7" = "stage select 7"
+"Mod+8" = "stage select 8"
+"Mod+9" = "stage select 9"
+"Mod+Shift+1" = "move-to-set 1 silent"
+"Mod+Shift+2" = "move-to-set 2 silent"
+"Mod+Shift+3" = "move-to-set 3 silent"
+"Mod+Shift+4" = "move-to-set 4 silent"
+"Mod+Shift+5" = "move-to-set 5 silent"
+"Mod+Shift+6" = "move-to-set 6 silent"
+"Mod+Shift+7" = "move-to-set 7 silent"
+"Mod+Shift+8" = "move-to-set 8 silent"
+"Mod+Shift+9" = "move-to-set 9 silent"
+"Mod+Alt+1" = "move-to-set 1"
+"Mod+Alt+2" = "move-to-set 2"
+"Mod+Alt+3" = "move-to-set 3"
+"Mod+Alt+4" = "move-to-set 4"
+"Mod+Alt+5" = "move-to-set 5"
+"Mod+Alt+6" = "move-to-set 6"
+"Mod+Alt+7" = "move-to-set 7"
+"Mod+Alt+8" = "move-to-set 8"
+"Mod+Alt+9" = "move-to-set 9"
+
+# Tiles of the staged set. Past the last tile, focus moves on to the next output.
+"Mod+Left" = "focus left"
+"Mod+Right" = "focus right"
+"Mod+Shift+Left" = "move left"
+"Mod+Shift+Right" = "move right"
 "Mod+Shift+Up" = "move up"
 "Mod+Shift+Down" = "move down"
-"Mod+Left" = "focus-output left"
-"Mod+Right" = "focus-output right"
+"Mod+Ctrl+Left" = { action = "resize left", repeat = true }
+"Mod+Ctrl+Right" = { action = "resize right", repeat = true }
+"Mod+Ctrl+Up" = { action = "resize up", repeat = true }
+"Mod+Ctrl+Down" = { action = "resize down", repeat = true }
+"Mod+J" = "toggle-split"
+
+# Tab groups: group or ungroup, pop a tab out, switch tabs, join a neighbour.
+"Mod+G" = "group toggle"
+"Mod+Ctrl+G" = "group pop"
+"Mod+Tab" = "group next"
+"Mod+Shift+Tab" = "group prev"
+"Mod+Alt+Right" = "group next"
+"Mod+Alt+Left" = "group prev"
+"Mod+Alt+Shift+Left" = "group add left"
+"Mod+Alt+Shift+Right" = "group add right"
+"Mod+Alt+Shift+Up" = "group add up"
+"Mod+Alt+Shift+Down" = "group add down"
 
 # Scratchpad and dropdown console
 "Mod+S" = "toggle-special"
@@ -186,36 +237,37 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 "Mod+grave" = "toggle-special qconsole"
 
 # Workspaces
-"Mod+1" = "workspace 1"
-"Mod+2" = "workspace 2"
-"Mod+3" = "workspace 3"
-"Mod+4" = "workspace 4"
-"Mod+5" = "workspace 5"
-"Mod+6" = "workspace 6"
-"Mod+7" = "workspace 7"
-"Mod+8" = "workspace 8"
-"Mod+9" = "workspace 9"
-"Mod+Shift+1" = "move-to-workspace 1"
-"Mod+Shift+2" = "move-to-workspace 2"
-"Mod+Shift+3" = "move-to-workspace 3"
-"Mod+Shift+4" = "move-to-workspace 4"
-"Mod+Shift+5" = "move-to-workspace 5"
-"Mod+Shift+6" = "move-to-workspace 6"
-"Mod+Shift+7" = "move-to-workspace 7"
-"Mod+Shift+8" = "move-to-workspace 8"
-"Mod+Shift+9" = "move-to-workspace 9"
-"Mod+Tab" = "workspace back"
+"Mod+Ctrl+1" = "workspace 1"
+"Mod+Ctrl+2" = "workspace 2"
+"Mod+Ctrl+3" = "workspace 3"
+"Mod+Ctrl+4" = "workspace 4"
+"Mod+Ctrl+5" = "workspace 5"
+"Mod+Ctrl+6" = "workspace 6"
+"Mod+Ctrl+7" = "workspace 7"
+"Mod+Ctrl+8" = "workspace 8"
+"Mod+Ctrl+9" = "workspace 9"
+"Mod+Ctrl+Shift+1" = "move-to-workspace 1"
+"Mod+Ctrl+Shift+2" = "move-to-workspace 2"
+"Mod+Ctrl+Shift+3" = "move-to-workspace 3"
+"Mod+Ctrl+Shift+4" = "move-to-workspace 4"
+"Mod+Ctrl+Shift+5" = "move-to-workspace 5"
+"Mod+Ctrl+Shift+6" = "move-to-workspace 6"
+"Mod+Ctrl+Shift+7" = "move-to-workspace 7"
+"Mod+Ctrl+Shift+8" = "move-to-workspace 8"
+"Mod+Ctrl+Shift+9" = "move-to-workspace 9"
+"Mod+Ctrl+Tab" = "workspace back"
 
-# Media keys work on the lock screen too.
-"XF86AudioRaiseVolume" = { action = "spawn noctalia msg volume-up", repeat = true, locked = true }
-"XF86AudioLowerVolume" = { action = "spawn noctalia msg volume-down", repeat = true, locked = true }
-"XF86AudioMute" = { action = "spawn noctalia msg volume-mute", locked = true }
-"XF86AudioMicMute" = { action = "spawn noctalia msg mic-mute", locked = true }
-"XF86AudioPlay" = { action = "spawn noctalia msg media toggle", locked = true }
-"XF86AudioNext" = { action = "spawn noctalia msg media next", locked = true }
-"XF86AudioPrev" = { action = "spawn noctalia msg media previous", locked = true }
-"XF86MonBrightnessUp" = { action = "spawn noctalia msg brightness-up", repeat = true, locked = true }
-"XF86MonBrightnessDown" = { action = "spawn noctalia msg brightness-down", repeat = true, locked = true }
+# Media keys work on the lock screen too; the value shows in lebmenu.
+"XF86AudioRaiseVolume" = { action = "volume up", repeat = true, locked = true }
+"XF86AudioLowerVolume" = { action = "volume down", repeat = true, locked = true }
+"XF86AudioMute" = { action = "volume mute", locked = true }
+"XF86AudioMicMute" = { action = "mic-mute", locked = true }
+"XF86MonBrightnessUp" = { action = "brightness up", repeat = true, locked = true }
+"XF86MonBrightnessDown" = { action = "brightness down", repeat = true, locked = true }
+# Players, through playerctl.
+"XF86AudioPlay" = { action = "spawn playerctl play-pause", locked = true }
+"XF86AudioNext" = { action = "spawn playerctl next", locked = true }
+"XF86AudioPrev" = { action = "spawn playerctl previous", locked = true }
 
 [mouse_binds]
 "Mod+BTN_LEFT" = "move-window"
