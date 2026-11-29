@@ -28,6 +28,7 @@ pub struct Config {
     pub decoration: Decoration,
     pub background: BackgroundConfig,
     pub ui: UiConfig,
+    pub menu: MenuConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
     pub xwayland: Xwayland,
@@ -53,6 +54,7 @@ impl Default for Config {
             decoration: Decoration::default(),
             background: BackgroundConfig::default(),
             ui: UiConfig::default(),
+            menu: MenuConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
             xwayland: Xwayland::default(),
@@ -410,6 +412,28 @@ impl Default for UiConfig {
             highlight: Color([1.0, 1.0, 1.0, 0.08]),
             titlebar: Color([0.12, 0.11, 0.16, 1.0]),
             radius: 12.0,
+        }
+    }
+}
+
+/// lebmenu, the card above the strip: clock, CPU, wifi and battery.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MenuConfig {
+    pub enabled: bool,
+    pub height: f64,
+    /// strftime formats.
+    pub clock_format: String,
+    pub date_format: String,
+}
+
+impl Default for MenuConfig {
+    fn default() -> Self {
+        MenuConfig {
+            enabled: true,
+            height: 64.0,
+            clock_format: "%H:%M".into(),
+            date_format: "%a %d %b".into(),
         }
     }
 }

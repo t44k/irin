@@ -100,6 +100,14 @@ highlight = "#ffffff14"
 titlebar = "#1f1c29"
 radius = 12
 
+# lebmenu: the card above the strip with the clock, CPU, wifi and battery.
+# Volume and brightness changes show there for a moment.
+[menu]
+enabled = true
+height = 64
+clock_format = "%H:%M"     # strftime
+date_format = "%a %d %b"
+
 [animations]
 enabled = true
 windows = { curve = "easy", ms = 150 }

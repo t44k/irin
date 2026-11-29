@@ -28,6 +28,8 @@ pub enum PointerHit {
     Slot { workspace: WorkspaceId, index: usize, window: Option<WindowId> },
     /// A tab in a group's tab bar.
     Tab(WindowId),
+    /// lebmenu.
+    Menu,
     /// The dimmed area around a shown special workspace.
     Blocked,
     Nothing,
@@ -111,6 +113,9 @@ impl Lebedia {
                     return hit;
                 }
             } else {
+                if ws == os.workspace && self.menu_rect(&output).is_some_and(|r| r.contains(pos)) {
+                    return PointerHit::Menu;
+                }
                 for titlebar in workspace.titlebars.iter().filter(|t| t.set == set.id) {
                     if titlebar.rect.contains(pos) {
                         let n = titlebar.tabs.len().max(1);
@@ -374,6 +379,10 @@ impl State {
                     }
                     self.lebedia.swallowed_button = Some(button);
                     self.apply_pending_focus();
+                    return;
+                }
+                PointerHit::Menu => {
+                    self.lebedia.swallowed_button = Some(button);
                     return;
                 }
                 PointerHit::Tab(id) => {

@@ -2,12 +2,13 @@
 name = "lebedia"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.92"
 description = "A small Wayland compositor built around a Stage Manager-style layout"
 
 [dependencies]
 anyhow = "1"
 cairo-rs = "0.22"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 inotify = { version = "0.11", default-features = false }
 pango = "0.22"

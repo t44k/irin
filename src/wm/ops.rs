@@ -809,7 +809,8 @@ impl Lebedia {
 
     /// Height kept free above the strip column (lebmenu lives there).
     pub fn strip_top_reserved(&self, _output: &Output) -> f64 {
-        0.0
+        let menu = &self.config.menu;
+        if menu.enabled { menu.height + self.config.layout.stage.strip_margin } else { 0.0 }
     }
 
     /// Strip column, slots and stage of a workspace on `output`.

@@ -1,0 +1,281 @@
+//! System status for lebmenu: CPU load, battery and wifi, read from /proc and /sys (and `iw`
+//! for the signal when the kernel has no /proc/net/wireless). Everything is read on a worker
+//! thread, so a slow battery or `iw` read never stalls the compositor.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
+use smithay::reexports::calloop::LoopHandle;
+use smithay::reexports::calloop::channel;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Wifi {
+    /// No wireless interface.
+    #[default]
+    Absent,
+    /// An interface, but no link.
+    Disconnected,
+    /// Link quality in percent.
+    Signal(u8),
+}
+
+impl Wifi {
+    /// 0..=4 bars.
+    pub fn bars(self) -> u8 {
+        match self {
+            Wifi::Signal(q) => match q {
+                0..=20 => 1,
+                21..=45 => 2,
+                46..=70 => 3,
+                _ => 4,
+            }
+            .min(4),
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SysInfo {
+    /// Load over the last sampling interval, 0..=1.
+    pub cpu: Option<f64>,
+    pub battery: Option<Battery>,
+    pub wifi: Wifi,
+}
+
+/// Turns successive /proc/stat readings into a load figure.
+#[derive(Debug, Default)]
+pub struct CpuSampler {
+    last: Option<(u64, u64)>,
+}
+
+impl CpuSampler {
+    pub fn sample(&mut self) -> Option<f64> {
+        let text = fs::read_to_string("/proc/stat").ok()?;
+        self.feed(&text)
+    }
+
+    fn feed(&mut self, stat: &str) -> Option<f64> {
+        let (total, idle) = parse_proc_stat(stat)?;
+        let load = self.last.and_then(|(last_total, last_idle)| {
+            let dt = total.checked_sub(last_total)?;
+            let di = idle.checked_sub(last_idle)?;
+            (dt > 0).then(|| (1.0 - di as f64 / dt as f64).clamp(0.0, 1.0))
+        });
+        self.last = Some((total, idle));
+        load
+    }
+}
+
+/// Total and idle jiffies from the aggregate `cpu` line of /proc/stat.
+pub fn parse_proc_stat(text: &str) -> Option<(u64, u64)> {
+    let line = text.lines().find(|l| l.starts_with("cpu "))?;
+    let fields: Vec<u64> = line.split_whitespace().skip(1).filter_map(|f| f.parse().ok()).collect();
+    if fields.len() < 4 {
+        return None;
+    }
+    // user nice system idle iowait irq softirq steal (guest time is already in user/nice).
+    let total: u64 = fields.iter().take(8).sum();
+    let idle = fields[3] + fields.get(4).copied().unwrap_or(0);
+    Some((total, idle))
+}
+
+/// The first battery under /sys/class/power_supply.
+pub fn read_battery() -> Option<Battery> {
+    read_battery_in(Path::new("/sys/class/power_supply"))
+}
+
+fn read_battery_in(root: &Path) -> Option<Battery> {
+    let mut entries: Vec<_> = fs::read_dir(root).ok()?.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    entries.into_iter().find_map(|dir| {
+        let kind = fs::read_to_string(dir.join("type")).ok()?;
+        if kind.trim() != "Battery" {
+            return None;
+        }
+        let percent: u8 = fs::read_to_string(dir.join("capacity")).ok()?.trim().parse().ok()?;
+        let status = fs::read_to_string(dir.join("status")).unwrap_or_default();
+        Some(Battery { percent: percent.min(100), charging: status.trim() == "Charging" })
+    })
+}
+
+pub fn read_wifi() -> Wifi {
+    let interfaces = wireless_interfaces(Path::new("/sys/class/net"));
+    if interfaces.is_empty() {
+        return Wifi::Absent;
+    }
+    let operstate = |iface: &str| fs::read_to_string(format!("/sys/class/net/{iface}/operstate")).ok();
+    let wireless = fs::read_to_string("/proc/net/wireless").unwrap_or_default();
+    let state = wifi_state(&interfaces, &wireless, operstate);
+    if state != Wifi::Disconnected {
+        return state;
+    }
+    // Kernels without wireless extensions leave /proc/net/wireless empty: ask nl80211.
+    let up: Vec<&String> = interfaces.iter().filter(|i| operstate(i).is_some_and(|s| s.trim() == "up")).collect();
+    let mut iw_works = false;
+    for iface in up.iter() {
+        let Ok(output) = Command::new("iw").args(["dev", iface, "link"]).output() else { continue };
+        iw_works = true;
+        if let Some(dbm) = parse_iw_link(&String::from_utf8_lossy(&output.stdout)) {
+            return Wifi::Signal(dbm_to_percent(dbm));
+        }
+    }
+    // An interface is up but nothing reports its signal: call it connected.
+    if !up.is_empty() && !iw_works { Wifi::Signal(100) } else { Wifi::Disconnected }
+}
+
+/// The signal in dBm from `iw dev <iface> link`, or `None` when not connected.
+pub fn parse_iw_link(text: &str) -> Option<i32> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("signal:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
+}
+
+/// NetworkManager's mapping: -50 dBm and better is 100%, -100 dBm is 0%.
+pub fn dbm_to_percent(dbm: i32) -> u8 {
+    (2 * (dbm + 100)).clamp(0, 100) as u8
+}
+
+/// Reads the status every two seconds on its own thread (wifi every six, the battery every
+/// thirty) and hands it to the event loop.
+pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
+    let (sender, receiver) = channel::channel::<SysInfo>();
+    let inserted = loop_handle.insert_source(receiver, |event, _, state| {
+        if let channel::Event::Msg(info) = event {
+            state.lebedia.sysinfo = info;
+            state.lebedia.refresh_menu();
+        }
+    });
+    if let Err(err) = inserted {
+        tracing::warn!("no status updates: {err}");
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("lebedia-status".into()).spawn(move || {
+        let mut cpu = CpuSampler::default();
+        let mut info = SysInfo::default();
+        for tick in 0u64.. {
+            if let Some(load) = cpu.sample() {
+                info.cpu = Some(load);
+            }
+            if tick % 3 == 0 {
+                info.wifi = read_wifi();
+            }
+            if tick % 15 == 0 {
+                info.battery = read_battery();
+            }
+            if sender.send(info.clone()).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+    if let Err(err) = spawned {
+        tracing::warn!("no status thread: {err}");
+    }
+}
+
+fn wireless_interfaces(root: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().join("wireless").exists())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+fn wifi_state(interfaces: &[String], wireless: &str, operstate: impl Fn(&str) -> Option<String>) -> Wifi {
+    let links = parse_wireless(wireless);
+    let best = interfaces
+        .iter()
+        .filter(|iface| operstate(iface).is_some_and(|s| s.trim() == "up"))
+        .filter_map(|iface| links.iter().find(|(name, _)| name == iface).map(|(_, q)| *q))
+        .fold(None, |best: Option<f64>, q| Some(best.map_or(q, |b| b.max(q))));
+    match best {
+        // Link quality is reported out of 70 by most drivers.
+        Some(q) => Wifi::Signal((q / 70.0 * 100.0).round().clamp(0.0, 100.0) as u8),
+        None => Wifi::Disconnected,
+    }
+}
+
+/// Interface names and link quality from /proc/net/wireless.
+pub fn parse_wireless(text: &str) -> Vec<(String, f64)> {
+    text.lines()
+        .skip(2)
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            let quality = rest.split_whitespace().nth(1)?.trim_end_matches('.').parse().ok()?;
+            Some((name.trim().to_string(), quality))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STAT_A: &str = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 50 0 25 400 25 0 0 0 0 0\n";
+    const STAT_B: &str = "cpu  160 0 70 900 70 0 0 0 0 0\ncpu0 80 0 35 450 35 0 0 0 0 0\n";
+
+    #[test]
+    fn cpu_load_from_deltas() {
+        assert_eq!(parse_proc_stat(STAT_A), Some((1000, 850)));
+        let mut sampler = CpuSampler::default();
+        assert_eq!(sampler.feed(STAT_A), None, "the first sample has nothing to compare with");
+        // 200 jiffies passed, 120 of them idle (100 idle + 20 iowait).
+        let load = sampler.feed(STAT_B).unwrap();
+        assert!((load - 0.4).abs() < 1e-9, "{load}");
+    }
+
+    #[test]
+    fn wireless_quality() {
+        let text = "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n \
+                    face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n \
+                    wlan0: 0000   58.  -52.  -256        0      0      0      0     63        0\n";
+        assert_eq!(parse_wireless(text), vec![("wlan0".to_string(), 58.0)]);
+        let ifaces = vec!["wlan0".to_string()];
+        let up = |_: &str| Some("up\n".to_string());
+        let down = |_: &str| Some("down\n".to_string());
+        assert_eq!(wifi_state(&ifaces, text, up), Wifi::Signal(83));
+        assert_eq!(wifi_state(&ifaces, text, down), Wifi::Disconnected);
+        assert_eq!(wifi_state(&ifaces, "", up), Wifi::Disconnected);
+        assert_eq!(Wifi::Signal(83).bars(), 4);
+        assert_eq!(Wifi::Signal(30).bars(), 2);
+    }
+
+    #[test]
+    fn iw_link_signal() {
+        let connected = "Connected to 00:11:22:33:44:55 (on wlan0)\n\tSSID: x\n\tfreq: 2447.0\n\tsignal: -59 dBm\n\trx bitrate: 121.5 MBit/s\n";
+        assert_eq!(parse_iw_link(connected), Some(-59));
+        assert_eq!(parse_iw_link("Not connected.\n"), None);
+        assert_eq!(dbm_to_percent(-59), 82);
+        assert_eq!(dbm_to_percent(-40), 100);
+        assert_eq!(dbm_to_percent(-105), 0);
+    }
+
+    #[test]
+    fn battery_from_sysfs() {
+        let root = std::env::temp_dir().join(format!("lebedia-psu-{}", std::process::id()));
+        let ac = root.join("AC");
+        let bat = root.join("BAT0");
+        fs::create_dir_all(&ac).unwrap();
+        fs::create_dir_all(&bat).unwrap();
+        fs::write(ac.join("type"), "Mains\n").unwrap();
+        fs::write(bat.join("type"), "Battery\n").unwrap();
+        fs::write(bat.join("capacity"), "77\n").unwrap();
+        fs::write(bat.join("status"), "Charging\n").unwrap();
+        assert_eq!(read_battery_in(&root), Some(Battery { percent: 77, charging: true }));
+        fs::write(bat.join("status"), "Discharging\n").unwrap();
+        assert_eq!(read_battery_in(&root), Some(Battery { percent: 77, charging: false }));
+        fs::remove_dir_all(&root).ok();
+    }
+}

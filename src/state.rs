@@ -160,6 +160,11 @@ pub struct Lebedia {
 
     pub renderables: Renderables,
     pub wallpapers: crate::render::wallpaper::Wallpapers,
+    pub sysinfo: crate::ui::sysinfo::SysInfo,
+    /// A value that just changed, shown in lebmenu until the instant.
+    pub osd: Option<(crate::ui::lebmenu::Osd, std::time::Instant)>,
+    /// What lebmenu showed last (to redraw only on change).
+    pub menu_shown: Option<crate::ui::lebmenu::MenuContent>,
     pub animations: Animations,
     pub xwayland_display: Option<String>,
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
@@ -337,6 +342,7 @@ impl Lebedia {
 
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
+        crate::ui::lebmenu::start(&loop_handle);
 
         Lebedia {
             config,
@@ -401,6 +407,9 @@ impl Lebedia {
             virtual_keymap_active: false,
             renderables: Renderables::default(),
             wallpapers,
+            sysinfo: Default::default(),
+            osd: None,
+            menu_shown: None,
             animations: Animations::default(),
             xwayland_display: None,
             pending_focus: None,

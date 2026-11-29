@@ -60,6 +60,7 @@ pub struct Renderables {
     thumbnail_timers: HashSet<String>,
     planes: HashMap<PlaneKey, CachedPlane>,
     titlebars: HashMap<TileId, UiBuffer>,
+    menus: HashMap<String, UiBuffer>,
     dim_ids: HashMap<String, Id>,
     lock_ids: HashMap<String, Id>,
 }
@@ -168,6 +169,10 @@ impl Lebedia {
             }
         }
 
+        if self.menu_visible(output) {
+            self.menu_elements(renderer, output, scale, &mut elements);
+        }
+
         match workspace_slide {
             Some(slide) => {
                 let width = output_geo.size.w;
@@ -188,6 +193,31 @@ impl Lebedia {
             elements.push(OutputElements::Ui(wallpaper));
         }
         elements
+    }
+
+    fn menu_elements(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
+        let Some(rect) = self.menu_rect(output) else { return };
+        let output_loc = output_geometry(output).loc.to_f64();
+        let local = Rectangle::new(rect.loc - output_loc, rect.size);
+        let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
+        let content = self.menu_content();
+        let ui = &self.config.ui;
+        let accent = self.config.decoration.active_border;
+        let key = crate::ui::key_of((
+            geometry.size.w,
+            geometry.size.h,
+            scale.to_bits(),
+            &content,
+            accent.0.map(f32::to_bits),
+            format!("{ui:?}"),
+        ));
+        let buffer = self.renderables.menus.entry(output.name()).or_default();
+        buffer.update(renderer, key, geometry.size, |cr| {
+            crate::ui::lebmenu::draw(cr, scale, (rect.size.w, rect.size.h), &content, ui, accent);
+        });
+        if let Some(element) = buffer.element(geometry.loc, 1.0) {
+            out.push(OutputElements::Ui(element));
+        }
     }
 
     fn special_dim(&self, ws: WorkspaceId) -> f32 {
