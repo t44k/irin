@@ -364,6 +364,8 @@ pub struct Decoration {
     pub inactive_border: Option<ColorRef>,
     pub corner_radius: f64,
     pub dim_special: f32,
+    /// How strongly what's behind a shown special workspace is blurred: passes, 0 (off) to 8.
+    pub special_blur: u32,
     pub background: Color,
 }
 
@@ -375,6 +377,7 @@ impl Default for Decoration {
             inactive_border: None,
             corner_radius: 10.0,
             dim_special: 0.3,
+            special_blur: 5,
             background: Color([0.07, 0.07, 0.09, 1.0]),
         }
     }
@@ -754,6 +757,8 @@ pub struct SpecialConfig {
     pub gaps: Option<f64>,
     pub border: bool,
     pub dim: Option<f32>,
+    /// Blur passes behind it; `[decoration] special_blur` by default.
+    pub blur: Option<u32>,
     /// Show the strip of sets; without it the workspace is a single tiled set.
     pub strip: bool,
 }
@@ -767,6 +772,7 @@ impl Default for SpecialConfig {
             gaps: None,
             border: true,
             dim: None,
+            blur: None,
             strip: true,
         }
     }

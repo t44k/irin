@@ -684,8 +684,15 @@ impl Lebedia {
 
         if self.output_lit(output) {
             let visible: Vec<WorkspaceId> = self.visible_workspaces_on(output);
+            // Behind a blurred special workspace, windows are only seen through an offscreen
+            // copy, like thumbnails: they get callbacks at that rate.
+            let blurred = self
+                .output_state(output)
+                .filter(|os| os.special.is_some_and(|ws| self.special_blur(ws) > 0))
+                .map(|os| os.workspace);
             for id in self.window_ids_on_workspaces(&visible) {
-                let thumbnail_only = self.is_thumbnail_only(id);
+                let behind_blur = blurred.is_some() && self.window(id).is_some_and(|w| Some(w.workspace) == blurred);
+                let thumbnail_only = self.is_thumbnail_only(id) || behind_blur;
                 let Some(mapped) = self.window_mut(id) else { continue };
                 if thumbnail_only {
                     let due = mapped

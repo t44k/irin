@@ -1,6 +1,7 @@
 //! Turns the model into render elements for one output, front to back.
 
 pub mod anim;
+pub mod blur;
 pub mod clipped;
 pub mod shaders;
 pub mod thumbnail;
@@ -50,6 +51,7 @@ render_elements! {
     Thumbnail = ThumbnailElement,
     Clipped = ClippedSurfaceElement,
     Ui = UiElement,
+    Blur = blur::BlurElement,
 }
 
 /// Render state that outlives a frame: cached border elements (stable ids keep damage
@@ -63,6 +65,8 @@ pub struct Renderables {
     menus: HashMap<String, UiBuffer>,
     dim_ids: HashMap<String, Id>,
     lock_ids: HashMap<String, Id>,
+    /// What's behind a shown special workspace, blurred, per output.
+    blurs: HashMap<String, blur::Blur>,
 }
 
 /// Plane-shader elements keep a stable id per key and a commit counter that moves whenever
@@ -162,12 +166,15 @@ impl Lebedia {
             self.menu_elements(renderer, output, scale, &mut elements);
         }
 
-        // The special workspace, possibly sliding in or out, over a dimmed regular workspace.
+        // The special workspace, possibly sliding in or out, over a dimmed (and blurred) regular
+        // workspace.
         let (special_ws, special_progress) = match (special, special_slide) {
             (_, Some(slide)) => (Some(slide.workspace), Some((slide.showing, slide.progress))),
             (Some(ws), None) => (Some(ws), None),
             (None, None) => (None, None),
         };
+        // How much the blur shows (it fades with the slide) and how strong it is.
+        let mut veil = (0.0, 0);
         if let Some(ws) = special_ws {
             let height = output_geo.size.h;
             let (offset_y, dim_factor) = match special_progress {
@@ -176,6 +183,7 @@ impl Lebedia {
                 None => (0.0, 1.0),
             };
             self.workspace_elements(renderer, shaders.as_deref(), ws, output, Point::from((0.0, offset_y)), scale, &mut elements);
+            veil = (dim_factor.clamp(0.0, 1.0), self.special_blur(ws));
             let dim = self.special_dim(ws) * dim_factor.clamp(0.0, 1.0) as f32;
             if dim > 0.0 {
                 let id = self.renderables.dim_ids.entry(output.name()).or_insert_with(Id::new).clone();
@@ -189,26 +197,78 @@ impl Lebedia {
             }
         }
 
+        // What's normally on screen: the regular workspace, the bottom layers, the wallpaper.
+        let mut behind = Vec::new();
         match workspace_slide {
             Some(slide) => {
                 let width = output_geo.size.w;
                 let dir = f64::from(slide.direction);
                 let p = slide.progress;
-                self.workspace_elements(renderer, shaders.as_deref(), slide.to, output, Point::from((dir * width * (1.0 - p), 0.0)), scale, &mut elements);
-                self.workspace_elements(renderer, shaders.as_deref(), slide.from, output, Point::from((-dir * width * p, 0.0)), scale, &mut elements);
+                self.workspace_elements(renderer, shaders.as_deref(), slide.to, output, Point::from((dir * width * (1.0 - p), 0.0)), scale, &mut behind);
+                self.workspace_elements(renderer, shaders.as_deref(), slide.from, output, Point::from((-dir * width * p, 0.0)), scale, &mut behind);
             }
             None => {
-                self.workspace_elements(renderer, shaders.as_deref(), regular, output, Point::default(), scale, &mut elements);
+                self.workspace_elements(renderer, shaders.as_deref(), regular, output, Point::default(), scale, &mut behind);
             }
         }
-
-        layer_elements(renderer, output, Layer::Bottom, scale, &mut elements);
-        layer_elements(renderer, output, Layer::Background, scale, &mut elements);
+        layer_elements(renderer, output, Layer::Bottom, scale, &mut behind);
+        layer_elements(renderer, output, Layer::Background, scale, &mut behind);
         let size = output_geo.size.to_physical_precise_round(scale);
         if let Some(wallpaper) = self.wallpaper_element(renderer, output, size) {
-            elements.push(OutputElements::Ui(wallpaper));
+            behind.push(OutputElements::Ui(wallpaper));
+        }
+
+        let (shown, passes) = veil;
+        match self.blurred(renderer, output, &behind, size, scale, passes, shown) {
+            Some(blurred) => {
+                elements.push(OutputElements::Blur(blurred));
+                // Fading in or out over the sharp picture.
+                if shown < 1.0 {
+                    elements.extend(behind);
+                }
+            }
+            None => elements.extend(behind),
         }
         elements
+    }
+
+    /// `behind` blurred `passes` times at `shown` opacity, while a special workspace shows;
+    /// otherwise the blur is dropped (its textures freed).
+    #[allow(clippy::too_many_arguments)]
+    fn blurred(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        behind: &[OutputElements],
+        size: Size<i32, Physical>,
+        scale: f64,
+        passes: u32,
+        shown: f64,
+    ) -> Option<blur::BlurElement> {
+        if passes == 0 || shown <= 0.0 {
+            self.renderables.blurs.remove(&output.name());
+            return None;
+        }
+        let shaders = Shaders::get(renderer)?;
+        let stale = self.renderables.blurs.get(&output.name()).is_none_or(|b| !b.fits(size, passes));
+        if stale {
+            match blur::Blur::new(renderer, size, scale, passes) {
+                Ok(blur) => {
+                    self.renderables.blurs.insert(output.name(), blur);
+                }
+                Err(err) => {
+                    tracing::warn!("no blur: {err:?}");
+                    return None;
+                }
+            }
+        }
+        let blur = self.renderables.blurs.get_mut(&output.name())?;
+        if let Err(err) = blur.update(renderer, &shaders, behind) {
+            tracing::warn!("blur failed: {err:?}");
+            self.renderables.blurs.remove(&output.name());
+            return None;
+        }
+        Some(blur.element(&shaders, shown as f32))
     }
 
     fn menu_elements(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
@@ -259,6 +319,15 @@ impl Lebedia {
         if let Some(layout) = drawn {
             self.lebmenu.set_layout(&output.name(), rect.loc, layout);
         }
+    }
+
+    /// How many blur passes go behind a special workspace (0: none).
+    pub fn special_blur(&self, ws: WorkspaceId) -> u32 {
+        let blur = match self.workspace(ws).map(|w| &w.kind) {
+            Some(crate::wm::WorkspaceKind::Special(name)) => self.config.special(name).blur.unwrap_or(self.config.decoration.special_blur),
+            _ => self.config.decoration.special_blur,
+        };
+        blur.min(8)
     }
 
     fn special_dim(&self, ws: WorkspaceId) -> f32 {
