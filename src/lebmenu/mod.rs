@@ -5,6 +5,7 @@
 //! brightness keys flash theirs even when the value stays put).
 
 pub mod external;
+pub mod history;
 pub mod menubar;
 pub mod panel;
 pub mod plugin;

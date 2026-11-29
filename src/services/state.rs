@@ -308,12 +308,25 @@ pub struct Notification {
     pub value: Option<u8>,
     /// Unix seconds it arrived.
     pub received: i64,
+    /// The sound the app asks for: a file, or a name in the sound theme.
+    pub sound_file: Option<String>,
+    pub sound_name: Option<String>,
+    /// Silent, whatever lebedia would play.
+    pub suppress_sound: bool,
+    /// For an answer typed in place (the "inline-reply" action): the field's hint and button.
+    pub reply_placeholder: Option<String>,
+    pub reply_submit: Option<String>,
 }
 
 impl Notification {
     /// The actions shown as buttons ("default" is the notification itself).
     pub fn buttons(&self) -> impl Iterator<Item = &(String, String)> {
         self.actions.iter().filter(|(key, _)| key != "default")
+    }
+
+    /// It takes an answer typed in place.
+    pub fn can_reply(&self) -> bool {
+        self.actions.iter().any(|(key, _)| key == "inline-reply")
     }
 }
 

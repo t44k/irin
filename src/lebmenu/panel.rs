@@ -146,6 +146,11 @@ impl Panel {
         self.focus.is_some()
     }
 
+    /// Puts the keyboard in the input `id` (namespaced, `plugin/input`).
+    pub fn focus_input(&mut self, id: &str) {
+        self.focus = Some(format!("input:{id}"));
+    }
+
     /// Takes what was typed into an input (it's gone from the panel afterwards).
     fn take_draft(&mut self, input: &str) -> Secret {
         if self.focus.as_deref().is_some_and(|f| f.strip_prefix("input:") == Some(input)) {

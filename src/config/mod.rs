@@ -522,13 +522,26 @@ pub struct NotificationsConfig {
     /// Seconds a pop-up stays when the app doesn't say (less for low urgency; critical ones
     /// stay until dismissed).
     pub timeout: f64,
-    /// Notifications kept for the notifications page.
+    /// Notifications kept for the notifications page (saved in the state directory).
     pub history: usize,
+    /// Played when a notification comes and its app asks for none: a name in the sound theme
+    /// or a file; "" for silence. Do not disturb silences all but critical ones.
+    pub sound: String,
+    /// The freedesktop sound theme names are looked up in.
+    pub sound_theme: String,
 }
 
 impl Default for NotificationsConfig {
     fn default() -> Self {
-        NotificationsConfig { enabled: true, take_over: false, max_popups: 3, timeout: 6.0, history: 100 }
+        NotificationsConfig {
+            enabled: true,
+            take_over: false,
+            max_popups: 3,
+            timeout: 6.0,
+            history: 100,
+            sound: "message-new-instant".into(),
+            sound_theme: "freedesktop".into(),
+        }
     }
 }
 

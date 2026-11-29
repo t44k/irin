@@ -133,6 +133,58 @@ pub struct Popups {
     /// Activation tokens handed to apps with an action: honoured like a click.
     pub tokens: Vec<String>,
     measure: Option<PangoMeasure>,
+    /// The next notification id (kept in the saved history).
+    next_id: u32,
+    /// A history save is scheduled.
+    save_pending: bool,
+    last_sound: Option<Instant>,
+}
+
+/// A sound by file name or URI, or by name in the freedesktop sound theme (falling back from
+/// `message-new-instant` to `message-new` and `message`, and to the freedesktop theme).
+fn sound_path(sound: &str, theme: &str) -> Option<std::path::PathBuf> {
+    if let Some(path) = sound.strip_prefix("file://").or_else(|| sound.starts_with('/').then_some(sound)) {
+        let path = std::path::PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let home = crate::paths::home().join(".local/share");
+    let data_home = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or(home);
+    let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let roots: Vec<std::path::PathBuf> =
+        std::iter::once(data_home).chain(data_dirs.split(':').filter(|d| !d.is_empty()).map(std::path::PathBuf::from)).collect();
+    themed_sound(sound, theme, &roots)
+}
+
+/// A sound theme name looked up under `roots` (data directories holding `sounds/`).
+fn themed_sound(sound: &str, theme: &str, roots: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    let mut names = vec![sound.to_string()];
+    let mut name = sound;
+    while let Some((shorter, _)) = name.rsplit_once('-') {
+        names.push(shorter.to_string());
+        name = shorter;
+    }
+    for theme in [theme, "freedesktop"] {
+        for name in &names {
+            for root in roots {
+                for ext in ["oga", "ogg", "wav"] {
+                    let path = root.join("sounds").join(theme).join("stereo").join(format!("{name}.{ext}"));
+                    if path.is_file() {
+                        return Some(path);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The first sound player found on PATH.
+fn sound_player() -> Option<&'static str> {
+    static PLAYER: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *PLAYER.get_or_init(|| {
+        let path = std::env::var_os("PATH")?;
+        ["pw-play", "paplay"].into_iter().find(|player| std::env::split_paths(&path).any(|dir| dir.join(player).is_file()))
+    })
 }
 
 /// Pixels as a cairo surface.
@@ -160,7 +212,10 @@ impl Lebedia {
         let id = notification.id;
         let timeout = self.popup_timeout(&notification);
         let pops = !self.is_locked() && (!self.services_state.notifications.dnd || notification.urgency == Urgency::Critical);
-        // One with the same tag from the same app goes (volume pop-ups and the like).
+        self.notify_popups.next_id = self.notify_popups.next_id.max(id.saturating_add(1));
+        // One with the same tag from the same app goes (volume pop-ups and the like); taking
+        // its place makes no new sound either.
+        let mut replacing = self.services_state.notifications.list.iter().any(|n| n.id == id);
         if let Some(tag) = notification.stack_tag.clone() {
             let older: Vec<u32> = self
                 .services_state
@@ -170,69 +225,162 @@ impl Lebedia {
                 .filter(|n| n.id != id && n.app_name == notification.app_name && n.stack_tag.as_deref() == Some(tag.as_str()))
                 .map(|n| n.id)
                 .collect();
-            self.services_state.notifications.list.retain(|n| !older.contains(&n.id));
-            self.notify_popups.list.retain(|p| !older.contains(&p.id));
-            self.notify_popups.images.retain(|id, _| !older.contains(id));
+            replacing |= !older.is_empty();
+            for old in older {
+                self.forget_notification(old);
+            }
         }
-        // Pixels become a cairo surface once, kept by id.
+        // Pixels become a cairo surface once, kept by id, and a PNG for after a restart.
         match notification.image.take() {
-            Some(NotifyImage::Pixels { width, height, data }) => match surface(width, height, data) {
-                Some(surface) => {
-                    self.notify_popups.images.insert(id, surface);
+            Some(NotifyImage::Pixels { width, height, data }) => {
+                let saved = (!notification.transient).then(|| super::history::save_image(id, width, height, &data)).flatten();
+                notification.image = saved.map(|path| NotifyImage::Path(path.display().to_string()));
+                match surface(width, height, data) {
+                    Some(surface) => {
+                        self.notify_popups.images.insert(id, surface);
+                    }
+                    None => {
+                        self.notify_popups.images.remove(&id);
+                    }
                 }
-                None => {
-                    self.notify_popups.images.remove(&id);
-                }
-            },
+            }
             other => {
                 self.notify_popups.images.remove(&id);
                 notification.image = other;
             }
         }
+        if !replacing {
+            self.notification_sound(&notification);
+        }
         let history = self.config.notifications.history.max(1);
         let state = &mut self.services_state.notifications;
-        match state.list.iter().position(|n| n.id == id) {
-            Some(i) => state.list[i] = notification,
+        let trimmed = match state.list.iter().position(|n| n.id == id) {
+            Some(i) => {
+                state.list[i] = notification;
+                Vec::new()
+            }
             None => {
                 state.list.insert(0, notification);
                 state.unread += 1;
-                for gone in state.list.split_off(history.min(state.list.len())) {
-                    self.notify_popups.images.remove(&gone.id);
-                }
+                state.list.split_off(history.min(state.list.len()))
             }
+        };
+        for gone in trimmed {
+            self.notify_popups.images.remove(&gone.id);
+            super::history::remove_image(&gone);
         }
         if pops {
             self.notify_popups.list.retain(|p| p.id != id);
             self.notify_popups.list.insert(0, Popup { id, until: None, left: timeout, since: Instant::now() });
         }
+        self.history_changed();
         self.refresh_menu();
         self.refresh_panel();
     }
 
     /// The app took its notification back.
     pub fn notification_gone(&mut self, id: u32) {
-        self.services_state.notifications.list.retain(|n| n.id != id);
-        self.notify_popups.list.retain(|p| p.id != id);
-        self.notify_popups.images.remove(&id);
+        self.forget_notification(id);
+        self.history_changed();
         self.refresh_menu();
         self.refresh_panel();
     }
 
-    /// Gone by the user's hand (2), or expired (1, transient ones): the app hears why.
-    fn close_notification(&mut self, id: u32, reason: u32) {
-        let known = self.services_state.notifications.list.iter().any(|n| n.id == id);
-        self.services_state.notifications.list.retain(|n| n.id != id);
+    /// Takes a notification out of the list, the pop-ups and the saved pictures.
+    fn forget_notification(&mut self, id: u32) -> Option<Notification> {
+        let list = &mut self.services_state.notifications.list;
+        let gone = list.iter().position(|n| n.id == id).map(|i| list.remove(i));
         self.notify_popups.list.retain(|p| p.id != id);
         self.notify_popups.images.remove(&id);
-        if known {
-            self.services.send(ServiceCmd::Notify(NotifyCmd::Closed { id, reason }));
+        if let Some(n) = &gone {
+            super::history::remove_image(n);
         }
+        gone
+    }
+
+    /// Gone by the user's hand (2), or expired (1, transient ones): the app hears why.
+    fn close_notification(&mut self, id: u32, reason: u32) {
+        if self.forget_notification(id).is_some() {
+            self.services.send(ServiceCmd::Notify(NotifyCmd::Closed { id, reason }));
+            self.history_changed();
+        }
+    }
+
+    /// Plays the sound for a new notification: the app's, or `[notifications] sound`; none for
+    /// silent ones, and only critical ones while not disturbing.
+    fn notification_sound(&mut self, n: &Notification) {
+        let config = &self.config.notifications;
+        if n.suppress_sound || (self.services_state.notifications.dnd && n.urgency != Urgency::Critical) {
+            return;
+        }
+        let wanted = n
+            .sound_file
+            .clone()
+            .or_else(|| n.sound_name.clone())
+            .or_else(|| Some(config.sound.clone()).filter(|s| !s.is_empty()));
+        let Some(path) = wanted.and_then(|sound| sound_path(&sound, &config.sound_theme)) else { return };
+        // One at a time: a burst of notifications isn't a burst of sounds.
+        if self.notify_popups.last_sound.is_some_and(|at| at.elapsed() < Duration::from_millis(400)) {
+            return;
+        }
+        let Some(player) = sound_player() else {
+            tracing::debug!("notifications: no sound player (pw-play or paplay)");
+            return;
+        };
+        self.notify_popups.last_sound = Some(Instant::now());
+        crate::spawn::spawn(self, player, &[&path.display().to_string()]);
+    }
+
+    /// Saves the history a moment from now (changes come in bursts).
+    fn history_changed(&mut self) {
+        if self.notify_popups.save_pending {
+            return;
+        }
+        self.notify_popups.save_pending = true;
+        let _ = self.loop_handle.insert_source(Timer::from_duration(Duration::from_millis(800)), |_, _, state| {
+            state.lebedia.save_history();
+            TimeoutAction::Drop
+        });
+    }
+
+    /// Writes the history to disk now, if it changed.
+    pub fn save_history(&mut self) {
+        if !self.notify_popups.save_pending {
+            return;
+        }
+        self.notify_popups.save_pending = false;
+        let state = &self.services_state.notifications;
+        let history = super::history::History {
+            next_id: self.notify_popups.next_id,
+            dnd: state.dnd,
+            unread: state.unread,
+            list: state.list.iter().filter(|n| !n.transient).cloned().collect(),
+        };
+        if let Err(err) = super::history::save(&history) {
+            tracing::warn!("notification history not saved: {err}");
+        }
+    }
+
+    /// The saved history, at start.
+    pub fn restore_history(&mut self, history: super::history::History) {
+        let state = &mut self.services_state.notifications;
+        state.list = history.list;
+        state.dnd = history.dnd;
+        state.unread = history.unread;
+        self.notify_popups.next_id = history.next_id;
     }
 
     /// Picks an action ("default": the notification itself), with a token the app may use to
     /// bring its window up; without a default action, its window is brought up here.
     fn invoke_notification(&mut self, id: u32, action: &str) {
         let Some(n) = self.services_state.notifications.list.iter().find(|n| n.id == id).cloned() else { return };
+        // An answer is typed on the notifications page, in the notification's own field.
+        if action == "inline-reply" {
+            self.open_panel(None, Some("notifications".into()));
+            self.lebmenu.panel.focus_input(&format!("notifications/reply:{id}"));
+            self.refresh_panel();
+            return;
+        }
         if n.actions.iter().any(|(key, _)| key == action) {
             let token = self.xdg_activation_state.create_external_token(None).0.to_string();
             self.notify_popups.tokens.push(token.clone());
@@ -291,9 +439,16 @@ impl Lebedia {
                 }
             }
             NotifyAction::Invoke(id, action) => self.invoke_notification(id, &action),
+            NotifyAction::Reply(id, text) => {
+                if !text.is_empty() && self.services_state.notifications.list.iter().any(|n| n.id == id) {
+                    self.services.send(ServiceCmd::Notify(NotifyCmd::Reply { id, text }));
+                    self.close_notification(id, 2);
+                }
+            }
             NotifyAction::MarkRead => self.services_state.notifications.unread = 0,
             NotifyAction::TakeOver => self.services.send(ServiceCmd::Notify(NotifyCmd::TakeOver)),
         }
+        self.history_changed();
         self.refresh_menu();
         self.refresh_panel();
     }
@@ -494,6 +649,18 @@ mod tests {
         assert_eq!(image_src(&n, false).as_deref(), Some("file:/x/y.jpg"));
         let n = Notification { desktop_entry: Some("chromium".into()), ..Default::default() };
         assert_eq!(image_src(&n, false).as_deref(), Some("icon:chromium"));
+    }
+
+    #[test]
+    fn sounds_fall_back_by_name_and_theme() {
+        let root = std::env::temp_dir().join(format!("lebedia-sound-test-{}", std::process::id()));
+        let dir = root.join("sounds/freedesktop/stereo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("message.oga"), b"").unwrap();
+        let roots = vec![root.clone()];
+        assert_eq!(themed_sound("message-new-instant", "ocean", &roots), Some(dir.join("message.oga")));
+        assert_eq!(themed_sound("bell", "ocean", &roots), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

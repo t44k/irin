@@ -17,6 +17,7 @@ use zbus::zvariant::{OwnedValue, Value};
 
 use super::ServiceEvent;
 use super::state::{Notification, NotifyImage, NotifyOwner, Urgency};
+use crate::secret::Secret;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -30,6 +31,8 @@ pub enum NotifyCmd {
     Invoke { id: u32, action: String, token: Option<String> },
     /// It went away: 1 expired, 2 dismissed, 3 closed by the app.
     Closed { id: u32, reason: u32 },
+    /// An answer typed in place ("inline-reply").
+    Reply { id: u32, text: Secret },
     /// Takes the name from the server holding it, if that one allows it.
     TakeOver,
 }
@@ -186,6 +189,11 @@ fn parse(
         stack_tag: string("x-canonical-private-synchronous").or_else(|| string("x-dunst-stack-tag")).or_else(|| string("synchronous")),
         value,
         received: chrono::Local::now().timestamp(),
+        sound_file: string("sound-file"),
+        sound_name: string("sound-name"),
+        suppress_sound: flag("suppress-sound"),
+        reply_placeholder: string("x-kde-reply-placeholder-text").map(|t| truncate(t, 80)),
+        reply_submit: string("x-kde-reply-submit-button-text").map(|t| truncate(t, 24)),
     }
 }
 
@@ -197,7 +205,7 @@ struct Server {
 #[zbus::interface(name = "org.freedesktop.Notifications")]
 impl Server {
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["actions", "body", "body-markup", "icon-static", "persistence"]
+        vec!["actions", "body", "body-markup", "icon-static", "inline-reply", "persistence", "sound"]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -236,6 +244,10 @@ impl Server {
 
     #[zbus(signal)]
     async fn activation_token(emitter: &SignalEmitter<'_>, id: u32, activation_token: &str) -> zbus::Result<()>;
+
+    /// KDE's extension for answers typed in place.
+    #[zbus(signal)]
+    async fn notification_replied(emitter: &SignalEmitter<'_>, id: u32, text: &str) -> zbus::Result<()>;
 }
 
 /// Who holds the name now: us, or which program.
@@ -263,10 +275,12 @@ pub async fn run(
     events: channel::Sender<ServiceEvent>,
     requests: async_channel::Receiver<NotifyCmd>,
     take_over: bool,
+    first_id: u32,
 ) -> anyhow::Result<()> {
     let server = session.object_server();
     let _ = server.remove::<Server, _>(PATH).await;
-    server.at(PATH, Server { next_id: AtomicU32::new(1), events: events.clone() }).await?;
+    // Ids go on from the saved history's, so new notifications never take restored ones' ids.
+    server.at(PATH, Server { next_id: AtomicU32::new(first_id.max(1)), events: events.clone() }).await?;
     let iface = server.interface::<_, Server>(PATH).await?;
     let dbus = DBusProxy::new(&session).await?;
     let mut owners = dbus.receive_name_owner_changed_with_args(&[(0, NAME)]).await?;
@@ -301,6 +315,9 @@ pub async fn run(
             }
             Next::Request(Some(NotifyCmd::Closed { id, reason })) => {
                 let _ = Server::notification_closed(iface.signal_emitter(), id, reason).await;
+            }
+            Next::Request(Some(NotifyCmd::Reply { id, text })) => {
+                let _ = Server::notification_replied(iface.signal_emitter(), id, text.expose()).await;
             }
             Next::Request(Some(NotifyCmd::TakeOver)) => {
                 if let Err(err) = dbus.request_name(name.clone(), pushy).await {

@@ -398,10 +398,11 @@ pub async fn run(
             false
         }
     };
-    if agent_ok && foreground.get() {
-        if let Err(err) = set_default_agent(&connection, true).await {
-            tracing::warn!("bluetooth: not the default pairing agent: {err:#}");
-        }
+    if agent_ok
+        && foreground.get()
+        && let Err(err) = set_default_agent(&connection, true).await
+    {
+        tracing::warn!("bluetooth: not the default pairing agent: {err:#}");
     }
     let (done_tx, done_rx) = async_channel::unbounded::<Done>();
     let mut busy: HashMap<String, &'static str> = HashMap::new();

@@ -232,6 +232,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
+    // Whatever the reason for leaving, the notification history gets written.
+    state.lebedia.save_history();
 
     if let Some(path) = ipc_path {
         let _ = std::fs::remove_file(path);

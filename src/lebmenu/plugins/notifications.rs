@@ -64,9 +64,31 @@ fn card(n: &Notification, now: chrono::DateTime<chrono::Local>, sent: bool) -> N
     if !n.body.is_empty() {
         children.push(Node::Label { text: n.body.clone(), style: TextStyle::Dim, color: None, wrap: true });
     }
+    // An answer typed in place, for apps that take one.
+    if n.can_reply() {
+        let input = format!("reply:{}", n.id);
+        children.push(Node::Row {
+            gap: Some(Num(8.0)),
+            align: Align::Default,
+            children: vec![
+                Node::Input { id: input.clone(), placeholder: n.reply_placeholder.clone().unwrap_or_else(|| "Reply…".into()), secret: false },
+                Node::Button {
+                    id: format!("send:{}", n.id),
+                    label: Some(n.reply_submit.clone().unwrap_or_else(|| "Send".into())),
+                    glyph: None,
+                    variant: Variant::Primary,
+                    vertical: false,
+                    enabled: true,
+                    countdown: None,
+                    submit: Some(input),
+                },
+            ],
+        });
+    }
     let mut buttons: Vec<Node> = n
         .actions
         .iter()
+        .filter(|(key, _)| key != "inline-reply")
         .map(|(key, label)| Node::Button {
             id: format!("act:{}:{key}", n.id),
             label: Some(if label.is_empty() { "Open".into() } else { label.clone() }),
@@ -212,6 +234,11 @@ impl Plugin for Notifications {
             UiEvent::Toggle { id, value } if id == "dnd" => out.push(act(NotifyAction::Dnd(Some(value)))),
             UiEvent::Click { id } if id == "clear" => out.push(act(NotifyAction::Clear)),
             UiEvent::Click { id } if id == "take-over" => out.push(act(NotifyAction::TakeOver)),
+            UiEvent::Submit { id, text } => {
+                if let Some(n) = id.strip_prefix("reply:").and_then(|n| n.parse().ok()) {
+                    out.push(act(NotifyAction::Reply(n, text)));
+                }
+            }
             UiEvent::Click { id } => {
                 if let Some(n) = id.strip_prefix("close:").and_then(|n| n.parse().ok()) {
                     out.push(act(NotifyAction::Dismiss(Some(n))));

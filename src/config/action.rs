@@ -146,6 +146,8 @@ pub enum NotifyAction {
     Dismiss(Option<u32>),
     /// Picks an action ("default" is the notification itself).
     Invoke(u32, String),
+    /// An answer typed in place.
+    Reply(u32, crate::secret::Secret),
     /// The notifications page was looked at.
     MarkRead,
     TakeOver,

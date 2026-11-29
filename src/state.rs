@@ -402,14 +402,16 @@ impl Lebedia {
         let real = matches!(backend, Backend::Udev(_));
         let loop_handle_for_art = loop_handle.clone();
         let notify = &config.notifications;
+        // The saved notifications, so ids go on from theirs.
+        let history = crate::lebmenu::history::load();
         let services = crate::services::Services::start(
             &loop_handle,
             crate::services::ServicesMode::from_env(headless),
             real,
-            notify.enabled.then_some(notify.take_over),
+            notify.enabled.then_some((notify.take_over, history.next_id)),
         );
 
-        Lebedia {
+        let mut lebedia = Lebedia {
             config,
             config_path,
             mod_override,
@@ -502,7 +504,9 @@ impl Lebedia {
             pending_spawn_targets: Vec::new(),
             ipc_subscribers: Vec::new(),
             ipc_last_snapshot: None,
-        }
+        };
+        lebedia.restore_history(history);
+        lebedia
     }
 
     pub fn next_id(&mut self) -> u64 {

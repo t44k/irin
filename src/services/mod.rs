@@ -116,8 +116,8 @@ pub struct Services {
 
 impl Services {
     /// `real`: lebedia runs as a session of its own (on a TTY), so it may act on the machine.
-    /// `notifications`: run the notification server (`Some(take_over)`).
-    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode, real: bool, notifications: Option<bool>) -> Services {
+    /// `notifications`: run the notification server (`Some((take_over, first_id))`).
+    pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode, real: bool, notifications: Option<(bool, u32)>) -> Services {
         let (events, receiver) = channel::channel::<ServiceEvent>();
         if let Err(err) = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(event) = event {
@@ -132,14 +132,14 @@ impl Services {
         // session bus (`dbus-run-session`, `LEBEDIA_NOTIFICATIONS=dbus`).
         let alone = std::env::var("LEBEDIA_NOTIFICATIONS").is_ok_and(|v| v == "dbus");
         let notify = match notifications {
-            Some(take_over) if mode == ServicesMode::Dbus => Some((notify_rx, take_over)),
-            Some(take_over) if alone => {
+            Some((take_over, first_id)) if mode == ServicesMode::Dbus => Some((notify_rx, take_over, first_id)),
+            Some((take_over, first_id)) if alone => {
                 let events = events.clone();
                 let spawned = std::thread::Builder::new().name("lebedia-notify".into()).spawn(move || {
                     async_io::block_on(async move {
                         match zbus::Connection::session().await {
                             Ok(session) => supervise("notifications", events.clone(), move || {
-                                notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over)
+                                notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over, first_id)
                             })
                             .await,
                             Err(err) => {
@@ -199,7 +199,7 @@ async fn run_dbus(
     events: channel::Sender<ServiceEvent>,
     inbox: async_channel::Receiver<ServiceCmd>,
     real: bool,
-    notify: Option<(async_channel::Receiver<NotifyCmd>, bool)>,
+    notify: Option<(async_channel::Receiver<NotifyCmd>, bool, u32)>,
 ) {
     let ex = Rc::new(async_executor::LocalExecutor::new());
     // Services spawn their slow operations onto it too.
@@ -221,10 +221,10 @@ async fn run_dbus(
         let (fingerprint_tx, fingerprint_rx) = async_channel::unbounded::<FingerprintCmd>();
         match zbus::Connection::session().await {
             Ok(session) => {
-                if let Some((notify_rx, take_over)) = notify {
+                if let Some((notify_rx, take_over, first_id)) = notify {
                     let (session, events) = (session.clone(), events.clone());
                     ex.spawn(supervise("notifications", events.clone(), move || {
-                        notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over)
+                        notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over, first_id)
                     }))
                     .detach();
                 }
