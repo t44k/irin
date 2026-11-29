@@ -97,6 +97,15 @@ pub enum SetTarget {
     New,
 }
 
+/// Volume, microphone and brightness changes; steps are percentage points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaAction {
+    Volume(i32),
+    VolumeMute,
+    MicMute,
+    Brightness(i32),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
     Copy,
@@ -153,6 +162,7 @@ pub enum Action {
     Dpms(Toggle),
     /// Locks the session with the built-in lock screen.
     Lock,
+    Media(MediaAction),
     /// leblaunch: `launcher [toggle|open|close|type <text>]`.
     Launcher(crate::ui::launcher::LauncherCmd),
     /// Interactive move of the window under the pointer (mouse binds only).
@@ -304,6 +314,28 @@ impl Action {
                 other => bail!("unknown shortcut `{other}` (copy, cut or paste)"),
             }),
             "dpms" => Action::Dpms(Toggle::parse(arg(0))?),
+            "volume" | "brightness" | "mic-mute" => {
+                let step = |i: usize| -> anyhow::Result<i32> {
+                    match arg(i) {
+                        None => Ok(5),
+                        Some(n) => match n.trim_end_matches('%').parse::<i32>() {
+                            Ok(n) if (1..=100).contains(&n) => Ok(n),
+                            _ => bail!("bad step `{n}` (1 to 100)"),
+                        },
+                    }
+                };
+                Action::Media(match (verb, arg(0)) {
+                    ("volume", Some("up")) => MediaAction::Volume(step(1)?),
+                    ("volume", Some("down")) => MediaAction::Volume(-step(1)?),
+                    ("volume", Some("mute")) => MediaAction::VolumeMute,
+                    ("brightness", Some("up")) => MediaAction::Brightness(step(1)?),
+                    ("brightness", Some("down")) => MediaAction::Brightness(-step(1)?),
+                    ("mic-mute", None) => MediaAction::MicMute,
+                    ("mic-mute", Some(_)) => bail!("`mic-mute` takes no arguments"),
+                    ("volume", _) => bail!("`volume` takes up [step], down [step] or mute"),
+                    _ => bail!("`brightness` takes up [step] or down [step]"),
+                })
+            }
             "lock" => {
                 no_args()?;
                 Action::Lock
@@ -377,6 +409,17 @@ mod tests {
         assert!(Action::parse("set-move left").is_err());
         assert!(Action::parse("layout spiral").is_err());
         assert!(Action::parse("move-to-set 0").is_err());
+    }
+
+    #[test]
+    fn parses_media_actions() {
+        assert_eq!(Action::parse("volume up").unwrap(), Action::Media(MediaAction::Volume(5)));
+        assert_eq!(Action::parse("volume down 2").unwrap(), Action::Media(MediaAction::Volume(-2)));
+        assert_eq!(Action::parse("volume mute").unwrap(), Action::Media(MediaAction::VolumeMute));
+        assert_eq!(Action::parse("brightness up 10%").unwrap(), Action::Media(MediaAction::Brightness(10)));
+        assert_eq!(Action::parse("mic-mute").unwrap(), Action::Media(MediaAction::MicMute));
+        assert!(Action::parse("volume loud").is_err());
+        assert!(Action::parse("brightness up 0").is_err());
     }
 
     #[test]

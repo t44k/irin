@@ -166,6 +166,7 @@ pub struct Lebedia {
     pub launcher: crate::ui::launcher::Launcher,
     pub icons: crate::ui::icons::IconCache,
     pub locker: crate::ui::lock::Locker,
+    pub media: crate::ui::media::Media,
     /// The last input event, for the idle timeouts.
     pub last_activity: std::time::Instant,
     /// A value that just changed, shown in lebmenu until the instant.
@@ -352,6 +353,7 @@ impl Lebedia {
         crate::ui::lebmenu::start(&loop_handle);
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
         let locker = crate::ui::lock::Locker::new(&loop_handle);
+        let media = crate::ui::media::Media::new(&loop_handle);
         crate::ui::lock::start_idle_timer(&loop_handle);
 
         Lebedia {
@@ -421,6 +423,7 @@ impl Lebedia {
             launcher: Default::default(),
             icons,
             locker,
+            media,
             last_activity: std::time::Instant::now(),
             osd: None,
             menu_shown: None,

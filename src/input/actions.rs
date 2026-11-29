@@ -10,7 +10,7 @@ impl State {
     pub fn do_action(&mut self, action: Action, time: InputTime) {
         tracing::debug!(?action, "action");
         let lb = &mut self.lebedia;
-        if lb.is_locked() && !matches!(action, Action::Spawn(_) | Action::Dpms(_) | Action::Quit) {
+        if lb.is_locked() && !matches!(action, Action::Spawn(_) | Action::Dpms(_) | Action::Media(_) | Action::Quit) {
             return;
         }
         match action {
@@ -111,6 +111,7 @@ impl State {
             }
             Action::Launcher(cmd) => lb.launcher_cmd(cmd),
             Action::Lock => lb.lock_now(),
+            Action::Media(action) => lb.media_action(action),
             Action::MoveWindow | Action::ResizeWindow => (),
         }
         self.apply_pending_focus();
