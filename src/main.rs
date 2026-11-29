@@ -9,6 +9,7 @@ mod layout;
 mod paths;
 mod protocols;
 mod render;
+mod secret;
 mod spawn;
 mod state;
 mod theme;

@@ -1,0 +1,341 @@
+//! A small declarative UI: plugins describe a page or a card as a tree of [`Node`]s, which is
+//! laid out ([`layout`]), drawn with cairo ([`draw`]) and hit-tested ([`hit`]) by lebedia.
+//!
+//! The tree is plain data (serde, tagged by `"type"`), so external plugins send the same JSON
+//! the built-in ones build in Rust. Its vocabulary follows noctalia's `ui.*` functions. Colors
+//! are Material role names (`"primary"`, `"on_surface/0.5"`) or hex. Text typed into an input
+//! is not part of the tree: it lives with the panel and reaches the plugin on submit.
+
+pub mod draw;
+pub mod hit;
+pub mod layout;
+pub mod text;
+
+use std::hash::{Hash, Hasher};
+
+use serde::{Deserialize, Serialize};
+
+use crate::secret::Secret;
+
+/// An `f32` that can be hashed (by its bits) so whole trees can be compared and keyed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Num(pub f32);
+
+impl Eq for Num {}
+
+impl Hash for Num {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.to_bits().hash(state);
+    }
+}
+
+impl From<f32> for Num {
+    fn from(value: f32) -> Num {
+        Num(if value.is_finite() { value } else { 0.0 })
+    }
+}
+
+impl Num {
+    pub fn get(self) -> f64 {
+        f64::from(if self.0.is_finite() { self.0 } else { 0.0 })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Align {
+    /// Columns stretch their children to the full width; rows centre them vertically.
+    #[default]
+    Default,
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextStyle {
+    #[default]
+    Body,
+    /// Bold, a little larger: section headings.
+    Title,
+    /// Secondary text.
+    Dim,
+    /// Small secondary text: captions, details.
+    Small,
+    /// Large and bold: a temperature, a battery level.
+    Big,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Variant {
+    #[default]
+    Normal,
+    Primary,
+    Danger,
+    /// No background until hovered.
+    Ghost,
+}
+
+/// One row of a list: a network, a device, a player.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    pub key: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub glyph: Option<String>,
+    /// Text at the end of the row: a signal strength, a battery level.
+    pub trailing: Option<String>,
+    /// Highlighted (connected, playing).
+    pub active: bool,
+    /// Shown under the row: actions, a password field.
+    pub expanded: Option<Box<Node>>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum Node {
+    Column {
+        #[serde(default)]
+        gap: Option<Num>,
+        #[serde(default)]
+        align: Align,
+        children: Vec<Node>,
+    },
+    Row {
+        #[serde(default)]
+        gap: Option<Num>,
+        #[serde(default)]
+        align: Align,
+        children: Vec<Node>,
+    },
+    /// Equal-width columns, filled row by row.
+    Grid {
+        columns: u8,
+        #[serde(default)]
+        gap: Option<Num>,
+        children: Vec<Node>,
+    },
+    /// A rounded box around its child.
+    Card {
+        #[serde(default)]
+        fill: Option<String>,
+        #[serde(default)]
+        padding: Option<Num>,
+        child: Box<Node>,
+    },
+    /// Its child, cut to `max_height` and scrollable with the wheel.
+    Scroll { id: String, max_height: Num, child: Box<Node> },
+    Label {
+        text: String,
+        #[serde(default)]
+        style: TextStyle,
+        #[serde(default)]
+        color: Option<String>,
+        /// Wrap onto more lines instead of ellipsizing.
+        #[serde(default)]
+        wrap: bool,
+    },
+    /// A Nerd Font icon.
+    Glyph {
+        glyph: String,
+        #[serde(default)]
+        size: Option<Num>,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    /// `icon:<name>` (icon theme), `file:<path>` or `url:<https…>`.
+    Image {
+        src: String,
+        size: Num,
+        #[serde(default)]
+        round: bool,
+    },
+    Button {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        glyph: Option<String>,
+        #[serde(default)]
+        variant: Variant,
+        /// The glyph above the label, in a taller button.
+        #[serde(default)]
+        vertical: bool,
+        #[serde(default = "yes")]
+        enabled: bool,
+        /// 0..1 of a running countdown, drawn as a ring.
+        #[serde(default)]
+        countdown: Option<Num>,
+    },
+    /// A shortcut on the home page: a glyph, a label, a detail line; `active` lights it up.
+    Tile {
+        id: String,
+        glyph: String,
+        label: String,
+        #[serde(default)]
+        detail: Option<String>,
+        #[serde(default)]
+        active: bool,
+    },
+    Toggle {
+        id: String,
+        #[serde(default)]
+        label: Option<String>,
+        value: bool,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+    /// One choice out of a few, side by side.
+    Segmented {
+        id: String,
+        options: Vec<String>,
+        #[serde(default)]
+        selected: Option<usize>,
+    },
+    Slider {
+        id: String,
+        /// 0..1.
+        value: Num,
+        #[serde(default)]
+        glyph: Option<String>,
+        /// Shown at the end, e.g. "45%".
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// `label        ‹ value ›`: steps through choices.
+    Stepper { id: String, label: String, value: String },
+    Progress {
+        /// 0..1.
+        value: Num,
+        #[serde(default)]
+        color: Option<String>,
+    },
+    List { id: String, items: Vec<Item> },
+    /// A text field; its text lives in the panel and arrives with `UiEvent::Submit`.
+    Input {
+        id: String,
+        #[serde(default)]
+        placeholder: String,
+        #[serde(default)]
+        secret: bool,
+    },
+    Separator,
+    /// Fixed space, or (without a size) whatever is left in a row.
+    Spacer {
+        #[serde(default)]
+        size: Option<Num>,
+    },
+    /// A node type from a newer protocol; takes no space.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the user did on a node, for the plugin that owns it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiEvent {
+    Click { id: String },
+    Toggle { id: String, value: bool },
+    Select { id: String, index: usize },
+    /// `done` once the drag ends (or for a single click or wheel step).
+    Slide { id: String, value: f32, done: bool },
+    Step { id: String, delta: i8 },
+    Item { list: String, key: String },
+    Submit { id: String, text: Secret },
+}
+
+/// Shorthands for building trees in Rust.
+impl Node {
+    pub fn column(children: Vec<Node>) -> Node {
+        Node::Column { gap: None, align: Align::Default, children }
+    }
+
+    pub fn row(children: Vec<Node>) -> Node {
+        Node::Row { gap: None, align: Align::Default, children }
+    }
+
+    pub fn label(text: impl Into<String>) -> Node {
+        Node::Label { text: text.into(), style: TextStyle::Body, color: None, wrap: false }
+    }
+
+    pub fn styled(text: impl Into<String>, style: TextStyle) -> Node {
+        Node::Label { text: text.into(), style, color: None, wrap: false }
+    }
+
+    pub fn glyph(glyph: impl Into<String>) -> Node {
+        Node::Glyph { glyph: glyph.into(), size: None, color: None }
+    }
+
+    pub fn card(child: Node) -> Node {
+        Node::Card { fill: None, padding: None, child: Box::new(child) }
+    }
+
+    pub fn button(id: impl Into<String>, label: impl Into<String>) -> Node {
+        Node::Button {
+            id: id.into(),
+            label: Some(label.into()),
+            glyph: None,
+            variant: Variant::Normal,
+            vertical: false,
+            enabled: true,
+            countdown: None,
+        }
+    }
+
+    pub fn spacer() -> Node {
+        Node::Spacer { size: None }
+    }
+
+    /// Number of nodes in the tree, for limits on plugin input.
+    pub fn count(&self) -> usize {
+        1 + self.children().map(Node::count).sum::<usize>()
+    }
+
+    pub fn depth(&self) -> usize {
+        1 + self.children().map(Node::depth).max().unwrap_or(0)
+    }
+
+    fn children(&self) -> Box<dyn Iterator<Item = &Node> + '_> {
+        match self {
+            Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } => {
+                Box::new(children.iter())
+            }
+            Node::Card { child, .. } | Node::Scroll { child, .. } => Box::new(std::iter::once(&**child)),
+            Node::List { items, .. } => Box::new(items.iter().filter_map(|i| i.expanded.as_deref())),
+            _ => Box::new(std::iter::empty()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_shape() {
+        let json = r#"{"type":"column","gap":8,"children":[
+            {"type":"label","text":"Fans","style":"title"},
+            {"type":"row","children":[{"type":"glyph","glyph":"x","color":"primary"},{"type":"label","text":"2400 rpm"},
+              {"type":"spacer"},{"type":"toggle","id":"auto","label":"Auto","value":true}]},
+            {"type":"slider","id":"speed","value":0.4},
+            {"type":"hologram","id":"from-the-future"},
+            {"type":"list","id":"sensors","items":[{"key":"cpu","title":"CPU","trailing":"61 °C"}]}]}"#;
+        let node: Node = serde_json::from_str(json).unwrap();
+        let Node::Column { gap, children, .. } = &node else { panic!() };
+        assert_eq!(*gap, Some(Num(8.0)));
+        assert_eq!(children[3], Node::Unknown);
+        assert!(matches!(&children[1], Node::Row { children, .. } if matches!(children[3], Node::Toggle { value: true, enabled: true, .. })));
+        assert_eq!(node.count(), 10);
+        assert_eq!(node.depth(), 3);
+        // Round trip.
+        let again: Node = serde_json::from_str(&serde_json::to_string(&node).unwrap()).unwrap();
+        assert_eq!(node, again);
+    }
+}

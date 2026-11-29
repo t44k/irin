@@ -11,6 +11,7 @@ pub mod launcher;
 pub mod lebmenu;
 pub mod lock;
 pub mod media;
+pub mod node;
 pub mod sysinfo;
 pub mod titlebar;
 
