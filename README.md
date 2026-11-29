@@ -21,6 +21,8 @@ still work through the usual protocols.
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
+| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/lebedia/clipboard.json`), the latest three under the menubar after a copy, a Clipboard page; lebedia holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
+| Mod+C/X/V copy, cut and paste in any app: Ctrl+Shift+C/V in terminals (recognised by their .desktop files), Ctrl+C/X/V elsewhere | done, verified headless (Alacritty, zenity) |
 | Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `LEBEDIA_BLUR_TIMING=<frames>` measures it) | done |
 | External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, lebmenu, the launcher, tab bars and the lock screen | done |
@@ -64,7 +66,8 @@ Actions:
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
   `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|
-  clear|dismiss [id]|invoke <id> [action]|take-over>`.
+  clear|dismiss [id]|invoke <id> [action]|take-over>`, `clipboard <paste|copy|remove> [n]`
+  (the n-th newest copy), `clipboard clear`.
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
@@ -90,14 +93,15 @@ Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, scr
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
 (keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
 
-`send-shortcut` sends Ctrl+key (Ctrl+Shift+key to the apps listed in `clipboard.terminals`),
-which gives macOS-style Mod+C/X/V everywhere.
+`send-shortcut` sends Ctrl+C/X/V, or Ctrl+Shift+C/V to terminals (by their .desktop files, the
+usual app ids and `clipboard.terminals`; cut copies there), which gives macOS-style Mod+C/X/V
+everywhere.
 
 ## IPC
 
 ```sh
 lebedia msg stage cycle-next          # any action
-lebedia msg windows                   # or workspaces, outputs, focused, version, theme, panel, widgets, services
+lebedia msg windows                   # or workspaces, outputs, focused, version, theme, panel, widgets, services, clipboard
 lebedia msg event-stream              # one JSON line per state change
 ```
 
