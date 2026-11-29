@@ -689,14 +689,15 @@ impl Lebedia {
         if self.output_lit(output) {
             let visible: Vec<WorkspaceId> = self.visible_workspaces_on(output);
             // Behind a blurred special workspace, windows are only seen through an offscreen
-            // copy, like thumbnails: they get callbacks at that rate.
+            // copy, so they're never anyone's scanout surface; they get a callback every frame
+            // all the same (a film behind the scratchpad keeps playing smoothly).
             let blurred = self
                 .output_state(output)
                 .filter(|os| os.special.is_some_and(|ws| self.special_blur(ws) > 0))
                 .map(|os| os.workspace);
             for id in self.window_ids_on_workspaces(&visible) {
                 let behind_blur = blurred.is_some() && self.window(id).is_some_and(|w| Some(w.workspace) == blurred);
-                let thumbnail_only = self.is_thumbnail_only(id) || behind_blur;
+                let thumbnail_only = self.is_thumbnail_only(id);
                 let Some(mapped) = self.window_mut(id) else { continue };
                 if thumbnail_only {
                     let due = mapped
@@ -706,6 +707,8 @@ impl Lebedia {
                         mapped.last_thumbnail_frame = Some(now_dur);
                         mapped.window.send_frame(output, now, None, thumb_send);
                     }
+                } else if behind_blur {
+                    mapped.window.send_frame(output, now, None, thumb_send);
                 } else {
                     mapped.window.send_frame(output, now, None, should_send);
                 }

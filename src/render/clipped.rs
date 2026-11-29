@@ -43,15 +43,25 @@ impl ClippedSurfaceElement {
     }
 
     fn uniforms(&self, dst: Rectangle<i32, Physical>) -> Vec<Uniform<'static>> {
-        // Maps the shader's texture coordinates (spanning `dst`) to normalised window geometry.
-        let g = self.geometry.to_f64();
+        // Maps the shader's texture coordinates (spanning `dst`) to normalised window geometry,
+        // taken into the space `dst` is drawn in: the output's, unless the surface is drawn
+        // rescaled (shrunk, for the blur behind special workspaces).
+        let natural = self.inner.geometry(Scale::from(self.scale)).to_f64();
         let d = dst.to_f64();
+        let kx = if natural.size.w > 0.0 { d.size.w / natural.size.w } else { 1.0 };
+        let ky = if natural.size.h > 0.0 { d.size.h / natural.size.h } else { 1.0 };
+        let clip = self.geometry.to_f64();
+        let g = Rectangle::<f64, Physical>::new(
+            (d.loc.x + (clip.loc.x - natural.loc.x) * kx, d.loc.y + (clip.loc.y - natural.loc.y) * ky).into(),
+            (clip.size.w * kx, clip.size.h * ky).into(),
+        );
         let sx = d.size.w / g.size.w;
         let sy = d.size.h / g.size.h;
         let tx = (d.loc.x - g.loc.x) / g.size.w;
         let ty = (d.loc.y - g.loc.y) / g.size.h;
         let matrix = [sx as f32, 0.0, 0.0, 0.0, sy as f32, 0.0, tx as f32, ty as f32, 1.0];
-        let geo_size_logical = (g.size.w / self.scale, g.size.h / self.scale);
+        // The corners keep their shape: radii are against the window's own size.
+        let geo_size_logical = (clip.size.w / self.scale, clip.size.h / self.scale);
         vec![
             Uniform::new("input_to_geo", UniformValue::Matrix3x3 { matrices: vec![matrix], transpose: false }),
             Uniform::new("geo_size", UniformValue::_2f(geo_size_logical.0 as f32, geo_size_logical.1 as f32)),
@@ -61,7 +71,8 @@ impl ClippedSurfaceElement {
                 self.radii[2] as f32,
                 self.radii[3] as f32,
             )),
-            Uniform::new("scale", UniformValue::_1f(self.scale as f32)),
+            // Edges are smoothed over a pixel of what's drawn.
+            Uniform::new("scale", UniformValue::_1f((self.scale * kx) as f32)),
         ]
     }
 }

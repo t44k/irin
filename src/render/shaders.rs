@@ -167,50 +167,6 @@ void main() {
 }
 "#;
 
-/// Dual-Kawase blur, going down a level: the texture on unit 1 sampled at its centre and four
-/// diagonal neighbours `offset` half-pixels away.
-const BLUR_DOWN: &str = r#"
-precision highp float;
-varying vec2 v_coords;
-uniform float alpha;
-uniform sampler2D src_tex;
-uniform vec2 halfpixel;
-uniform float offset;
-
-void main() {
-    vec2 d = halfpixel * offset;
-    vec4 sum = texture2D(src_tex, v_coords) * 4.0;
-    sum += texture2D(src_tex, v_coords - d);
-    sum += texture2D(src_tex, v_coords + d);
-    sum += texture2D(src_tex, v_coords + vec2(d.x, -d.y));
-    sum += texture2D(src_tex, v_coords - vec2(d.x, -d.y));
-    gl_FragColor = sum / 8.0 * alpha;
-}
-"#;
-
-/// Dual-Kawase blur, going up a level: eight samples on a ring around the pixel.
-const BLUR_UP: &str = r#"
-precision highp float;
-varying vec2 v_coords;
-uniform float alpha;
-uniform sampler2D src_tex;
-uniform vec2 halfpixel;
-uniform float offset;
-
-void main() {
-    vec2 d = halfpixel * offset;
-    vec4 sum = texture2D(src_tex, v_coords + vec2(-d.x * 2.0, 0.0));
-    sum += texture2D(src_tex, v_coords + vec2(-d.x, d.y)) * 2.0;
-    sum += texture2D(src_tex, v_coords + vec2(0.0, d.y * 2.0));
-    sum += texture2D(src_tex, v_coords + vec2(d.x, d.y)) * 2.0;
-    sum += texture2D(src_tex, v_coords + vec2(d.x * 2.0, 0.0));
-    sum += texture2D(src_tex, v_coords + vec2(d.x, -d.y)) * 2.0;
-    sum += texture2D(src_tex, v_coords + vec2(0.0, -d.y * 2.0));
-    sum += texture2D(src_tex, v_coords + vec2(-d.x, -d.y)) * 2.0;
-    gl_FragColor = sum / 12.0 * alpha;
-}
-"#;
-
 /// The blurred texture on unit 1, stretched over the element.
 const BLUR_SHOW: &str = r#"
 precision highp float;
@@ -227,8 +183,6 @@ pub struct Shaders {
     pub thumbnail: GlesPixelProgram,
     pub border: GlesPixelProgram,
     pub clipped_surface: GlesTexProgram,
-    pub blur_down: GlesPixelProgram,
-    pub blur_up: GlesPixelProgram,
     pub blur_show: GlesPixelProgram,
 }
 
@@ -269,11 +223,8 @@ impl Shaders {
                 f("scale"),
             ],
         )?;
-        let pass = [UniformName::new("src_tex", UniformType::_1i), UniformName::new("halfpixel", UniformType::_2f), f("offset")];
-        let blur_down = renderer.compile_custom_pixel_shader(BLUR_DOWN, &pass)?;
-        let blur_up = renderer.compile_custom_pixel_shader(BLUR_UP, &pass)?;
         let blur_show = renderer.compile_custom_pixel_shader(BLUR_SHOW, &[UniformName::new("src_tex", UniformType::_1i)])?;
-        Ok(Shaders { thumbnail, border, clipped_surface, blur_down, blur_up, blur_show })
+        Ok(Shaders { thumbnail, border, clipped_surface, blur_show })
     }
 
     /// The programs for this renderer's GL context, compiled on first use.

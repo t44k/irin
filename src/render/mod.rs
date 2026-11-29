@@ -2,6 +2,7 @@
 
 pub mod anim;
 pub mod blur;
+pub mod blur_gl;
 pub mod clipped;
 pub mod shaders;
 pub mod thumbnail;
@@ -246,7 +247,9 @@ impl Lebedia {
         shown: f64,
     ) -> Option<blur::BlurElement> {
         if passes == 0 || shown <= 0.0 {
-            self.renderables.blurs.remove(&output.name());
+            if let Some(blur) = self.renderables.blurs.remove(&output.name()) {
+                blur.destroy(renderer);
+            }
             return None;
         }
         let shaders = Shaders::get(renderer)?;
@@ -254,7 +257,9 @@ impl Lebedia {
         if stale {
             match blur::Blur::new(renderer, size, scale, passes) {
                 Ok(blur) => {
-                    self.renderables.blurs.insert(output.name(), blur);
+                    if let Some(old) = self.renderables.blurs.insert(output.name(), blur) {
+                        old.destroy(renderer);
+                    }
                 }
                 Err(err) => {
                     tracing::warn!("no blur: {err:?}");
@@ -263,9 +268,11 @@ impl Lebedia {
             }
         }
         let blur = self.renderables.blurs.get_mut(&output.name())?;
-        if let Err(err) = blur.update(renderer, &shaders, behind) {
+        if let Err(err) = blur.update(renderer, behind) {
             tracing::warn!("blur failed: {err:?}");
-            self.renderables.blurs.remove(&output.name());
+            if let Some(blur) = self.renderables.blurs.remove(&output.name()) {
+                blur.destroy(renderer);
+            }
             return None;
         }
         Some(blur.element(&shaders, shown as f32))

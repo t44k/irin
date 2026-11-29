@@ -1,35 +1,68 @@
-//! The blur behind a shown special workspace (the scratchpad). What's normally on screen (the
-//! workspace with its strip, the bottom layers, the wallpaper) is drawn offscreen, spread with a
-//! dual-Kawase blur (passes halving the size, then doubling it back) and shown as one texture.
-//! It's redone only when something behind changed.
+//! The blur behind a shown special workspace (the scratchpad), all on the GPU. What's normally
+//! on screen (the workspace with its strip, the bottom layers, the wallpaper) is drawn offscreen
+//! at a fraction of the resolution (a quarter of the width for strong blurs, a half for light
+//! ones: it's about to be smeared far below that anyway), spread with a dual-Kawase blur
+//! (pixel-shader passes halving the size, then doubling it back) and shown as one texture,
+//! stretched. It's redone only on frames where something behind changed.
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexture, Uniform, UniformValue, ffi};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
-use smithay::backend::renderer::{Bind, Color32F, Frame, Offscreen, Renderer, Texture};
+use smithay::backend::renderer::{Bind, Color32F, Offscreen, Texture};
 use smithay::utils::user_data::UserDataMap;
-use smithay::utils::{Buffer, Physical, Rectangle, Scale, Size, Transform};
+use smithay::utils::{Buffer, Physical, Point, Rectangle, Scale, Size, Transform};
 
 use super::OutputElements;
+use super::blur_gl::{self, BlurGl};
 use super::shaders::Shaders;
 
 /// How far each pass reaches, in pixels of the level it draws.
 const OFFSET: f32 = 2.5;
 
+/// `LEBEDIA_BLUR_TIMING=<n>` logs how long the GPU spends on the blur, every `n` frames (it
+/// waits for the GPU to finish each one, so it's for measuring only).
+fn timing() -> Option<u32> {
+    static EVERY: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| std::env::var("LEBEDIA_BLUR_TIMING").ok().map(|n| n.parse().unwrap_or(120).max(1)))
+}
+
+/// Blur work measured since the last report: frames redrawn, the time to issue their work
+/// (CPU) and until the GPU had done it, and frames with nothing new behind.
+#[derive(Default)]
+struct Timing {
+    redrawn: u32,
+    issued: std::time::Duration,
+    spent: std::time::Duration,
+    skipped: u32,
+}
+
+/// How much smaller than the output the scene is drawn (as a power of two), for a blur of
+/// `passes`: the scene must stay sharper than the blur's smallest level.
+fn shrink(passes: u32) -> u32 {
+    if passes >= 4 { 2 } else { 1 }
+}
+
 /// One output's blur: the scene and the chain of ever smaller levels.
 pub struct Blur {
     size: Size<i32, Physical>,
     passes: u32,
+    /// What's behind, at 1/2^shrink of the output's size.
     scene: GlesTexture,
     tracker: OutputDamageTracker,
-    /// Half the size, a quarter, …; the first holds the result.
+    /// The result, as large as the scene.
+    result: GlesTexture,
+    /// Each half the one before, from half the scene's size down to 1/2^passes of the output's.
     levels: Vec<GlesTexture>,
+    /// Framebuffers drawing into each level, then into the result.
+    fbos: Vec<ffi::types::GLuint>,
     /// The scene texture's age for the damage tracker: 0 until drawn once.
     age: usize,
     id: Id,
     commit: CommitCounter,
+    timing: Timing,
 }
 
 /// Lets `texture` be sampled smoothly from unit 1 (and unit 0 is left active).
@@ -53,45 +86,45 @@ unsafe fn unbind_source(gl: &ffi::Gles2) {
     }
 }
 
-/// One blur pass: `src` drawn into all of `dst` through `program`.
-fn pass(renderer: &mut GlesRenderer, program: &GlesPixelProgram, src: &GlesTexture, dst: &mut GlesTexture) -> Result<(), GlesError> {
-    let size: Size<i32, Buffer> = dst.size();
-    let physical: Size<i32, Physical> = Size::from((size.w, size.h));
-    let area = Rectangle::from_size(physical);
-    let mut target = renderer.bind(dst)?;
-    let mut frame = renderer.render(&mut target, physical, Transform::Normal)?;
-    frame.clear(Color32F::TRANSPARENT, &[area])?;
-    frame.with_context(|gl| unsafe { bind_source(gl, src) })?;
-    let uniforms = [
-        Uniform::new("src_tex", UniformValue::_1i(1)),
-        Uniform::new("halfpixel", UniformValue::_2f(0.5 / size.w as f32, 0.5 / size.h as f32)),
-        Uniform::new("offset", UniformValue::_1f(OFFSET)),
-    ];
-    let drawn = frame.render_pixel_shader_to(program, Rectangle::from_size(size.to_f64()), area, size, Some(&[area]), 1.0, &uniforms);
-    frame.with_context(|gl| unsafe { unbind_source(gl) })?;
-    drawn?;
-    let _ = frame.finish()?;
-    Ok(())
-}
-
 impl Blur {
     pub fn new(renderer: &mut GlesRenderer, size: Size<i32, Physical>, scale: f64, passes: u32) -> Result<Blur, GlesError> {
         let buffer = |w: i32, h: i32| Size::<i32, Buffer>::from((w.max(1), h.max(1)));
-        let scene = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer(size.w, size.h))?;
+        let shrink = shrink(passes);
+        let small = Size::<i32, Physical>::from(((size.w >> shrink).max(1), (size.h >> shrink).max(1)));
+        let scene = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer(small.w, small.h))?;
+        let result = Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer(small.w, small.h))?;
+        // The scene is the first halvings; the passes go on from it, down to 1/2^passes.
         let mut levels = Vec::new();
-        for i in 1..=passes.max(1) {
+        for i in shrink + 1..=passes.max(shrink + 1) {
             let (w, h) = (size.w >> i, size.h >> i);
             levels.push(Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer(w, h))?);
         }
+        let targets: Vec<ffi::types::GLuint> = levels.iter().chain([&result]).map(|t| t.tex_id()).collect();
+        let scene_id = scene.tex_id();
+        let fbos = renderer.with_context(|gl| unsafe {
+            // The scene is only sampled; smithay draws it.
+            gl.BindTexture(ffi::TEXTURE_2D, scene_id);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MIN_FILTER, ffi::LINEAR as i32);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_MAG_FILTER, ffi::LINEAR as i32);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_S, ffi::CLAMP_TO_EDGE as i32);
+            gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+            targets.iter().map(|&t| blur_gl::framebuffer(gl, t)).collect::<Option<Vec<_>>>()
+        })?;
+        let fbos = fbos.ok_or(GlesError::FramebufferBindingError)?;
         Ok(Blur {
             size,
             passes,
             scene,
-            tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+            // Elements are made for the output (its scale), then shrunk to the scene.
+            tracker: OutputDamageTracker::new(small, scale, Transform::Normal),
+            result,
+            fbos,
             levels,
             age: 0,
             id: Id::new(),
             commit: CommitCounter::default(),
+            timing: Timing::default(),
         })
     }
 
@@ -100,13 +133,56 @@ impl Blur {
         self.size == size && self.passes == passes
     }
 
+    /// Lets go of the framebuffers (the textures go by themselves).
+    pub fn destroy(self, renderer: &mut GlesRenderer) {
+        let _ = renderer.with_context(|gl| unsafe { gl.DeleteFramebuffers(self.fbos.len() as i32, self.fbos.as_ptr()) });
+    }
+
     /// Draws `elements` (front to back) offscreen and blurs them, if anything changed.
-    pub fn update(&mut self, renderer: &mut GlesRenderer, shaders: &Shaders, elements: &[OutputElements]) -> Result<(), GlesError> {
+    pub fn update(&mut self, renderer: &mut GlesRenderer, elements: &[OutputElements]) -> Result<(), GlesError> {
+        let started = timing().map(|every| {
+            let _ = renderer.with_context(|gl| unsafe { gl.Finish() });
+            (std::time::Instant::now(), every)
+        });
+        let changed = self.redraw(renderer, elements)?;
+        if let Some((started, every)) = started {
+            let issued = started.elapsed();
+            let _ = renderer.with_context(|gl| unsafe { gl.Finish() });
+            let t = &mut self.timing;
+            if changed {
+                t.redrawn += 1;
+                t.issued += issued;
+                t.spent += started.elapsed();
+            } else {
+                t.skipped += 1;
+            }
+            if t.redrawn + t.skipped >= every {
+                let ms = |d: std::time::Duration| d.checked_div(t.redrawn.max(1)).unwrap_or_default().as_secs_f64() * 1000.0;
+                tracing::info!(
+                    "blur: {} redrawn ({:.2} ms each until done on the GPU, {:.2} ms of it issuing), {} unchanged, at {}×{}",
+                    t.redrawn,
+                    ms(t.spent),
+                    ms(t.issued),
+                    t.skipped,
+                    self.size.w,
+                    self.size.h
+                );
+                *t = Timing::default();
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the scene offscreen and blurs it, if anything changed; says whether it did.
+    fn redraw(&mut self, renderer: &mut GlesRenderer, elements: &[OutputElements]) -> Result<bool, GlesError> {
+        let factor = 1.0 / f64::from(1u32 << shrink(self.passes));
+        let shrunk: Vec<RescaleRenderElement<&OutputElements>> =
+            elements.iter().map(|e| RescaleRenderElement::from_element(e, Point::from((0, 0)), Scale::from(factor))).collect();
         let changed = {
             let mut target = renderer.bind(&mut self.scene)?;
             let result = self
                 .tracker
-                .render_output(renderer, &mut target, self.age, elements, Color32F::BLACK)
+                .render_output(renderer, &mut target, self.age, &shrunk, Color32F::BLACK)
                 .map_err(|err| match err {
                     smithay::backend::renderer::damage::Error::Rendering(err) => err,
                     smithay::backend::renderer::damage::Error::OutputNoMode(_) => GlesError::FramebufferBindingError,
@@ -115,20 +191,28 @@ impl Blur {
         };
         self.age = 1;
         if !changed {
-            return Ok(());
+            return Ok(false);
         }
-        let scene = self.scene.clone();
-        pass(renderer, &shaders.blur_down, &scene, &mut self.levels[0])?;
-        for i in 1..self.levels.len() {
-            let src = self.levels[i - 1].clone();
-            pass(renderer, &shaders.blur_down, &src, &mut self.levels[i])?;
-        }
-        for i in (0..self.levels.len() - 1).rev() {
-            let src = self.levels[i + 1].clone();
-            pass(renderer, &shaders.blur_up, &src, &mut self.levels[i])?;
-        }
+        // Down from the scene to the smallest level, then back up to the scene's size, in one go.
+        let programs = BlurGl::get(renderer).ok_or(GlesError::FramebufferBindingError)?;
+        let size = |t: &GlesTexture| (t.size().w, t.size().h);
+        let levels: Vec<(ffi::types::GLuint, (i32, i32))> = self.levels.iter().map(|t| (t.tex_id(), size(t))).collect();
+        let (scene, result) = (self.scene.tex_id(), size(&self.result));
+        let fbos = &self.fbos;
+        renderer.with_context(|gl| unsafe {
+            let last = levels.len() - 1;
+            programs.pass(gl, &programs.down, scene, fbos[0], levels[0].1, OFFSET);
+            for i in 1..=last {
+                programs.pass(gl, &programs.down, levels[i - 1].0, fbos[i], levels[i].1, OFFSET);
+            }
+            for i in (0..last).rev() {
+                programs.pass(gl, &programs.up, levels[i + 1].0, fbos[i], levels[i].1, OFFSET);
+            }
+            programs.pass(gl, &programs.up, levels[0].0, fbos[last + 1], result, OFFSET);
+            programs.done(gl);
+        })?;
         self.commit.increment();
-        Ok(())
+        Ok(true)
     }
 
     /// The blurred scene over the whole output, at `alpha`.
@@ -136,7 +220,7 @@ impl Blur {
         BlurElement {
             id: self.id.clone(),
             commit: self.commit,
-            texture: self.levels[0].clone(),
+            texture: self.result.clone(),
             geometry: Rectangle::from_size(self.size),
             program: shaders.blur_show.clone(),
             alpha,
