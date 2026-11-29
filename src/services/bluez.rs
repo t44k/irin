@@ -4,9 +4,13 @@
 //! Connecting, pairing and forgetting take seconds (pairing waits for a PIN), so each runs as a
 //! task of its own and the device shows as busy meanwhile; the service keeps answering. Pairing
 //! goes through our own agent (`org.bluez.Agent1`), registered on the connection that calls
-//! `Pair`: BlueZ asks it, not another session's default agent, and the PIN, passkey or
-//! confirmation is asked on the Bluetooth page.
+//! `Pair`, and the PIN, passkey or confirmation is asked on the Bluetooth page.
+//!
+//! While lebedia's own session is in front (a TTY session, not a nested one), the agent is
+//! BlueZ's default too, so devices that start pairing themselves ask here as well. Switching to
+//! another VT hands that back: BlueZ keeps the earlier default agents queued behind ours.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
@@ -45,6 +49,8 @@ pub enum BluetoothCmd {
     Forget(String),
     /// The answer to the agent's question `id`.
     Answer { id: u32, answer: AgentAnswer },
+    /// lebedia's session came to the front (`true`) or went behind another VT.
+    Foreground(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +114,15 @@ pub fn parse(objects: &Objects) -> (Option<OwnedObjectPath>, BluetoothState) {
         ..BluetoothState::default()
     };
     (Some(adapter_path.clone()), state)
+}
+
+/// The device at `path` was paired before (its services are let through without asking).
+fn paired(objects: &Objects, path: &ObjectPath<'_>) -> bool {
+    objects
+        .iter()
+        .find(|(p, _)| p.as_str() == path.as_str())
+        .and_then(|(_, ifaces)| ifaces.get(DEVICE))
+        .is_some_and(|d| props::bool(d, "Paired").unwrap_or(false) || props::bool(d, "Bonded").unwrap_or(false))
 }
 
 fn device_path(objects: &Objects, address: &str) -> Option<OwnedObjectPath> {
@@ -296,18 +311,35 @@ impl Agent {
     }
 }
 
-/// Serves the agent and registers it with BlueZ (not as the default agent: another session may
-/// run one, and ours is only needed for the pairings we start).
+/// Serves the agent and registers it with BlueZ.
 async fn register_agent(connection: &zbus::Connection, agent: Agent) -> anyhow::Result<()> {
     let server = connection.object_server();
     let _ = server.remove::<Agent, _>(AGENT_PATH).await;
     server.at(AGENT_PATH, agent).await?;
+    announce_agent(connection).await
+}
+
+async fn announce_agent(connection: &zbus::Connection) -> anyhow::Result<()> {
     let path = ObjectPath::try_from(AGENT_PATH)?;
     match connection.call_method(Some(SERVICE), "/org/bluez", Some(AGENT_MANAGER), "RegisterAgent", &(path, "KeyboardDisplay")).await {
         Ok(_) => Ok(()),
         Err(err) if is_error(&err, "org.bluez.Error.AlreadyExists") => Ok(()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// Makes our agent BlueZ's default (devices that start pairing ask it), or a plain one again.
+/// BlueZ can't drop the default role alone, so the agent leaves and comes back, which puts the
+/// earlier default (another session's) back in front.
+async fn set_default_agent(connection: &zbus::Connection, default: bool) -> anyhow::Result<()> {
+    let path = ObjectPath::try_from(AGENT_PATH)?;
+    if default {
+        connection.call_method(Some(SERVICE), "/org/bluez", Some(AGENT_MANAGER), "RequestDefaultAgent", &(path,)).await?;
+    } else {
+        let _ = connection.call_method(Some(SERVICE), "/org/bluez", Some(AGENT_MANAGER), "UnregisterAgent", &(path,)).await;
+        announce_agent(connection).await?;
+    }
+    Ok(())
 }
 
 /// Something done to a device, as a task of its own.
@@ -348,6 +380,7 @@ pub async fn run(
     events: channel::Sender<ServiceEvent>,
     requests: async_channel::Receiver<BluetoothCmd>,
     spawner: Rc<async_executor::LocalExecutor<'static>>,
+    foreground: Rc<Cell<bool>>,
 ) -> anyhow::Result<()> {
     let manager = zbus::fdo::ObjectManagerProxy::builder(&connection).destination(SERVICE)?.path("/")?.build().await?;
     let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
@@ -358,8 +391,17 @@ pub async fn run(
 
     let (agent_tx, agent_rx) = async_channel::unbounded::<AgentEvent>();
     let agent = Agent { events: agent_tx, bluez: Arc::new(Mutex::new(Some(owner))) };
-    if let Err(err) = register_agent(&connection, agent).await {
-        tracing::warn!("bluetooth: no pairing agent, so devices that need a PIN can't pair: {err:#}");
+    let mut agent_ok = match register_agent(&connection, agent).await {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!("bluetooth: no pairing agent, so devices that need a PIN can't pair: {err:#}");
+            false
+        }
+    };
+    if agent_ok && foreground.get() {
+        if let Err(err) = set_default_agent(&connection, true).await {
+            tracing::warn!("bluetooth: not the default pairing agent: {err:#}");
+        }
     }
     let (done_tx, done_rx) = async_channel::unbounded::<Done>();
     let mut busy: HashMap<String, &'static str> = HashMap::new();
@@ -455,6 +497,10 @@ pub async fn run(
             }
             Next::Agent(event) => {
                 match event {
+                    // A paired device's services are let through: the user said yes when pairing.
+                    AgentEvent::Ask { device, kind: AgentRequestKind::AuthorizeService { .. }, reply: answer } if paired(&objects, &device) => {
+                        let _ = answer.try_send(AgentAnswer::Yes);
+                    }
                     AgentEvent::Ask { device, kind, reply: answer } => {
                         next_id += 1;
                         let (address, name) = describe(&objects, &device);
@@ -480,6 +526,13 @@ pub async fn run(
         let (op, address) = match cmd {
             BluetoothCmd::Visible(shown) => {
                 visible = shown;
+                continue;
+            }
+            BluetoothCmd::Foreground(front) => {
+                if agent_ok && let Err(err) = set_default_agent(&connection, front).await {
+                    tracing::warn!("bluetooth: changing the default pairing agent failed: {err:#}");
+                    agent_ok = announce_agent(&connection).await.is_ok();
+                }
                 continue;
             }
             BluetoothCmd::Power(on) => {
@@ -620,6 +673,8 @@ mod tests {
         assert_eq!(state.devices[0].battery, Some(80));
         assert_eq!(device_path(&objects, "00:0C").unwrap().as_str(), "/org/bluez/hci0/dev_00");
         assert_eq!(describe(&objects, &ObjectPath::try_from("/org/bluez/hci0/dev_AA").unwrap()), ("AA:BB".into(), "Phone".into()));
+        assert!(paired(&objects, &ObjectPath::try_from("/org/bluez/hci0/dev_00").unwrap()), "Bose was paired");
+        assert!(!paired(&objects, &ObjectPath::try_from("/org/bluez/hci0/dev_AA").unwrap()), "the phone wasn't");
     }
 
     #[test]

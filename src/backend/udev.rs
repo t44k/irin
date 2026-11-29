@@ -49,6 +49,7 @@ use tracing::{debug, error, info, warn};
 use super::{Backend, RenderResult};
 use crate::config::{AccelProfile, Config, OutputConfig};
 use crate::render::OutputElements;
+use crate::services::{BluetoothCmd, ServiceCmd};
 use crate::state::{Lebedia, State};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -867,6 +868,8 @@ pub fn init(
         .insert_source(notifier, move |event, _, state| match event {
             SessionEvent::PauseSession => {
                 info!("session paused (VT switch)");
+                // Another session's Bluetooth agent answers pairing requests meanwhile.
+                state.lebedia.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(false)));
                 libinput.suspend();
                 if let Some(gpu) = state.udev().and_then(|u| u.gpu.as_mut()) {
                     gpu.manager.pause();
@@ -874,6 +877,7 @@ pub fn init(
             }
             SessionEvent::ActivateSession => {
                 info!("session resumed");
+                state.lebedia.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(true)));
                 if let Err(err) = libinput.resume() {
                     error!("libinput resume failed: {err:?}");
                 }

@@ -27,6 +27,7 @@ pub use mpris::{MediaCmd, PlayerCmd};
 pub use nm::{WifiCmd, signal_bars, ssid_from_key};
 pub use notify::NotifyCmd;
 
+use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -235,10 +236,12 @@ async fn run_dbus(
                 let _ = events.send(ServiceEvent::Down { service: "mpris", reason: format!("no session bus: {err}") });
             }
         }
+        // Our session is in front at the start; VT switches say otherwise later.
+        let foreground = Rc::new(Cell::new(real));
         {
-            let (system, events, spawner) = (system.clone(), events.clone(), ex.clone());
+            let (system, events, spawner, foreground) = (system.clone(), events.clone(), ex.clone(), foreground.clone());
             ex.spawn(supervise("bluez", events.clone(), move || {
-                bluez::run(system.clone(), events.clone(), bluetooth_rx.clone(), spawner.clone())
+                bluez::run(system.clone(), events.clone(), bluetooth_rx.clone(), spawner.clone(), foreground.clone())
             }))
             .detach();
         }
@@ -283,6 +286,13 @@ async fn run_dbus(
                     let _ = wifi_tx.send(cmd).await;
                 }
                 ServiceCmd::Bluetooth(cmd) => {
+                    if let BluetoothCmd::Foreground(front) = cmd {
+                        // Only a session of its own takes the default agent.
+                        if !real {
+                            continue;
+                        }
+                        foreground.set(front);
+                    }
                     let _ = bluetooth_tx.send(cmd).await;
                 }
                 ServiceCmd::Media(cmd) => {
@@ -409,6 +419,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
                     }),
                     BluetoothCmd::Forget(a) => bt.devices.retain(|d| d.address != a),
                     BluetoothCmd::Answer { .. } => bt.request = None,
+                    BluetoothCmd::Foreground(_) => {}
                 }
                 let _ = events.send(ServiceEvent::Bluetooth(bt.clone()));
             }
@@ -510,7 +521,12 @@ impl Lebedia {
             ServiceEvent::NotifyOwner(owner) => state.notifications.owner = owner,
             ServiceEvent::Fingerprint(event) => self.fingerprint_event(event),
         }
-        if ask && !self.is_locked() && !(self.lebmenu.panel.is_open() && self.lebmenu.panel.page == "bluetooth") {
+        if ask && self.is_locked() {
+            // Nobody can answer behind the lock screen: a device asking now is turned down.
+            if let Some(id) = self.services_state.bluetooth.as_ref().and_then(|b| b.request.as_ref()).map(|r| r.id) {
+                self.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Answer { id, answer: AgentAnswer::No }));
+            }
+        } else if ask && !(self.lebmenu.panel.is_open() && self.lebmenu.panel.page == "bluetooth") {
             self.open_panel(None, Some("bluetooth".into()));
         }
         self.refresh_menu();
