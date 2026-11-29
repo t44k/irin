@@ -456,24 +456,39 @@ impl Default for LockConfig {
     }
 }
 
-/// lebmenu, the card above the strip: clock, CPU, wifi and battery.
+/// lebmenu, the card above the strip: the clock, and widgets from plugins in two lanes.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MenuConfig {
     pub enabled: bool,
     pub height: f64,
+    /// The clock and date on the left.
+    pub clock: bool,
     /// strftime formats.
     pub clock_format: String,
     pub date_format: String,
+    /// Widget ids of the upper and lower lane, in order (`lebedia msg widgets` lists them).
+    pub top: Vec<String>,
+    pub bottom: Vec<String>,
+    /// Widgets shown for a moment under the clock when their value changes.
+    pub temporary: Vec<String>,
+    /// How long a temporary widget stays, in milliseconds.
+    pub flash_ms: u64,
 }
 
 impl Default for MenuConfig {
     fn default() -> Self {
+        let ids = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect();
         MenuConfig {
             enabled: true,
             height: 64.0,
+            clock: true,
             clock_format: "%H:%M".into(),
             date_format: "%a %d %b".into(),
+            top: ids(&["workspace", "cpu"]),
+            bottom: ids(&["wifi", "battery"]),
+            temporary: ids(&["volume", "mic", "brightness"]),
+            flash_ms: 2000,
         }
     }
 }
@@ -741,6 +756,17 @@ impl Config {
             Some(key) => key,
             None => ModKey::parse(&self.general.mod_key).context("general.mod")?,
         };
+
+        let menu = &self.menu;
+        for id in menu.top.iter().chain(&menu.bottom).chain(&menu.temporary) {
+            // `plugin:widget` ids belong to external plugins, checked once they announce themselves.
+            if !id.contains(':') && !crate::lebmenu::plugins::BUILTIN_WIDGETS.contains(&id.as_str()) {
+                bail!(
+                    "menu: unknown widget `{id}` (built in: {})",
+                    crate::lebmenu::plugins::BUILTIN_WIDGETS.join(", ")
+                );
+            }
+        }
 
         let mut binds = Vec::new();
         // Binds naming Alt go last, so the plain ones win where a forced Mod=Alt makes them clash.

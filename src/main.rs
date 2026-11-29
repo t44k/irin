@@ -6,6 +6,7 @@ mod handlers;
 mod input;
 mod ipc;
 mod layout;
+mod lebmenu;
 mod paths;
 mod protocols;
 mod render;

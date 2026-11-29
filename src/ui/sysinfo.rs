@@ -49,6 +49,10 @@ pub struct SysInfo {
     pub cpu: Option<f64>,
     pub battery: Option<Battery>,
     pub wifi: Wifi,
+    /// Used and total memory in bytes.
+    pub memory: Option<(u64, u64)>,
+    /// The CPU package temperature in °C.
+    pub temperature: Option<f64>,
 }
 
 /// Turns successive /proc/stat readings into a load figure.
@@ -139,6 +143,35 @@ pub fn parse_iw_link(text: &str) -> Option<i32> {
         .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
 }
 
+/// Used (total minus available) and total memory from `/proc/meminfo`, in bytes.
+pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
+    let field = |name: &str| -> Option<u64> {
+        let line = text.lines().find(|l| l.starts_with(name))?;
+        let kib: u64 = line[name.len()..].trim().trim_end_matches("kB").trim().parse().ok()?;
+        Some(kib * 1024)
+    };
+    let total = field("MemTotal:")?;
+    let available = field("MemAvailable:")?;
+    Some((total.saturating_sub(available), total))
+}
+
+/// The CPU package temperature: the `x86_pkg_temp` zone, else the hottest one.
+fn read_temperature(root: &Path) -> Option<f64> {
+    let mut hottest: Option<f64> = None;
+    for entry in fs::read_dir(root).ok()?.flatten() {
+        let dir = entry.path();
+        let Some(milli) = fs::read_to_string(dir.join("temp")).ok().and_then(|t| t.trim().parse::<f64>().ok()) else {
+            continue;
+        };
+        let celsius = milli / 1000.0;
+        if fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "x86_pkg_temp") {
+            return Some(celsius);
+        }
+        hottest = Some(hottest.map_or(celsius, |h| h.max(celsius)));
+    }
+    hottest
+}
+
 /// NetworkManager's mapping: -50 dBm and better is 100%, -100 dBm is 0%.
 pub fn dbm_to_percent(dbm: i32) -> u8 {
     (2 * (dbm + 100)).clamp(0, 100) as u8
@@ -165,6 +198,8 @@ pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
             if let Some(load) = cpu.sample() {
                 info.cpu = Some(load);
             }
+            info.memory = fs::read_to_string("/proc/meminfo").ok().and_then(|t| parse_meminfo(&t));
+            info.temperature = read_temperature(Path::new("/sys/class/thermal"));
             if tick % 3 == 0 {
                 info.wifi = read_wifi();
             }
@@ -234,6 +269,21 @@ mod tests {
         // 200 jiffies passed, 120 of them idle (100 idle + 20 iowait).
         let load = sampler.feed(STAT_B).unwrap();
         assert!((load - 0.4).abs() < 1e-9, "{load}");
+    }
+
+    #[test]
+    fn memory_and_temperature() {
+        let meminfo = "MemTotal:       32000000 kB\nMemFree:         1000000 kB\nMemAvailable:   20000000 kB\n";
+        assert_eq!(parse_meminfo(meminfo), Some((12_000_000 * 1024, 32_000_000 * 1024)));
+        assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
+        let root = std::env::temp_dir().join(format!("lebedia-thermal-{}", std::process::id()));
+        for (zone, kind, milli) in [("thermal_zone0", "acpitz", "70000"), ("thermal_zone1", "x86_pkg_temp", "61500")] {
+            std::fs::create_dir_all(root.join(zone)).unwrap();
+            std::fs::write(root.join(zone).join("type"), kind).unwrap();
+            std::fs::write(root.join(zone).join("temp"), milli).unwrap();
+        }
+        assert_eq!(read_temperature(&root), Some(61.5));
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

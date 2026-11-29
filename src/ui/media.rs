@@ -5,20 +5,30 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::calloop::channel;
-use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
-use super::lebmenu::{Osd, OsdKind};
 use crate::config::action::MediaAction;
 use crate::state::{Lebedia, State};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OsdKind {
+    Volume,
+    Mic,
+    Brightness,
+}
+
+/// A value read back after a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Osd {
+    pub kind: OsdKind,
+    pub percent: u8,
+    pub muted: bool,
+}
+
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
-/// How long a changed value stays in lebmenu.
-const SHOW_FOR: Duration = Duration::from_millis(2000);
 
 pub struct Media {
     commands: Option<mpsc::Sender<MediaAction>>,
@@ -157,19 +167,29 @@ impl Lebedia {
         }
     }
 
-    /// Shows a changed value in lebmenu for a moment.
+    /// Remembers a changed value and flashes its widget in lebmenu, even when it stayed the
+    /// same (turning the volume up at 100% still shows it).
     pub fn show_osd(&mut self, osd: Osd) {
-        self.osd = Some((osd, Instant::now() + SHOW_FOR));
-        self.refresh_menu();
-        let expire = Timer::from_duration(SHOW_FOR + Duration::from_millis(15));
-        let _ = self.loop_handle.insert_source(expire, |_, _, state| {
-            let lb = &mut state.lebedia;
-            if lb.osd.is_some_and(|(_, until)| Instant::now() >= until) {
-                lb.osd = None;
-                lb.refresh_menu();
+        let levels = &mut self.lebmenu.levels;
+        let widget = match osd.kind {
+            OsdKind::Volume => {
+                levels.volume = Some((osd.percent, osd.muted));
+                "volume"
             }
-            TimeoutAction::Drop
-        });
+            OsdKind::Mic => {
+                levels.mic = Some((osd.percent, osd.muted));
+                "mic"
+            }
+            OsdKind::Brightness => {
+                levels.brightness = Some(osd.percent);
+                "brightness"
+            }
+        };
+        if self.config.menu.temporary.iter().any(|w| w == widget) {
+            self.flash_widget(widget, None);
+        } else {
+            self.refresh_menu();
+        }
     }
 }
 

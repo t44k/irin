@@ -174,10 +174,10 @@ pub struct Lebedia {
     pub last_activity: std::time::Instant,
     /// The idle timer, re-armed when its inputs change (see `rearm_idle_timer`).
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
-    /// A value that just changed, shown in lebmenu until the instant.
-    pub osd: Option<(crate::ui::lebmenu::Osd, std::time::Instant)>,
-    /// What lebmenu showed last (to redraw only on change).
-    pub menu_shown: Option<crate::ui::lebmenu::MenuContent>,
+    /// The menubar and its plugins.
+    pub lebmenu: crate::lebmenu::Lebmenu,
+    /// What plugins asked for, carried out where `&mut State` is around.
+    pub pending_effects: Vec<crate::lebmenu::plugin::Effect>,
     pub animations: Animations,
     pub xwayland_display: Option<String>,
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
@@ -359,7 +359,7 @@ impl Lebedia {
         let (theme_worker, cached_palette) = crate::theme::worker::ThemeWorker::new(&loop_handle, &config);
         let theme = crate::theme::Theme::new(cached_palette.unwrap_or_else(crate::theme::Palette::builtin), &config);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
-        crate::ui::lebmenu::start(&loop_handle);
+        crate::lebmenu::start(&loop_handle);
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
         let locker = crate::ui::lock::Locker::new(&loop_handle);
         let media = crate::ui::media::Media::new(&loop_handle);
@@ -436,8 +436,8 @@ impl Lebedia {
             media,
             last_activity: std::time::Instant::now(),
             idle_timer: None,
-            osd: None,
-            menu_shown: None,
+            lebmenu: crate::lebmenu::Lebmenu::new(),
+            pending_effects: Vec::new(),
             animations: Animations::default(),
             xwayland_display: None,
             pending_focus: None,
@@ -495,6 +495,7 @@ impl Lebedia {
             self.dnd_icon = None;
         }
         self.refresh_focus();
+        self.watch_workspaces();
         self.ext_workspace_refresh();
         self.foreign_toplevel_refresh();
         self.ipc_broadcast();
@@ -817,6 +818,7 @@ impl Lebedia {
         self.animations.configure(&self.config.animations);
         self.rearm_idle_timer();
         self.arrange_all();
+        self.refresh_menu();
         self.queue_redraw_all();
     }
 }

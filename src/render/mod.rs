@@ -150,6 +150,11 @@ impl Lebedia {
 
         layer_elements(renderer, output, Layer::Top, scale, &mut elements);
 
+        // The menubar stays above special workspaces: those keep clear of the strip column.
+        if self.menu_visible(output) {
+            self.menu_elements(renderer, output, scale, &mut elements);
+        }
+
         // The special workspace, possibly sliding in or out, over a dimmed regular workspace.
         let (special_ws, special_progress) = match (special, special_slide) {
             (_, Some(slide)) => (Some(slide.workspace), Some((slide.showing, slide.progress))),
@@ -175,10 +180,6 @@ impl Lebedia {
                     Kind::Unspecified,
                 )));
             }
-        }
-
-        if self.menu_visible(output) {
-            self.menu_elements(renderer, output, scale, &mut elements);
         }
 
         match workspace_slide {
@@ -208,9 +209,9 @@ impl Lebedia {
         let output_loc = output_geometry(output).loc.to_f64();
         let local = Rectangle::new(rect.loc - output_loc, rect.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
-        let content = self.menu_content();
+        let content = self.bar_content(output);
         let ui = &self.config.ui;
-        let colors = &self.theme.colors;
+        let (colors, palette) = (&self.theme.colors, &self.theme.palette);
         let key = crate::ui::key_of((
             geometry.size.w,
             geometry.size.h,
@@ -220,11 +221,16 @@ impl Lebedia {
             crate::ui::style_key(ui),
         ));
         let buffer = self.renderables.menus.entry(output.name()).or_default();
+        let mut drawn = None;
         buffer.update(renderer, key, geometry.size, |cr| {
-            crate::ui::lebmenu::draw(cr, scale, (rect.size.w, rect.size.h), &content, ui, colors);
+            drawn = Some(crate::lebmenu::menubar::draw(cr, scale, (rect.size.w, rect.size.h), &content, ui, colors, palette));
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));
+        }
+        // Clicks go by the widget boxes of what's on screen.
+        if let Some(layout) = drawn {
+            self.lebmenu.set_layout(&output.name(), rect.loc, layout);
         }
     }
 

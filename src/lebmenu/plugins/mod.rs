@@ -1,0 +1,38 @@
+//! The built-in plugins.
+
+mod audio;
+mod clock;
+mod display;
+mod launcher;
+mod power;
+mod system;
+mod wifi;
+mod workspace;
+
+use super::plugin::Plugin;
+
+/// One of each, in tab order.
+pub fn builtin() -> Vec<Box<dyn Plugin>> {
+    vec![
+        Box::new(clock::Clock::new()),
+        Box::new(workspace::Workspace::new()),
+        Box::new(power::Power::new()),
+        Box::new(wifi::Wifi::new()),
+        Box::new(audio::Audio::new()),
+        Box::new(display::Display::new()),
+        Box::new(system::System::new()),
+        Box::new(launcher::Launcher::new()),
+    ]
+}
+
+/// Ids of the built-in widgets, for checking `[menu]` lanes; external ones are `plugin:widget`.
+pub const BUILTIN_WIDGETS: &[&str] = &[
+    "clock", "date", "workspace", "battery", "wifi", "volume", "mic", "brightness", "cpu", "memory", "temperature",
+    "launcher",
+];
+
+/// A glyph from a ramp, by percent.
+pub(super) fn ramp(glyphs: &[&'static str], percent: u8) -> &'static str {
+    let last = glyphs.len().saturating_sub(1);
+    glyphs[(usize::from(percent.min(100)) * last + 50) / 100]
+}

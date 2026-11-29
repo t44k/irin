@@ -113,13 +113,17 @@ icon_font = "MesloLGL Nerd Font Propo 11"
 radius = 12
 icon_theme = "breeze-dark"   # for the launcher
 
-# lebmenu: the card above the strip with the clock, CPU, wifi and battery.
-# Volume and brightness changes show there for a moment.
+# lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins:
+# workspace, cpu, memory, temperature, wifi, battery, volume, mic, brightness, launcher.
+# Widgets in `temporary` show under the clock for a moment when they change.
 [menu]
 enabled = true
 height = 64
 clock_format = "%H:%M"     # strftime
 date_format = "%a %d %b"
+top = ["workspace", "cpu"]
+bottom = ["wifi", "battery"]
+temporary = ["volume", "mic", "brightness"]
 
 # The built-in lock screen (Mod+Shift+L, `lebedia msg lock`) and idle timeouts in
 # seconds (0 = off). Lockers that use ext-session-lock keep working.

@@ -800,10 +800,25 @@ impl Lebedia {
             }
             _ => (self.config.layout.gaps_out, 1.0),
         };
-        let area = Rectangle::new(
+        let mut area = Rectangle::new(
             (work.loc.x + gaps, work.loc.y + gaps).into(),
             ((work.size.w - 2.0 * gaps).max(1.0), (work.size.h * height - 2.0 * gaps).max(1.0)).into(),
         );
+        // A special workspace without its own strip covers the stage only, so the strip column
+        // with lebmenu (and the workspace indicator in it) stays in sight beside it.
+        if let Some(workspace) = self.workspace(ws)
+            && workspace.is_special()
+            && !workspace.has_strip
+            && self.config.menu.enabled
+            && let Some(os) = self.output_state(output)
+            && os.workspace != ws
+        {
+            let regular = self.workspace_area(os.workspace, output);
+            let column_end = regular.loc.x + (regular.size.w * self.config.layout.stage.strip_width).round();
+            let right = area.loc.x + area.size.w;
+            area.loc.x = area.loc.x.max(column_end);
+            area.size.w = (right - area.loc.x).max(1.0);
+        }
         area
     }
 

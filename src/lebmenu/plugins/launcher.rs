@@ -1,0 +1,32 @@
+//! A menubar button that opens leblaunch.
+
+use crate::lebmenu::plugin::{Cx, Plugin, PluginInfo, WidgetSpec, WidgetView};
+
+const APPS: &str = "\u{f003b}";
+
+pub struct Launcher {
+    info: PluginInfo,
+}
+
+impl Launcher {
+    pub fn new() -> Launcher {
+        Launcher {
+            info: PluginInfo {
+                id: "launcher".into(),
+                title: "Launcher".into(),
+                glyph: APPS.into(),
+                widgets: vec![WidgetSpec::new("launcher", "Launcher button")],
+            },
+        }
+    }
+}
+
+impl Plugin for Launcher {
+    fn info(&self) -> &PluginInfo {
+        &self.info
+    }
+
+    fn widget(&self, _id: &str, _cx: &Cx<'_>) -> Option<WidgetView> {
+        Some(WidgetView::glyph(APPS))
+    }
+}

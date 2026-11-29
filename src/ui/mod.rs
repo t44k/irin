@@ -8,7 +8,6 @@
 pub mod apps;
 pub mod icons;
 pub mod launcher;
-pub mod lebmenu;
 pub mod lock;
 pub mod media;
 pub mod node;

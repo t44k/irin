@@ -94,6 +94,7 @@ impl Lebedia {
         }
 
         let workspaces: Vec<_> = os.special.into_iter().chain(std::iter::once(os.workspace)).collect();
+        let on_menu = self.menu_visible(&output) && self.menu_rect(&output).is_some_and(|r| r.contains(pos));
         // Fullscreen windows cover the top layer.
         for &ws in &workspaces {
             let Some(workspace) = self.workspace(ws) else { continue };
@@ -105,17 +106,14 @@ impl Lebedia {
         if let Some(hit) = layer_hit(Layer::Top) {
             return hit;
         }
+        // lebmenu is drawn above the workspaces, floating windows and specials included.
+        if on_menu {
+            return PointerHit::Menu;
+        }
 
         for (i, &ws) in workspaces.iter().enumerate() {
             let Some(workspace) = self.workspace(ws) else { continue };
             let set = workspace.set();
-            // lebmenu is drawn above the regular workspace's windows, floating ones included.
-            if ws == os.workspace
-                && self.menu_visible(&output)
-                && self.menu_rect(&output).is_some_and(|r| r.contains(pos))
-            {
-                return PointerHit::Menu;
-            }
             for &id in set.floating.iter().rev() {
                 if let Some(hit) = self.window_hit(id, pos) {
                     return hit;
@@ -402,8 +400,10 @@ impl State {
                     return;
                 }
                 PointerHit::Menu => {
-                    let output = self.lebedia.output_under(pos);
-                    self.lebedia.open_launcher(output);
+                    if let Some(output) = self.lebedia.output_under(pos) {
+                        self.lebedia.menu_click(&output, pos, button);
+                        self.run_effects();
+                    }
                     self.lebedia.swallowed_button = Some(button);
                     return;
                 }
