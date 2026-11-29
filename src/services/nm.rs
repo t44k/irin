@@ -298,10 +298,12 @@ pub async fn run(
             }
         }
         events.send(ServiceEvent::Wifi(state)).context("lebedia is gone")?;
-        if visible && device.is_some() && last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
+        if let Some(device) = device.as_ref().filter(|_| visible)
+            && last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY)
+        {
             last_scan = Some(Instant::now());
             let options: HashMap<String, Value<'_>> = HashMap::new();
-            let _ = nm.call::<_, ()>(device.as_ref().unwrap().as_str(), WIRELESS, "RequestScan", &(options,)).await;
+            let _ = nm.call::<_, ()>(device.as_str(), WIRELESS, "RequestScan", &(options,)).await;
         }
 
         let changed_root = async { if root_changes.next().await.is_some() { Next::Changed } else { Next::Gone } };

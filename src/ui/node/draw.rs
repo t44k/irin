@@ -37,6 +37,11 @@ pub enum InputView<'a> {
     Hidden(usize),
 }
 
+/// What an input shows, by input id.
+pub type InputLookup<'a> = dyn Fn(&str) -> Option<InputView<'a>> + 'a;
+/// Images by source, at a size in logical pixels.
+pub type ImageLookup<'a> = dyn Fn(&str, f64) -> Option<cairo::ImageSurface> + 'a;
+
 /// The interaction state the drawing reflects. Keys are [`super::hit::Target::key`]s.
 #[derive(Default)]
 pub struct Interaction<'a> {
@@ -44,9 +49,9 @@ pub struct Interaction<'a> {
     pub pressed: Option<&'a str>,
     /// The id of the focused input.
     pub focus: Option<&'a str>,
-    pub input: Option<&'a dyn Fn(&str) -> Option<InputView<'a>>>,
+    pub input: Option<&'a InputLookup<'a>>,
     /// Images for `Image` nodes by source, at a size in logical pixels.
-    pub image: Option<&'a dyn Fn(&str, f64) -> Option<cairo::ImageSurface>>,
+    pub image: Option<&'a ImageLookup<'a>>,
 }
 
 impl Interaction<'_> {

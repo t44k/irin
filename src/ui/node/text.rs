@@ -73,10 +73,13 @@ pub trait Measure {
     fn text(&mut self, font: &str, text: &str, max_width: Option<f64>, wrap: bool) -> (f64, f64);
 }
 
+/// Font, text, width limit (bits) and wrapping.
+type MeasureKey = (String, String, Option<u64>, bool);
+
 /// Pango measurement with a cache, so laying a tree out twice costs little.
 pub struct PangoMeasure {
     context: pango::Context,
-    cache: HashMap<(String, String, Option<u64>, bool), (f64, f64)>,
+    cache: HashMap<MeasureKey, (f64, f64)>,
 }
 
 impl PangoMeasure {

@@ -31,7 +31,9 @@ pub fn seed_from_image(path: &Path) -> anyhow::Result<Color> {
 /// The seed of straight RGBA8 pixels; transparent ones are skipped.
 pub fn seed_from_rgba(rgba: &[u8]) -> Option<Color> {
     let pixels: Vec<Rgb> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|p| p[3] == 255)
         .map(|p| Rgb::new(p[0], p[1], p[2]))
         .collect();
