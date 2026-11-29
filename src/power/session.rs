@@ -10,6 +10,8 @@ use crate::state::{Lebedia, State};
 /// Input right after the screen was turned off by hand (the key's release, the mouse settling)
 /// doesn't turn it back on.
 const WAKE_GRACE: Duration = Duration::from_millis(1200);
+/// The longest sleep waits for the lock screen to be shown (logind's own limit is 5 s).
+const SLEEP_WAIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionAction {
@@ -63,11 +65,30 @@ impl Lebedia {
     pub fn prepare_for_sleep(&mut self, going: bool) {
         if going {
             tracing::info!("going to sleep");
-            if self.config.idle.lock_before_sleep {
-                self.lock_now();
+            if !self.config.idle.lock_before_sleep {
+                self.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(false)));
+                return;
             }
-            // Next step: wait until the lock screen is on every screen before letting go.
-            self.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(false)));
+            let was_locked = self.is_locked();
+            self.lock_now();
+            // Sleep waits (holding the delay inhibitor) until every lit screen has shown the
+            // lock screen, so nothing of the session flashes up on waking; at most this long.
+            for os in &mut self.outputs {
+                os.lock_presented = was_locked && os.lock_rendered;
+            }
+            self.sleep_wait = Some(Instant::now() + SLEEP_WAIT);
+            let _ = self.loop_handle.insert_source(
+                smithay::reexports::calloop::timer::Timer::from_duration(SLEEP_WAIT),
+                |_, _, state| {
+                    if state.lebedia.sleep_wait.take().is_some() {
+                        tracing::warn!("the lock screen didn't show in time; sleeping anyway");
+                        state.lebedia.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(false)));
+                    }
+                    smithay::reexports::calloop::timer::TimeoutAction::Drop
+                },
+            );
+            self.queue_redraw_all();
+            self.check_sleep_wait();
         } else {
             tracing::info!("woke up");
             self.last_activity = Instant::now();
@@ -75,6 +96,19 @@ impl Lebedia {
             self.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(self.config.idle.lock_before_sleep)));
             self.loop_handle.insert_idle(|state| state.wake_monitors());
             self.rearm_idle_timer();
+        }
+    }
+
+    /// Lets the machine sleep once the lock screen is on every lit screen.
+    pub fn check_sleep_wait(&mut self) {
+        if self.sleep_wait.is_none() {
+            return;
+        }
+        let shown = self.outputs.iter().all(|o| o.lock_presented || o.lid_off || !self.monitors_active);
+        if shown && self.is_locked() {
+            tracing::info!("lock screen shown; sleeping");
+            self.sleep_wait = None;
+            self.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(false)));
         }
     }
 

@@ -181,6 +181,8 @@ pub struct Lebedia {
     pub locked_hint: Option<bool>,
     /// Input before this doesn't wake the screens (they were just turned off on purpose).
     pub wake_grace_until: Option<std::time::Instant>,
+    /// Sleep is waiting for the lock screen to be shown, until this deadline.
+    pub sleep_wait: Option<std::time::Instant>,
     /// The menubar and its plugins.
     pub lebmenu: crate::lebmenu::Lebmenu,
     /// D-Bus services and what they last reported.
@@ -259,28 +261,34 @@ impl State {
         let now = self.lebedia.clock.now().into();
         let target = os.frame_clock.next_presentation_time(now);
 
+        let lit = self.lebedia.output_lit(output);
         let mut result = RenderResult::Skipped;
-        if self.lebedia.monitors_active && self.backend.is_active() {
+        if lit && self.backend.is_active() {
             self.lebedia.animations.advance(target);
             result = self.backend.render(&mut self.lebedia, output, target);
         }
 
+        // Without real vblanks (nested, headless), a rendered frame counts as shown.
+        let presents = !matches!(self.backend, Backend::Udev(_));
         let lebedia = &mut self.lebedia;
         let animating = lebedia.animations.is_running(output);
         let locked = !matches!(lebedia.lock, LockState::Unlocked);
-        let monitors_active = lebedia.monitors_active;
         let Some(os) = lebedia.output_state_mut(output) else {
             return;
         };
         os.animations_running = animating;
-        if result != RenderResult::Skipped || !monitors_active {
+        if result != RenderResult::Skipped || !lit {
             os.lock_rendered = locked;
+            if presents || !lit {
+                os.lock_presented |= locked;
+            }
         }
         if result != RenderResult::Submitted {
             // Keep frame callbacks paced at the refresh rate without submitting a frame.
             lebedia.queue_estimated_vblank_timer(output.clone(), target);
         }
         lebedia.maybe_confirm_lock();
+        lebedia.check_sleep_wait();
     }
 
     pub fn reload_config(&mut self) {
@@ -463,6 +471,7 @@ impl Lebedia {
             sleep_requested: false,
             locked_hint: None,
             wake_grace_until: None,
+            sleep_wait: None,
             lebmenu: crate::lebmenu::Lebmenu::new(),
             services,
             services_state: Default::default(),
@@ -598,6 +607,10 @@ impl Lebedia {
             return;
         };
         os.frame_clock.presented(presentation_time);
+        // The locked frame is on screen now, not just submitted.
+        if os.submitted_locked {
+            os.lock_presented = true;
+        }
         let redraw_needed = match std::mem::replace(&mut os.redraw, RedrawState::Idle) {
             RedrawState::WaitingForVBlank { redraw_needed } => redraw_needed,
             other => {
@@ -610,11 +623,14 @@ impl Lebedia {
         } else {
             self.send_frame_callbacks(output);
         }
+        self.check_sleep_wait();
     }
 
     /// Bookkeeping after a frame was handed to the display.
     pub fn frame_submitted(&mut self, output: &Output) {
+        let locked = self.is_locked();
         let Some(os) = self.output_state_mut(output) else { return };
+        os.submitted_locked = locked;
         let previous = std::mem::replace(&mut os.redraw, RedrawState::WaitingForVBlank { redraw_needed: false });
         // The client buffers of this frame are latched, so new commits wait for the next
         // vblank: frame callbacks can go out now.
@@ -648,7 +664,7 @@ impl Lebedia {
             Duration::from_secs_f64(1.0 / f64::from(self.config.layout.stage.thumbnail_fps.max(1)));
         let thumb_send = |_: &WlSurface, states: &SurfaceData| throttle(output, sequence, states);
 
-        if self.monitors_active {
+        if self.output_lit(output) {
             let visible: Vec<WorkspaceId> = self.visible_workspaces_on(output);
             for id in self.window_ids_on_workspaces(&visible) {
                 let thumbnail_only = self.is_thumbnail_only(id);
@@ -780,7 +796,7 @@ impl Lebedia {
         if !matches!(self.lock, LockState::Locking(_)) {
             return;
         }
-        let all_locked = self.outputs.iter().all(|o| o.lock_rendered) || !self.monitors_active;
+        let all_locked = self.outputs.iter().all(|o| o.lock_rendered || o.lid_off) || !self.monitors_active;
         if all_locked
             && let LockState::Locking(locker) = std::mem::replace(&mut self.lock, LockState::Locked)
         {

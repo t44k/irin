@@ -1,6 +1,7 @@
 //! Power behaviour: idle stages, keep-awake levels and the lid.
 
 pub mod idle;
+pub mod lid;
 pub mod session;
 
 use serde::{Deserialize, Serialize};

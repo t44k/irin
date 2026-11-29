@@ -216,6 +216,12 @@ pub struct OutputState {
     pub lock_surface: Option<LockSurface>,
     /// Whether the last frame shown on this output was a locked one.
     pub lock_rendered: bool,
+    /// Turned off because the lid is closed.
+    pub lid_off: bool,
+    /// The frame waiting for its vblank shows the lock screen.
+    pub submitted_locked: bool,
+    /// A locked frame reached the screen since we started waiting for one (before sleep).
+    pub lock_presented: bool,
 }
 
 /// Geometry of an output in the global logical space.

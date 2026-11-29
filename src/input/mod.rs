@@ -47,9 +47,10 @@ const SWIPE_THRESHOLD: f64 = 60.0;
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        // Closing the lid is not someone at the keyboard (opening it is, see `on_lid`).
         let is_activity = !matches!(
             event,
-            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }
+            InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } | InputEvent::SwitchToggle { .. }
         );
         if is_activity {
             self.lebedia.idle_notifier_state.notify_activity(&self.lebedia.seat);
@@ -132,6 +133,12 @@ impl State {
             InputEvent::TouchCancel { .. } => {
                 if let Some(touch) = self.lebedia.seat.get_touch() {
                     touch.cancel(self);
+                }
+            }
+            InputEvent::SwitchToggle { event } => {
+                use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent};
+                if event.switch() == Some(Switch::Lid) {
+                    self.on_lid(event.state() == SwitchState::On);
                 }
             }
             _ => (),

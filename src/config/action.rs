@@ -178,6 +178,8 @@ pub enum Action {
     Session(crate::power::session::SessionAction),
     /// `power-profile <name>|cycle` (`None` cycles).
     PowerProfile(Option<String>),
+    /// `lid open|close`: acts as if the lid moved (for testing).
+    Lid(bool),
     /// Interactive move of the window under the pointer (mouse binds only).
     MoveWindow,
     /// Interactive resize of the window under the pointer (mouse binds only).
@@ -402,6 +404,11 @@ impl Action {
             "power-profile" => Action::PowerProfile(match arg(0).context("`power-profile` takes a profile name or cycle")? {
                 "cycle" => None,
                 name => Some(name.to_string()),
+            }),
+            "lid" => Action::Lid(match arg(0) {
+                Some("close") => true,
+                Some("open") => false,
+                _ => bail!("`lid` takes open or close"),
             }),
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,

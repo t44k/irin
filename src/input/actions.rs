@@ -17,6 +17,7 @@ impl State {
                 | Action::Dpms(_)
                 | Action::Media(_)
                 | Action::Quit
+                | Action::Lid(_)
                 | Action::Session(SessionAction::Suspend | SessionAction::Reboot | SessionAction::PowerOff)
         );
         if lb.is_locked() && !allowed_locked {
@@ -132,6 +133,7 @@ impl State {
                 lb.set_keep_awake(level);
             }
             Action::Session(action) => lb.session_action(action),
+            Action::Lid(closed) => self.on_lid(closed),
             Action::PowerProfile(profile) => {
                 let profile = profile.or_else(|| {
                     let profiles = lb.services_state.profiles.as_ref()?;

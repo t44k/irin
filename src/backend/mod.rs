@@ -96,6 +96,13 @@ impl Backend {
         }
     }
 
+    /// Turns one output off (the next render turns it back on).
+    pub fn set_output_power(&mut self, output: &Output, on: bool) {
+        if let Backend::Udev(udev) = self {
+            udev.set_output_power(output, on);
+        }
+    }
+
     pub fn config_changed(&mut self, lb: &mut Lebedia) {
         if let Backend::Udev(udev) = self {
             udev.config_changed(lb);

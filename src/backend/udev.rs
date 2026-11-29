@@ -141,6 +141,18 @@ impl UdevBackend {
         }
     }
 
+    pub fn set_output_power(&mut self, output: &Output, on: bool) {
+        let Some(gpu) = &mut self.gpu else { return };
+        if on {
+            return; // Its next render turns it back on.
+        }
+        if let Some(surface) = gpu.surfaces.values_mut().find(|s| s.output == *output)
+            && let Err(err) = surface.drm_output.with_compositor(|c| c.clear())
+        {
+            warn!("couldn't power off {}: {err}", output.name());
+        }
+    }
+
     pub fn config_changed(&mut self, lb: &mut Lebedia) {
         for device in &mut self.devices {
             configure_device(device, &lb.config);

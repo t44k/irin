@@ -170,6 +170,9 @@ impl Lebedia {
             animations_running: false,
             lock_surface: None,
             lock_rendered: false,
+            lid_off: false,
+            submitted_locked: false,
+            lock_presented: false,
         });
         if self.focused_output.is_none() {
             self.focused_output = Some(output.clone());

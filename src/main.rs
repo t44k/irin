@@ -199,6 +199,11 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         backend::udev::init(&event_loop, dh, socket_name.clone(), config, config_path.clone())?
     };
 
+    // libinput reports lid changes only; a lid already closed at startup comes from ACPI.
+    if matches!(state.backend, Backend::Udev(_)) && power::lid::acpi_lid_closed() == Some(true) {
+        state.on_lid(true);
+    }
+
     let animations = state.lebedia.config.animations.clone();
     state.lebedia.animations.configure(&animations);
 
