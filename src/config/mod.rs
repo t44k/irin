@@ -593,9 +593,9 @@ impl Default for MenuConfig {
             clock: true,
             clock_format: "%H:%M".into(),
             date_format: "%a %d %b".into(),
-            top: ids(&["workspace", "cpu"]),
-            bottom: ids(&["wifi", "battery"]),
-            temporary: ids(&["volume", "mic", "brightness"]),
+            top: ids(&["workspace", "keep-awake", "cpu"]),
+            bottom: ids(&["bluetooth", "wifi", "battery"]),
+            temporary: ids(&["volume", "mic", "brightness", "media"]),
             flash_ms: 2000,
         }
     }

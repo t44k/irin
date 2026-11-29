@@ -113,17 +113,27 @@ icon_font = "MesloLGL Nerd Font Propo 11"
 radius = 12
 icon_theme = "breeze-dark"   # for the launcher
 
-# lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins:
-# workspace, cpu, memory, temperature, wifi, battery, volume, mic, brightness, launcher.
-# Widgets in `temporary` show under the clock for a moment when they change.
+# lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins.
+# Built in: workspace, cpu, memory, temperature, battery, power-profile, keep-awake, wifi,
+# bluetooth, media, weather, volume, mic, brightness, launcher; external plugins add
+# `<plugin>:<widget>`. Widgets in `temporary` show under the clock for a moment when they
+# change. Clicking one opens its page in the control center; Settings rearranges them.
 [menu]
 enabled = true
 height = 64
 clock_format = "%H:%M"     # strftime
 date_format = "%a %d %b"
-top = ["workspace", "cpu"]
-bottom = ["wifi", "battery"]
-temporary = ["volume", "mic", "brightness"]
+top = ["workspace", "keep-awake", "cpu"]
+bottom = ["bluetooth", "wifi", "battery"]
+temporary = ["volume", "mic", "brightness", "media"]
+
+# Plugins: built-in ones take their settings here, external ones are any program speaking
+# JSON lines (see docs/plugins.md).
+# [plugins.weather]
+# location = "Budapest, Hungary"   # looked up once; latitude/longitude are saved next to it
+# units = "metric"                 # or "imperial"
+# [plugins.fans]
+# exec = "~/code/lebedia/examples/plugins/fan-speed"
 
 # The built-in lock screen (Mod+Shift+L, `lebedia msg lock`). Lockers that use
 # ext-session-lock keep working.
@@ -178,6 +188,10 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 "Mod+Return" = "spawn alacritty"
 "Mod+Space" = "launcher"
 "Mod+Shift+L" = "lock"
+# The control center: its home page (session buttons), and settings.
+"Mod+Shift+X" = "menu toggle"
+"Mod+Alt+C" = "menu toggle home"
+"Mod+Z" = "menu toggle settings"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+F" = "fullscreen"
@@ -287,10 +301,11 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 "XF86AudioMicMute" = { action = "mic-mute", locked = true }
 "XF86MonBrightnessUp" = { action = "brightness up", repeat = true, locked = true }
 "XF86MonBrightnessDown" = { action = "brightness down", repeat = true, locked = true }
-# Players, through playerctl.
-"XF86AudioPlay" = { action = "spawn playerctl play-pause", locked = true }
-"XF86AudioNext" = { action = "spawn playerctl next", locked = true }
-"XF86AudioPrev" = { action = "spawn playerctl previous", locked = true }
+# The media player that last started playing (MPRIS).
+"XF86AudioPlay" = { action = "player play-pause", locked = true }
+"XF86AudioPause" = { action = "player play-pause", locked = true }
+"XF86AudioNext" = { action = "player next", locked = true }
+"XF86AudioPrev" = { action = "player previous", locked = true }
 
 [mouse_binds]
 "Mod+BTN_LEFT" = "move-window"

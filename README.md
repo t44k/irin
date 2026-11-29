@@ -3,23 +3,29 @@
 A small Wayland compositor built on [smithay](https://github.com/Smithay/smithay), centred on a
 Stage Manager-style layout (the *command center*). Windows live in **sets**: the staged set is
 tiled on the stage (dwindle, with tab groups), and every set has a live, cover-flow tilted
-preview in a strip on the left that always ends with an empty set. lebedia draws its own small
-shell: **lebmenu** (clock, CPU, wifi, battery above the strip), **leblaunch** (the app
-launcher), a lock screen and the wallpaper. Shells such as
-[noctalia](https://github.com/noctalia-dev/noctalia) still work through the usual protocols.
+preview in a strip on the left that always ends with an empty set. lebedia draws its own
+shell: **lebmenu**, a menubar card above the strip whose widgets come from plugins, with a
+control center under it (session buttons, power, Wi-Fi, Bluetooth, media, weather, settings);
+**leblaunch** (the app launcher); a lock screen; the wallpaper; and colors taken from the
+wallpaper or the desktop's accent. Shells such as [noctalia](https://github.com/noctalia-dev/noctalia)
+still work through the usual protocols.
 
 ## Status
 
 | Area | State |
 |---|---|
 | Sets on the stage: dwindle tiling, tab groups with tab bars, the always-visible strip of composed set previews with an empty slot, click to stage a set or a window | done, unit-tested, verified visually (headless) |
-| lebmenu, leblaunch, wallpaper, built-in lock screen, volume/brightness in lebmenu | done; lock screen PAM check to be confirmed on hardware |
+| lebmenu: plugin widgets in two lanes, temporary widgets, the workspace indicator; the control center with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media, weather and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
+| Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, lebmenu, the launcher, tab bars and the lock screen | done |
+| Power: idle lock/screen-off/sleep, keep-awake levels, the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
+| leblaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
 | Workspaces, scratchpad and other special workspaces, floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
 | Rounded corners and borders, animations (window moves, strip↔stage morphs, slot moves, workspace and scratchpad slides) | done |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
 | XWayland | through `xwayland-satellite` when installed |
-| More tiling algorithms (master, columns), notifications | planned |
+| More tiling algorithms (master, columns), notifications, a polkit agent, Bluetooth PIN pairing | planned |
 
 ## Build and run
 
@@ -47,19 +53,34 @@ Actions:
 - **Tiles of the staged set:** `focus <dir|next|prev>` (past the edge, focus moves to the next
   output), `move <dir>` (swap), `resize <dir> [px]`, `toggle-split`, `layout <name>`.
 - **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
-- **Shell:** `launcher [toggle|open|close|type <text>]`, `lock`, `volume <up|down> [step]`,
-  `volume mute`, `mic-mute`, `brightness <up|down> [step]`.
+- **Shell:** `launcher [toggle|open|close|type <text>]`, `menu [toggle|open|close] [page]`
+  (pages: home, power, wifi, bluetooth, media, weather, settings, external plugin ids),
+  `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
+  `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
+  `weather <refresh|place <name>>`, `plugin <id> <args…>`.
+- **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
+  <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Windows and workspaces:** `spawn <cmd>`, `close`, `quit`, `reload`, `fullscreen`,
   `maximize`, `toggle-floating`, `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-special [name]`, `move-to-special [name]`, `focus-output <dir|next|name>`,
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
-The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Up/Down walk the strip,
+The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the control center
+(Mod+Alt+C its home page, Mod+Z settings), Mod+Up/Down walk the strip,
 Mod+Shift+J back to the last set, Mod+1–9 stage a set (Shift moves the window there, Alt moves
 and follows), Mod+N moves the window to a new set, Mod+Left/Right focus and Mod+Shift+arrows
 swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G groups and Mod+Ctrl+G pops a
 tab, Mod+Tab or Mod+Alt+Left/Right switch tabs, Mod+Ctrl+1–9 switch workspaces, and the media
-keys change volume and brightness.
+keys change volume and brightness and control the playing media player.
+
+lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`), the theme
+(`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
+with comments; the control center's Settings and Power pages change them and write them back
+into `config.toml`, comments and all (a backup is kept as `config.toml.bak-lebedia`).
+
+Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, screen-off or
+sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
+(keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
 
 `send-shortcut` sends Ctrl+key (Ctrl+Shift+key to the apps listed in `clipboard.terminals`),
 which gives macOS-style Mod+C/X/V everywhere.
@@ -68,7 +89,7 @@ which gives macOS-style Mod+C/X/V everywhere.
 
 ```sh
 lebedia msg stage cycle-next          # any action
-lebedia msg windows                   # or workspaces, outputs, focused, version
+lebedia msg windows                   # or workspaces, outputs, focused, version, theme, panel, widgets, services
 lebedia msg event-stream              # one JSON line per state change
 ```
 
@@ -88,8 +109,18 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
   only on commit and at most `thumbnail_fps`), rounded clipping, borders, animations, the
   wallpaper.
 - `src/ui/`: cairo/pango drawing into textures that redraw only when their content changes:
-  tab bars, lebmenu (status read on a worker thread), leblaunch (`.desktop` index, icon themes,
-  fuzzy ranking), the lock screen (PAM on a worker thread) and the media actions.
+  tab bars, leblaunch (`.desktop` index, icon themes, fuzzy ranking), the lock screen (PAM on a
+  worker thread), the media actions, and `node/`, the declarative toolkit plugin pages are made
+  of (layout, drawing, hit regions).
+- `src/lebmenu/`: the menubar, the control center panel, the plugin interface, the built-in
+  plugins and the host for external ones.
+- `src/services/`: D-Bus services (UPower, power profiles, logind, NetworkManager, BlueZ,
+  MPRIS) as supervised tasks on one thread, sending snapshots to the event loop; weather and
+  album art through curl on workers. `LEBEDIA_SERVICES=off|dbus|fixture:<json>` (headless runs
+  default to off, so tests can't act on the machine).
+- `src/power/`: idle stages, keep-awake, the lid, lock before sleep.
+- `src/theme/`: Material color roles, palettes generated from the wallpaper or an accent
+  (material-colors), cached for the next start.
 - `src/protocols/`: ext-workspace, wlr-foreign-toplevel, wlr-gamma-control and
   wlr-output-management servers.
 - `src/backend/`: DRM (`udev.rs`), nested (`winit.rs`) and headless backends.
