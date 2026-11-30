@@ -36,6 +36,7 @@ use self::shaders::Shaders;
 use self::thumbnail::{Fill, PlaneParams, Thumbnail, ThumbnailElement, render_window};
 use crate::layout::set::SetId;
 use crate::layout::stage::thumbnail_box;
+use crate::layout::tilt::Tilt;
 use crate::layout::tiling::{Rect, TileId};
 use crate::layout::{Placement, TitlebarView, Visual};
 use crate::config::Color;
@@ -63,6 +64,8 @@ render_elements! {
 pub struct Renderables {
     borders: HashMap<WindowId, CachedBorder>,
     thumbnail_timers: HashSet<String>,
+    /// The blur behind the strip's empty slot, per set.
+    slot_blurs: HashMap<SetId, SlotBlur>,
     planes: HashMap<PlaneKey, CachedPlane>,
     titlebars: HashMap<TileId, UiBuffer>,
     menus: HashMap<String, UiBuffer>,
@@ -85,6 +88,13 @@ enum PlaneKey {
     Plate(SetId),
     Outline(SetId),
     Bar(TileId),
+}
+
+/// A slot's blur: its element id, and a commit that moves with its shape.
+struct SlotBlur {
+    id: Id,
+    commit: CommitCounter,
+    shape: (Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>, [f32; 4]),
 }
 
 struct CachedPlane {
@@ -616,6 +626,25 @@ impl Lebedia {
                 output_loc,
                 scale,
             )));
+            // The empty slot's plate is see-through: what's behind it shows blurred.
+            if slot.empty
+                && let Some(blurring) = self.renderables.blurring.clone()
+            {
+                let (area, cut) = slot_blur_shape(plane, frame.tilt, focal, output_loc, scale);
+                let radii = [(stage_cfg.thumb_rounding * scale) as f32; 4];
+                let entry = self
+                    .renderables
+                    .slot_blurs
+                    .entry(slot.set)
+                    .or_insert_with(|| SlotBlur { id: Id::new(), commit: CommitCounter::default(), shape: Default::default() });
+                let shape = (area, cut, radii);
+                if entry.shape != shape {
+                    entry.shape = shape;
+                    entry.commit.increment();
+                }
+                let element = blurring.area_element(entry.id.clone(), entry.commit, area, entry.shape.1.clone(), radii, 1.0);
+                out.push(OutputElements::Backdrop(element));
+            }
         }
     }
 
@@ -997,7 +1026,40 @@ impl Lebedia {
             PlaneKey::Bar(tile) => tiles.contains(tile),
         });
         self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
+        self.renderables.slot_blurs.retain(|set, _| sets.contains(set));
     }
+}
+
+/// Where a (possibly tilted) slot plane is on the output, in physical pixels, and the parts of
+/// that box its trapezoid covers: horizontal strips, each as wide as the trapezoid at its
+/// narrower end, so a blur behind it never shows past its edges.
+fn slot_blur_shape(
+    plane: Rect,
+    tilt: f64,
+    focal: f64,
+    output_loc: Point<f64, Logical>,
+    scale: f64,
+) -> (Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>) {
+    let loc = (plane.loc - output_loc).to_physical_precise_round(scale);
+    let size = plane.size.to_physical_precise_round(scale);
+    let area: Rectangle<i32, Physical> = Rectangle::new(loc, size);
+    if tilt.abs() < 1e-3 {
+        return (area, vec![Rectangle::from_size(size)]);
+    }
+    const STRIPS: usize = 16;
+    let t = Tilt::new(tilt, focal);
+    let (w, h) = (f64::from(size.w), f64::from(size.h));
+    let cut = (0..STRIPS)
+        .filter_map(|i| {
+            let (v0, v1) = (i as f64 / STRIPS as f64, (i + 1) as f64 / STRIPS as f64);
+            let ((l0, y0), (l1, y1)) = (t.forward(0.0, v0), t.forward(0.0, v1));
+            let ((r0, _), (r1, _)) = (t.forward(1.0, v0), t.forward(1.0, v1));
+            let (x0, x1) = ((l0.max(l1) * w).ceil() as i32, (r0.min(r1) * w).floor() as i32);
+            let (top, bottom) = ((y0.min(y1) * h).round() as i32, (y0.max(y1) * h).round() as i32);
+            (x1 > x0 && bottom > top).then(|| Rectangle::new((x0, top).into(), (x1 - x0, bottom - top).into()))
+        })
+        .collect();
+    (area, cut)
 }
 
 /// `rect` relative to `stage`, both axes scaled to 0..1 (where it goes in a preview).
@@ -1099,6 +1161,22 @@ mod tests {
             border_color: [1.0, 0.0, 0.0, 1.0],
             alpha: 1.0,
         }
+    }
+
+    #[test]
+    fn slot_blur_keeps_inside_the_trapezoid() {
+        let plane: Rect = Rectangle::new((20.0, 100.0).into(), (200.0, 120.0).into());
+        let origin = Point::from((0.0, 0.0));
+        let (area, cut) = slot_blur_shape(plane, 0.0, 4.0, origin, 2.0);
+        assert_eq!(area, Rectangle::new((40, 200).into(), (400, 240).into()));
+        assert_eq!(cut, vec![Rectangle::from_size((400, 240).into())]);
+        // Tilted: strips within the box, apart, narrower toward the far edge.
+        let (area, cut) = slot_blur_shape(plane, 0.9, 4.0, origin, 2.0);
+        assert!(cut.len() > 8);
+        let bounds = Rectangle::from_size(area.size);
+        assert!(cut.iter().all(|r| bounds.contains_rect(*r)));
+        assert!(cut.windows(2).all(|p| !p[0].overlaps(p[1])));
+        assert_ne!(cut.first().unwrap().size.w, cut.last().unwrap().size.w);
     }
 
     #[test]

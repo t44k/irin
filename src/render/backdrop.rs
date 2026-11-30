@@ -3,7 +3,8 @@
 //! what's under it changed, the damage tracker redraws that and has the element copy it from the
 //! framebuffer, halved on the way (a GPU blit); the dual-Kawase passes of the special workspace
 //! blur spread it, and the result is kept for the frames in between, so a translucent terminal
-//! that only changes itself costs no blurring at all. Everything stays on the GPU.
+//! that only changes itself costs no blurring at all. Everything stays on the GPU. The strip's
+//! empty slot gets the same blur behind its plate.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -162,17 +163,32 @@ impl Blurring {
             }
             Some(shape.commit)
         })?;
-        Some(BackdropElement {
-            id: Id::from_wayland_resource(surface).namespaced(NAMESPACE),
+        Some(self.area_element(Id::from_wayland_resource(surface).namespaced(NAMESPACE), commit, area, cut, radii, placed.alpha))
+    }
+
+    /// The blur behind something that isn't a surface (the strip's empty slot): `id` and
+    /// `commit` are the caller's, and the commit must move whenever the rest does. `cut` is
+    /// relative to `area`, without overlaps.
+    pub fn area_element(
+        &self,
+        id: Id,
+        commit: CommitCounter,
+        area: Rectangle<i32, Physical>,
+        cut: Vec<Rectangle<i32, Physical>>,
+        radii: [f32; 4],
+        alpha: f32,
+    ) -> BackdropElement {
+        BackdropElement {
+            id,
             commit,
             geometry: area,
             cut,
             radii,
-            alpha: placed.alpha,
+            alpha,
             passes: self.passes,
             gl: self.gl.clone(),
             program: self.program.clone(),
-        })
+        }
     }
 }
 
