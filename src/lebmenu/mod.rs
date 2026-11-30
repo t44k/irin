@@ -256,8 +256,9 @@ impl Lebedia {
         let stage = &self.config.layout.stage;
         let column = (area.size.w * stage.strip_width).round();
         let m = stage.strip_margin;
+        // As far from the top as the windows are.
         Some(smithay::utils::Rectangle::new(
-            (area.loc.x + m, area.loc.y + m).into(),
+            (area.loc.x + m, area.loc.y).into(),
             ((column - 2.0 * m).max(1.0), self.config.menu.height).into(),
         ))
     }
