@@ -21,7 +21,7 @@ still work through the usual protocols.
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
-| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/lebedia/clipboard.json`), the latest three under the menubar after a copy, a Clipboard page; lebedia holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
+| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/lebedia/clipboard.json`), the latest under the menubar for a minute after a copy (the strip moves out of its way), Mod+B to pick an older one with the keys, a Clipboard page; lebedia holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
 | Mod+C/X/V copy, cut and paste in any app: Ctrl+Shift+C/V in terminals (recognised by their .desktop files), Ctrl+C/X/V elsewhere | done, verified headless (Alacritty, zenity) |
 | Blur behind translucent windows and bars that ask for it (ext-background-effect-v1 and KDE's org_kde_kwin_blur, e.g. kitty's `background_blur`): a smithay framebuffer effect behind the window copies what's under it on the GPU (a halving blit) and blurs it with the same dual-Kawase passes, only when what's behind changed (a terminal redrawing itself costs nothing; a recompute is under 1 ms for a 2340×1773 window); rounded like the window, in screenshots and screencasts too; `[decoration] window_blur` | done, verified headless with kitty |
 | Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `LEBEDIA_BLUR_TIMING=<frames>` measures it) | done |
@@ -76,7 +76,8 @@ Actions:
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
   `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|
   clear|dismiss [id]|invoke <id> [action]|take-over>`, `clipboard <paste|copy|remove> [n]`
-  (the n-th newest copy), `clipboard clear`.
+  (the n-th newest copy), `clipboard clear`, `clipboard pick [toggle|close|up|down|select|paste|remove]`
+  (the history under the menubar, with the keyboard).
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
@@ -96,8 +97,9 @@ focus and Mod+Shift+arrows swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the
 groups and Mod+Ctrl+G pops a tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next
 window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
 the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the
-window to every set, and the media keys change volume and brightness and control the playing
-media player.
+window to every set, Mod+B picks from the clipboard history (Up/Down, Enter copies, Shift+Enter
+pastes, Backspace removes it, Escape closes), and the media keys change volume and brightness
+and control the playing media player.
 
 lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
 right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme

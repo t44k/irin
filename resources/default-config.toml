@@ -214,8 +214,9 @@ enabled = true
 path = "xwayland-satellite"
 
 # The clipboard. Copies are kept with the app they came from and the apps they were pasted
-# into (the Clipboard page, `lebedia msg clipboard`), and the latest show under the menubar
-# for a moment after a copy; lebedia holds the clipboard, so a copy outlives its app.
+# into (the Clipboard page, Mod+B, `lebedia msg clipboard`), and the latest shows under the
+# menubar for a while after a copy (the strip moves out of its way); lebedia holds the
+# clipboard, so a copy outlives its app.
 # Passwords marked by password managers, and copies from the apps in `ignore`, are left alone.
 # send-shortcut (Mod+C/X/V below) sends Ctrl+Shift+C/V to terminals (recognised by their
 # .desktop files and the usual app ids, plus `terminals`) and Ctrl+C/X/V elsewhere.
@@ -223,7 +224,7 @@ path = "xwayland-satellite"
 terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]
 history = true
 keep = 50
-show_seconds = 4
+show_seconds = 60       # the latest copy under the menubar after a copy (at most 60)
 persist = true        # in ~/.local/state/lebedia/clipboard.json
 max_size = 16         # MiB; bigger copies aren't kept
 ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]
@@ -248,6 +249,9 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+C" = "send-shortcut copy"
 "Mod+X" = "send-shortcut cut"
 "Mod+V" = "send-shortcut paste"
+# The clipboard history under the menubar, with the keyboard: Up/Down choose, Enter copies
+# (Shift+Enter pastes), Backspace removes, Escape closes.
+"Mod+B" = "clipboard pick"
 
 # Screenshots to the clipboard: a region, or the whole screen with Shift.
 "Print" = 'spawn grim -g "$(slurp)" - | wl-copy'

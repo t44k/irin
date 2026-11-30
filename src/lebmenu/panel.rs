@@ -295,6 +295,7 @@ impl Lebedia {
             return;
         };
         self.launcher.output = None;
+        self.close_picker();
         self.fold_menus();
         let pages = self.lebmenu.page_ids();
         let page = page.filter(|p| pages.iter().any(|(id, _)| id == p)).unwrap_or_else(|| {

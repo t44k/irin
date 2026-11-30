@@ -849,7 +849,7 @@ impl Default for Clipboard {
             terminals: strings(&["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]),
             history: true,
             keep: 50,
-            show_seconds: 4.0,
+            show_seconds: 60.0,
             persist: true,
             max_size: 16,
             ignore: strings(&["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]),

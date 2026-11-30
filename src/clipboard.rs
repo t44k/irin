@@ -22,9 +22,11 @@ use smithay::reexports::calloop::channel;
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
-use smithay::wayland::selection::data_device::{request_data_device_client_selection, set_data_device_selection};
+use smithay::wayland::selection::data_device::{
+    clear_data_device_selection, request_data_device_client_selection, set_data_device_selection,
+};
 
-use crate::config::action::{ClipAction, ClipRef};
+use crate::config::action::{ClipAction, ClipRef, PickCmd};
 use crate::lebmenu::menubar::ClipView;
 use crate::lebmenu::popups::{Height, surface};
 use crate::services::state::age_label;
@@ -75,8 +77,10 @@ const TERMINALS: &[&str] = &[
     "qterminal",
 ];
 
-/// Copies shown under the menubar.
-pub const SHOWN: usize = 3;
+/// Copies shown under the menubar after a copy: the latest.
+pub const SHOWN: usize = 1;
+/// Copies in view at once while choosing one with the keys (Mod+B); the list scrolls.
+pub const PICK_ROWS: usize = 7;
 /// The section under the menubar, logical pixels (shared with the drawing).
 pub const HEADER_H: f64 = 24.0;
 pub const ROW_H: f64 = 44.0;
@@ -354,9 +358,22 @@ pub struct Clipboard {
     /// The card showing them (it keeps the room while it shrinks away).
     output: Option<String>,
     height: Height,
+    /// The history has the keyboard (Mod+B): which copy is chosen, and on which card.
+    pub picker: Option<Picker>,
+    /// How far below its menubar part the strip on the card's output keeps clear for the latest
+    /// copy (not for the list chosen from with the keys, which shows over it like the launcher).
+    pub band: f64,
     timer: Option<(Instant, RegistrationToken)>,
     save_pending: bool,
     thumbs_tx: Option<channel::Sender<Thumb>>,
+}
+
+/// The history choosing state (Mod+B).
+#[derive(Debug, Clone)]
+pub struct Picker {
+    /// Index into the history.
+    pub selected: usize,
+    pub output: String,
 }
 
 impl Clipboard {
@@ -649,6 +666,7 @@ impl Lebedia {
                 self.clipboard_changed();
                 false
             }
+            ClipAction::Pick(cmd) => self.pick_cmd(cmd),
         }
     }
 
@@ -732,14 +750,21 @@ impl Lebedia {
         serde_json::json!({ "visible": self.clipboard.visible, "history": list })
     }
 
-    /// The latest copies as drawn under the menubar.
+    /// The latest copy as drawn under the menubar, or the part of the history in view while one
+    /// is chosen with the keys.
     pub fn clip_views(&self) -> Vec<ClipView> {
         let now = chrono::Local::now();
+        let (start, count, selected) = match &self.clipboard.picker {
+            Some(picker) => (pick_start(picker.selected), PICK_ROWS, Some(picker.selected)),
+            None => (0, SHOWN, None),
+        };
         self.clipboard
             .history
             .iter()
-            .take(SHOWN)
-            .map(|clip| {
+            .enumerate()
+            .skip(start)
+            .take(count)
+            .map(|(index, clip)| {
                 let mut detail = vec![clip.source.clone().unwrap_or_else(|| "Copied".into()), age_label(clip.copied_at, now)];
                 if let Some(app) = clip.pasted_into().last() {
                     detail.push(format!("→ {app}"));
@@ -752,6 +777,7 @@ impl Lebedia {
                     image: picture,
                     detail: detail.join(" · "),
                     current: self.clipboard.current == Some(clip.id),
+                    selected: selected == Some(index),
                     height: height as u32,
                 }
             })
@@ -790,13 +816,22 @@ impl Lebedia {
     /// then), on the focused output's card, and sizes the card.
     pub fn plan_clips(&mut self) {
         let now = Instant::now();
-        let output = self.popups_showing();
+        if self.clipboard.picker.is_some() && (self.clipboard.history.is_empty() || self.is_locked()) {
+            self.clipboard.picker = None;
+        }
+        let picking = self.clipboard.picker.as_ref().map(|p| p.output.clone());
+        let output = match &picking {
+            Some(name) => self.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == *name),
+            None => self.popups_showing(),
+        };
         let hovered = output.as_ref().is_some_and(|o| self.lebmenu.hover.as_ref().is_some_and(|h| h.output == o.name()));
         if self.clipboard.hovered && !hovered && self.clipboard.visible {
             self.clipboard.shown_until = Some(now + HOVER_GRACE);
         }
         self.clipboard.hovered = hovered;
-        let shown = self.clipboard.shown_until.is_some_and(|until| until > now) || (hovered && self.clipboard.visible);
+        let shown = picking.is_some()
+            || self.clipboard.shown_until.is_some_and(|until| until > now)
+            || (hovered && self.clipboard.visible);
         let visible = output.is_some() && shown && !self.clipboard.history.is_empty();
         self.clipboard.visible = visible;
         let target = if visible { Self::clip_area(&self.clip_views()) } else { 0.0 };
@@ -808,12 +843,88 @@ impl Lebedia {
         }
         let before = self.clipboard.height.to;
         self.clipboard.height.set(target, now, self.config.animations.enabled);
+        let card = self.outputs.iter().map(|o| o.output.clone()).find(|o| Some(o.name()) == self.clipboard.output);
         if (before - target).abs() >= 0.5
-            && let Some(output) = self.outputs.iter().map(|o| o.output.clone()).find(|o| Some(o.name()) == self.clipboard.output)
+            && let Some(output) = &card
         {
-            self.queue_redraw(&output);
+            self.queue_redraw(output);
+        }
+        // The strip makes room for the latest copy (the list chosen from is shown over it).
+        let band = if picking.is_none() { target } else { 0.0 };
+        if (band - self.clipboard.band).abs() >= 0.5 {
+            self.clipboard.band = band;
+            if let Some(output) = &card {
+                self.arrange_output(output);
+            }
         }
         self.schedule_clip_timer();
+    }
+
+    /// How far below the menubar part of `output`'s card the strip keeps clear.
+    pub fn clip_band(&self, output: &Output) -> f64 {
+        match &self.clipboard.output {
+            Some(name) if *name == output.name() => self.clipboard.band,
+            _ => 0.0,
+        }
+    }
+
+    /// `clipboard pick …` (Mod+B): the history under the menubar takes the keyboard; Up and Down
+    /// choose, Enter puts the copy on the clipboard, Backspace takes it away, Escape closes.
+    pub fn pick_cmd(&mut self, cmd: PickCmd) -> bool {
+        let len = self.clipboard.history.len();
+        let selected = self.clipboard.picker.as_ref().map(|p| p.selected.min(len.saturating_sub(1)));
+        let chosen = selected.and_then(|i| self.clipboard.history.get(i)).map(|c| c.id);
+        let mut paste = false;
+        match cmd {
+            PickCmd::Toggle if self.clipboard.picker.is_some() => self.close_picker(),
+            PickCmd::Toggle => {
+                let Some(output) = self.active_output() else { return false };
+                if len == 0 || self.is_locked() {
+                    return false;
+                }
+                self.close_launcher();
+                if self.lebmenu.panel.is_open() {
+                    self.close_panel();
+                }
+                self.clipboard.picker = Some(Picker { selected: 0, output: output.name() });
+            }
+            PickCmd::Close => self.close_picker(),
+            PickCmd::Up | PickCmd::Down => {
+                if let (Some(picker), Some(i)) = (self.clipboard.picker.as_mut(), selected) {
+                    picker.selected = if cmd == PickCmd::Up { i.saturating_sub(1) } else { (i + 1).min(len.saturating_sub(1)) };
+                }
+            }
+            PickCmd::Select | PickCmd::Paste => {
+                let Some(id) = chosen else { return false };
+                self.close_picker();
+                let action = if cmd == PickCmd::Paste { ClipAction::Paste(ClipRef::Id(id)) } else { ClipAction::Copy(ClipRef::Id(id)) };
+                paste = self.clip_action(action) && cmd == PickCmd::Paste;
+            }
+            PickCmd::Remove => {
+                let Some(id) = chosen else { return false };
+                self.close_picker();
+                let was_current = self.clipboard.current == Some(id);
+                self.clip_action(ClipAction::Remove(ClipRef::Id(id)));
+                // Off the clipboard too: the next newest takes its place, or nothing does.
+                if was_current {
+                    if self.clipboard.history.is_empty() {
+                        clear_data_device_selection(&self.display_handle, &self.seat);
+                        self.clipboard.current = None;
+                    } else {
+                        self.clip_action(ClipAction::Copy(ClipRef::Nth(1)));
+                    }
+                }
+            }
+        }
+        self.refresh_menu();
+        paste
+    }
+
+    pub(crate) fn close_picker(&mut self) {
+        if self.clipboard.picker.take().is_some() {
+            // The latest copy was just in view: it doesn't come back for the rest of its minute.
+            self.clipboard.shown_until = None;
+        }
     }
 
     /// Looks again when the latest copies are due to go.
@@ -838,9 +949,23 @@ impl Lebedia {
     }
 }
 
+/// The first copy in view while the one at `selected` is chosen: the list scrolls only once the
+/// choice goes past its last row.
+fn pick_start(selected: usize) -> usize {
+    (selected + 1).saturating_sub(PICK_ROWS)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chosen_copy_stays_in_view() {
+        assert_eq!(pick_start(0), 0);
+        assert_eq!(pick_start(PICK_ROWS - 1), 0);
+        assert_eq!(pick_start(PICK_ROWS), 1);
+        assert_eq!(pick_start(20), 21 - PICK_ROWS);
+    }
 
     fn items(list: &[(&str, &str)]) -> Vec<(String, Arc<[u8]>)> {
         list.iter().map(|(m, d)| (m.to_string(), Arc::from(d.as_bytes()))).collect()

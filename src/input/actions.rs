@@ -105,7 +105,8 @@ impl State {
             Action::MoveToOutput(target) => lb.move_to_output(&target),
             Action::SendShortcut(shortcut) => self.send_clipboard_key(shortcut, time),
             Action::Clipboard(action) => {
-                let paste = matches!(action, crate::config::action::ClipAction::Paste(_));
+                use crate::config::action::{ClipAction, PickCmd};
+                let paste = matches!(action, ClipAction::Paste(_) | ClipAction::Pick(PickCmd::Paste));
                 // A paste goes into the window behind the control center.
                 if paste && lb.lebmenu.panel.is_open() {
                     lb.close_panel();

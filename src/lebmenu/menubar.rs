@@ -46,6 +46,8 @@ pub struct BarContent {
     /// The latest copies, newest first (shown after a copy).
     pub clips: Vec<ClipView>,
     pub hover_clip: Option<ClipTarget>,
+    /// The copies have the keyboard: the chosen one's position (from 1) and how many there are.
+    pub picking: Option<(usize, usize)>,
 }
 
 /// A copy as drawn under the menubar.
@@ -60,6 +62,8 @@ pub struct ClipView {
     pub detail: String,
     /// It's on the clipboard now.
     pub current: bool,
+    /// Chosen in the list that has the keyboard (Mod+B).
+    pub selected: bool,
     pub height: u32,
 }
 
@@ -298,31 +302,52 @@ fn draw_clips(
     set_color(cr, colors.highlight);
     let _ = cr.fill();
     let (heading_font, text_font, detail_font) = (style.fonts.scaled(0.8, true), style.fonts.scaled(0.92, false), style.fonts.scaled(0.78, false));
-    let heading = layout_on(cr, &heading_font, "Clipboard", None, false);
+    // While the list has the keyboard: which copy of how many, and the keys.
+    let title = match content.picking {
+        Some((at, of)) => format!("Clipboard  {at}/{of}"),
+        None => "Clipboard".to_string(),
+    };
+    let heading = layout_on(cr, &heading_font, &title, None, false);
     let (_, hh) = layout_size(&heading);
     cr.move_to(PAD, top + (HEADER_H - hh) / 2.0);
     set_color(cr, colors.dim);
     pangocairo::functions::show_layout(cr, &heading);
-    let all = layout_on(cr, &heading_font, "All", None, false);
-    let (aw, ah) = layout_size(&all);
-    let link = Bounds::new(width - PAD - aw - 12.0, top + 2.0, aw + 12.0, HEADER_H - 4.0);
-    if hover == Some(&ClipTarget::More) {
-        rounded_rect(cr, link.x, link.y, link.w, link.h, [link.h / 2.0; 4]);
-        set_color(cr, colors.fg.with_alpha(0.08));
-        let _ = cr.fill();
+    if content.picking.is_some() {
+        let keys = layout_on(cr, &heading_font, "↑↓  ⏎ copy  ⌫ remove", None, false);
+        let (kw, kh) = layout_size(&keys);
+        cr.move_to(width - PAD - kw, top + (HEADER_H - kh) / 2.0);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, &keys);
+    } else {
+        let all = layout_on(cr, &heading_font, "All", None, false);
+        let (aw, ah) = layout_size(&all);
+        let link = Bounds::new(width - PAD - aw - 12.0, top + 2.0, aw + 12.0, HEADER_H - 4.0);
+        if hover == Some(&ClipTarget::More) {
+            rounded_rect(cr, link.x, link.y, link.w, link.h, [link.h / 2.0; 4]);
+            set_color(cr, colors.fg.with_alpha(0.08));
+            let _ = cr.fill();
+        }
+        cr.move_to(link.x + 6.0, top + (HEADER_H - ah) / 2.0);
+        set_color(cr, colors.accent);
+        pangocairo::functions::show_layout(cr, &all);
+        boxes.push((link, ClipTarget::More));
     }
-    cr.move_to(link.x + 6.0, top + (HEADER_H - ah) / 2.0);
-    set_color(cr, colors.accent);
-    pangocairo::functions::show_layout(cr, &all);
-    boxes.push((link, ClipTarget::More));
 
     let mut y = top + HEADER_H;
     for clip in &content.clips {
         let (x, w, h) = (MARGIN, width - 2.0 * MARGIN, f64::from(clip.height));
         let target = ClipTarget::Item(clip.id);
         rounded_rect(cr, x, y, w, h, [10.0; 4]);
-        set_color(cr, colors.fg.with_alpha(if hover == Some(&target) { 0.10 } else { 0.05 }));
-        let _ = cr.fill();
+        if clip.selected {
+            set_color(cr, colors.accent.with_alpha(0.22));
+            let _ = cr.fill_preserve();
+            set_color(cr, colors.accent);
+            cr.set_line_width(1.5);
+            let _ = cr.stroke();
+        } else {
+            set_color(cr, colors.fg.with_alpha(if hover == Some(&target) { 0.10 } else { 0.05 }));
+            let _ = cr.fill();
+        }
         // What's on the clipboard now has a mark.
         if clip.current {
             rounded_rect(cr, x + 4.0, y + 8.0, 3.0, h - 16.0, [1.5; 4]);

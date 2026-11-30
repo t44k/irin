@@ -403,6 +403,12 @@ impl State {
                 return;
             }
             let hit = self.lebedia.hit_test(pos);
+            // The clipboard list (Mod+B) closes on a click anywhere but its card (a click on a
+            // copy there closes it once it's done).
+            if self.lebedia.clipboard.picker.is_some() && !matches!(hit, PointerHit::Menu) {
+                self.lebedia.close_picker();
+                self.lebedia.refresh_menu();
+            }
 
             // Mouse binds (Mod+drag).
             let mods = self

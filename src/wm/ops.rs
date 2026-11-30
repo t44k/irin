@@ -1016,19 +1016,23 @@ impl Lebedia {
         if menu.enabled { menu.height } else { 0.0 }
     }
 
-    /// Strip column, slots and stage of a workspace on `output`.
+    /// Strip column, slots and stage of a workspace on `output`. While the card shows the latest
+    /// copy under its menubar, slots that would be under it move down out of its way.
     pub fn strip_geometry(&self, ws: WorkspaceId, output: &Output) -> StripLayout {
         let area = self.workspace_area(ws, output);
-        match self.workspace(ws) {
-            Some(workspace) if workspace.has_strip => strip_layout(
-                area,
-                workspace.strip.sets.len(),
-                workspace.strip.current,
-                &StageParams::from(&self.config.layout.stage),
-                self.strip_top_reserved(output),
-            ),
-            _ => StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() },
+        let Some(workspace) = self.workspace(ws).filter(|w| w.has_strip) else {
+            return StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() };
+        };
+        let params = StageParams::from(&self.config.layout.stage);
+        let (sets, current) = (workspace.strip.sets.len(), workspace.strip.current);
+        let reserved = self.strip_top_reserved(output);
+        let layout = strip_layout(area, sets, current, &params, reserved);
+        let band = if self.config.menu.enabled { self.clip_band(output) } else { 0.0 };
+        let top = layout.slots.iter().map(|s| s.rect.loc.y).fold(f64::INFINITY, f64::min);
+        if band > 0.0 && top < area.loc.y + reserved + band + params.strip_margin {
+            return strip_layout(area, sets, current, &params, reserved + band);
         }
+        layout
     }
 
     /// Where a workspace's sets go on its output.

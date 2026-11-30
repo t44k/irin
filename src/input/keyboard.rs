@@ -8,7 +8,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat
 
 use super::KeyRepeat;
 use crate::config::Action;
-use crate::config::action::Shortcut;
+use crate::config::action::{ClipAction, PickCmd, Shortcut};
 use crate::config::keys::Mods;
 use crate::lebmenu::panel::{MenuCmd, PanelKey};
 use crate::state::{Lebedia, State};
@@ -172,6 +172,24 @@ impl Lebedia {
             return FilterResult::Intercept(key.map(|key| KeyAction::Bind {
                 action: Action::Launcher(LauncherCmd::Key(key)),
                 repeat: key.repeats(),
+            }));
+        }
+
+        // The clipboard list under the menubar (Mod+B) has the keyboard while it shows.
+        if self.clipboard.picker.is_some() && !self.is_locked() && !mods.logo {
+            self.suppressed_keys.insert(keycode);
+            let cmd = match handle.modified_sym() {
+                Keysym::Up | Keysym::KP_Up => Some(PickCmd::Up),
+                Keysym::Down | Keysym::KP_Down => Some(PickCmd::Down),
+                Keysym::Return | Keysym::KP_Enter if mods.shift => Some(PickCmd::Paste),
+                Keysym::Return | Keysym::KP_Enter => Some(PickCmd::Select),
+                Keysym::BackSpace | Keysym::Delete => Some(PickCmd::Remove),
+                Keysym::Escape => Some(PickCmd::Close),
+                _ => None,
+            };
+            return FilterResult::Intercept(cmd.map(|cmd| KeyAction::Bind {
+                action: Action::Clipboard(ClipAction::Pick(cmd)),
+                repeat: matches!(cmd, PickCmd::Up | PickCmd::Down),
             }));
         }
 

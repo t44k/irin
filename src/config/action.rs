@@ -164,6 +164,24 @@ pub enum ClipAction {
     Paste(ClipRef),
     Remove(ClipRef),
     Clear,
+    /// The history under the menubar, chosen from with the keys (`clipboard pick …`).
+    Pick(PickCmd),
+}
+
+/// What `clipboard pick …` does: the list of copies under the menubar that has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickCmd {
+    Toggle,
+    Close,
+    /// The newer (up) or older (down) copy.
+    Up,
+    Down,
+    /// Puts the chosen copy on the clipboard.
+    Select,
+    /// Puts it on the clipboard and pastes it.
+    Paste,
+    /// Takes the chosen copy out of the history (and off the clipboard).
+    Remove,
 }
 
 /// What `notifications …` does.
@@ -553,7 +571,17 @@ impl Action {
                     Some("paste") => ClipAction::Paste(nth()?),
                     Some("remove") => ClipAction::Remove(nth()?),
                     Some("clear") => ClipAction::Clear,
-                    _ => bail!("`clipboard` takes copy, paste, remove or clear"),
+                    Some("pick") => ClipAction::Pick(match arg(1).unwrap_or("toggle") {
+                        "toggle" => PickCmd::Toggle,
+                        "close" => PickCmd::Close,
+                        "up" => PickCmd::Up,
+                        "down" => PickCmd::Down,
+                        "select" => PickCmd::Select,
+                        "paste" => PickCmd::Paste,
+                        "remove" => PickCmd::Remove,
+                        other => bail!("`clipboard pick` takes toggle, close, up, down, select, paste or remove, not `{other}`"),
+                    }),
+                    _ => bail!("`clipboard` takes copy, paste, remove, clear or pick"),
                 })
             }
             "notifications" => Action::Notifications(match arg(0) {
@@ -634,6 +662,9 @@ mod tests {
         assert_eq!(Action::parse("place clear").unwrap(), Action::Place(PlaceCmd::Clear));
         assert_eq!(Action::parse("place show").unwrap(), Action::Place(PlaceCmd::Show));
         assert_eq!(Action::parse("focus-or-set down").unwrap(), Action::FocusOrSet(Direction::Down));
+        assert_eq!(Action::parse("clipboard pick").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Toggle)));
+        assert_eq!(Action::parse("clipboard pick remove").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Remove)));
+        assert!(Action::parse("clipboard pick sideways").is_err());
         assert!(Action::parse("focus-or-set left").is_err());
         assert!(Action::parse("place").is_err());
         assert!(Action::parse("place sideways").is_err());

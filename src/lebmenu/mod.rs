@@ -446,6 +446,7 @@ impl Lebedia {
             hover_popup,
             clips,
             hover_clip,
+            picking: self.clipboard.picker.as_ref().map(|p| (p.selected + 1, self.clipboard.history.len())),
         }
     }
 
@@ -563,6 +564,7 @@ impl Lebedia {
                 ClipTarget::Item(id) => Effect::Action(crate::config::Action::Clipboard(ClipAction::Paste(ClipRef::Id(id)))),
                 ClipTarget::More => Effect::OpenPage("clipboard".into()),
             };
+            self.close_picker();
             self.pending_effects.push((None, effect));
             return;
         }

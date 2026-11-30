@@ -158,6 +158,7 @@ impl Lebedia {
         if let Some(old) = self.launcher.output.replace(output.clone()) {
             self.queue_redraw(&old);
         }
+        self.close_picker();
         self.fold_menus();
         if self.launcher.usage.is_none() {
             let usage = std::fs::read_to_string(usage_path())
