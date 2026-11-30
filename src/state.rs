@@ -64,7 +64,7 @@ use crate::protocols::gamma_control::GammaControlState;
 use crate::protocols::output_management::OutputManagementState;
 use crate::render::Renderables;
 use crate::render::anim::Animations;
-use crate::wm::{FocusTarget, Mapped, OutputState, RedrawState, Unmapped, Workspace, WorkspaceId, WorkspaceKind};
+use crate::wm::{FocusTarget, Mapped, OutputState, RedrawState, Unmapped, WindowId, Workspace, WorkspaceId, WorkspaceKind};
 
 #[derive(Debug, Default)]
 pub struct ClientState {
@@ -206,6 +206,11 @@ pub struct Lebedia {
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
     pub pending_focus: Option<(Seat<State>, Option<WlSurface>, Serial)>,
     pub pending_warp: Option<Point<f64, Logical>>,
+    /// The focused window the pointer last followed (or chose not to), for `mouse_follows_focus`.
+    pub followed_focus: Option<WindowId>,
+    /// The pointer moved the focus during this loop iteration (a click, or hovering with
+    /// `focus_follows_mouse`): it's where the user wants it.
+    pub focus_by_pointer: bool,
     /// Special workspaces waiting for the window their `spawn_on_empty` command opens.
     pub pending_spawn_targets: Vec<(WorkspaceId, std::time::Instant)>,
     pub ipc_subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -246,6 +251,7 @@ impl State {
         self.lebedia.refresh();
         self.output_management_refresh(false);
         self.apply_pending_focus();
+        self.apply_pending_warp();
         self.redraw_queued_outputs();
         if let Err(err) = self.lebedia.display_handle.flush_clients() {
             warn!("error flushing clients: {err}");
@@ -509,6 +515,8 @@ impl Lebedia {
             xwayland_display: None,
             pending_focus: None,
             pending_warp: None,
+            followed_focus: None,
+            focus_by_pointer: false,
             pending_spawn_targets: Vec::new(),
             ipc_subscribers: Vec::new(),
             ipc_last_snapshot: None,
@@ -570,6 +578,7 @@ impl Lebedia {
             self.dnd_icon = None;
         }
         self.refresh_focus();
+        self.follow_focus_with_pointer();
         self.watch_workspaces();
         self.update_fingerprint();
         self.ext_workspace_refresh();

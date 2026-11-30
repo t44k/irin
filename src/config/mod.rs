@@ -100,6 +100,9 @@ pub struct General {
     #[serde(rename = "mod")]
     pub mod_key: String,
     pub focus_follows_mouse: bool,
+    /// Moves the pointer into a window that gets the focus some other way than the pointer
+    /// (keys, a new window, a closed one).
+    pub mouse_follows_focus: bool,
     /// Whether apps may maximize themselves (the `maximize` action always works).
     pub allow_client_maximize: bool,
     pub cursor_theme: String,
@@ -113,6 +116,7 @@ impl Default for General {
         General {
             mod_key: "Super".into(),
             focus_follows_mouse: false,
+            mouse_follows_focus: true,
             allow_client_maximize: false,
             cursor_theme: String::new(),
             cursor_size: 24,

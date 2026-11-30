@@ -94,6 +94,9 @@ Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, scr
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
 (keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
 
+With `general.mouse_follows_focus` (on by default) the pointer moves into a window that gets the
+focus from the keyboard, or by opening or closing; a click leaves it where it is.
+
 `send-shortcut` sends Ctrl+C/X/V, or Ctrl+Shift+C/V to terminals (by their .desktop files, the
 usual app ids and `clipboard.terminals`; cut copies there), which gives macOS-style Mod+C/X/V
 everywhere.
@@ -102,7 +105,7 @@ everywhere.
 
 ```sh
 lebedia msg stage cycle-next          # any action
-lebedia msg windows                   # or workspaces, outputs, focused, version, theme, panel, widgets, services, clipboard
+lebedia msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard
 lebedia msg event-stream              # one JSON line per state change
 ```
 

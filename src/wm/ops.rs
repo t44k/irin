@@ -1149,6 +1149,29 @@ impl Lebedia {
     }
 }
 
+impl Lebedia {
+    /// `general.mouse_follows_focus`: when another window gets the focus by keys, by opening or
+    /// by closing, the pointer moves to its middle (unless it's on it already).
+    pub(crate) fn follow_focus_with_pointer(&mut self) {
+        let focused = self.focused_window();
+        let by_pointer = std::mem::take(&mut self.focus_by_pointer);
+        if focused == self.followed_focus {
+            return;
+        }
+        self.followed_focus = focused;
+        if !self.config.general.mouse_follows_focus || by_pointer || self.is_locked() {
+            return;
+        }
+        if self.seat.get_pointer().is_some_and(|p| p.is_grabbed()) {
+            return;
+        }
+        let Some(rect) = focused.and_then(|id| self.placement(id)).map(|p| p.rect) else { return };
+        if !rect.contains(self.pointer_location()) {
+            self.pending_warp = Some(rect.loc + rect.size.downscale(2.0).to_point());
+        }
+    }
+}
+
 impl State {
     /// Applies a keyboard focus change computed by `refresh_focus` (needs `&mut State`).
     pub fn apply_pending_focus(&mut self) {

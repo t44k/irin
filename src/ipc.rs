@@ -139,6 +139,10 @@ impl State {
         let lb = &self.lebedia;
         match request.get("query").and_then(Value::as_str) {
             Some("version") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
+            Some("pointer") => {
+                let pos = lb.pointer_location();
+                json!({ "ok": true, "pointer": [pos.x, pos.y] })
+            }
             Some("windows") => {
                 let windows: Vec<Value> = lb
                     .windows
@@ -270,7 +274,7 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
 }
 
 const QUERIES: &[&str] =
-    &["version", "windows", "workspaces", "outputs", "focused", "theme", "panel", "widgets", "services", "clipboard", "event-stream"];
+    &["version", "windows", "workspaces", "outputs", "focused", "pointer", "theme", "panel", "widgets", "services", "clipboard", "event-stream"];
 
 impl crate::state::Lebedia {
     /// Compact state for event-stream subscribers.

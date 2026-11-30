@@ -340,6 +340,7 @@ impl State {
             && self.lebedia.focused_window() != Some(id)
             && !self.lebedia.is_thumbnail_only(id)
         {
+            self.lebedia.focus_by_pointer = true;
             self.lebedia.focus_window(id);
         }
     }
@@ -364,6 +365,8 @@ impl State {
         }
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
+            // Whatever this click focuses, the pointer is already where it should be.
+            self.lebedia.focus_by_pointer = true;
             // The control center is modal too: a click outside closes it.
             if self.lebedia.lebmenu.panel.is_open() {
                 self.lebedia.panel_press(pos);

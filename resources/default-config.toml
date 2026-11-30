@@ -13,6 +13,8 @@ MOZ_ENABLE_WAYLAND = "1"
 # What `Mod` means in binds below. In the nested development backend it is always Alt.
 mod = "Super"
 focus_follows_mouse = false
+# Move the pointer into a window that gets the focus from the keyboard, or by opening or closing.
+mouse_follows_focus = true
 # Let apps maximize themselves (this hides the command center strip).
 allow_client_maximize = false
 cursor_theme = ""
