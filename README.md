@@ -16,7 +16,7 @@ still work through the usual protocols.
 | Area | State |
 |---|---|
 | Sets on the stage: dwindle tiling, tab groups with tab bars, the always-visible strip of composed set previews with an empty slot, click to stage a set or a window | done, unit-tested, verified visually (headless) |
-| lebmenu: plugin widgets in two lanes, temporary widgets, the workspace indicator; the control center with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media, weather and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| lebmenu: plugin widgets in two lanes, temporary widgets, the workspace indicator; the control center with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | lebmenu's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) and steady widget widths | done, verified headless |
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
@@ -71,7 +71,7 @@ Actions:
   and `hide` keep the indicator of that spot up without holding the modifiers).
 - **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
 - **Shell:** `launcher [toggle|open|close|type <text>]`, `menu [toggle|open|close] [page]`
-  (pages: home, power, wifi, bluetooth, media, weather, settings, external plugin ids),
+  (pages: home, power, wifi, bluetooth, media, weather, system, settings, external plugin ids),
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
   `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|

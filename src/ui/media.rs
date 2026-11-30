@@ -1,6 +1,7 @@
-//! Volume, microphone and brightness. The actions run `wpctl` and `brightnessctl` on a worker
-//! thread, so a slow audio server never stalls the compositor; commands that pile up while one
-//! runs (a held key) are merged into one call. The new value then shows in lebmenu for a moment.
+//! Volume, microphone and brightness, and the mixer's devices. The actions run `wpctl`,
+//! `pw-dump` and `brightnessctl` on a worker thread, so a slow audio server never stalls the
+//! compositor; commands that pile up while one runs (a held key) are merged into one call. The
+//! new value then shows in lebmenu for a moment.
 
 use std::path::Path;
 use std::process::Command;
@@ -28,11 +29,74 @@ pub struct Osd {
 }
 
 /// What a batch read back: the values, and which one to flash in lebmenu (keys only; a slider
-/// or a plain read shows nothing).
+/// or a plain read shows nothing); the devices when they were asked for.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Readback {
     values: Vec<Osd>,
     flash: Option<OsdKind>,
+    devices: Option<Vec<AudioDevice>>,
+}
+
+/// A sound output (sink) or input (source), as PipeWire has it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AudioDevice {
+    /// PipeWire's object id (what `wpctl` takes).
+    pub id: u32,
+    /// Its short name ("Speaker", "HDMI 1", a headset's name).
+    pub name: String,
+    /// The long one ("… HD Audio Speaker").
+    pub detail: String,
+    pub input: bool,
+    pub volume: u8,
+    pub muted: bool,
+    /// The default output (or input).
+    pub default: bool,
+}
+
+/// The outputs and inputs in `pw-dump`'s JSON, with their volumes (as `wpctl` shows them: the
+/// cube root of the channel volumes) and which ones are the defaults.
+pub fn parse_pw_dump(json: &str) -> Vec<AudioDevice> {
+    let Ok(serde_json::Value::Array(objects)) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    let default_of = |key: &str| -> Option<String> {
+        objects
+            .iter()
+            .filter(|o| o["type"] == "PipeWire:Interface:Metadata" && o["props"]["metadata.name"] == "default")
+            .flat_map(|o| o["metadata"].as_array().cloned().unwrap_or_default())
+            .find(|m| m["key"] == key)
+            .and_then(|m| m["value"]["name"].as_str().map(String::from))
+    };
+    let (sink, source) = (default_of("default.audio.sink"), default_of("default.audio.source"));
+    let mut devices: Vec<AudioDevice> = objects
+        .iter()
+        .filter(|o| o["type"] == "PipeWire:Interface:Node")
+        .filter_map(|o| {
+            let props = &o["info"]["props"];
+            let input = match props["media.class"].as_str()? {
+                "Audio/Sink" => false,
+                "Audio/Source" => true,
+                _ => return None,
+            };
+            let name = props["node.name"].as_str()?.to_string();
+            let detail = props["node.description"].as_str().unwrap_or(&name).to_string();
+            let short = props["node.nick"].as_str().filter(|n| !n.is_empty()).unwrap_or(&detail).to_string();
+            let params = &o["info"]["params"]["Props"][0];
+            let channels: Vec<f64> = params["channelVolumes"].as_array().map(|v| v.iter().filter_map(|c| c.as_f64()).collect()).unwrap_or_default();
+            let level = if channels.is_empty() { 1.0 } else { channels.iter().sum::<f64>() / channels.len() as f64 };
+            let volume = (level.max(0.0).cbrt() * 100.0).round().clamp(0.0, 150.0) as u8;
+            let default = if input { source.as_deref() } else { sink.as_deref() } == Some(name.as_str());
+            Some(AudioDevice {
+                id: u32::try_from(o["id"].as_u64()?).ok()?,
+                name: short,
+                detail,
+                input,
+                volume,
+                muted: params["mute"].as_bool().unwrap_or(false),
+                default,
+            })
+        })
+        .collect();
+    devices.sort_by_key(|d| (d.input, d.id));
+    devices
 }
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
@@ -47,7 +111,13 @@ impl Media {
         let (results, receiver) = channel::channel::<Readback>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(readback) = event {
-                state.lebedia.levels_read(readback.values, readback.flash);
+                if let Some(devices) = readback.devices {
+                    state.lebedia.lebmenu.levels.devices = devices;
+                    state.lebedia.refresh_panel();
+                }
+                if !readback.values.is_empty() {
+                    state.lebedia.levels_read(readback.values, readback.flash);
+                }
             }
         });
         let (commands, queue) = mpsc::channel::<MediaAction>();
@@ -57,7 +127,7 @@ impl Media {
                 let mut batch = vec![first];
                 batch.extend(queue.try_iter());
                 let readback = run(&merge(&batch));
-                if !readback.values.is_empty() && results.send(readback).is_err() {
+                if (!readback.values.is_empty() || readback.devices.is_some()) && results.send(readback).is_err() {
                     break;
                 }
             }
@@ -84,6 +154,10 @@ struct Plan {
     show: Option<OsdKind>,
     /// What to read back.
     read: Vec<OsdKind>,
+    /// Device commands, in order (a device's volume only its last one).
+    device: Vec<MediaAction>,
+    /// Read the devices afterwards.
+    devices: bool,
 }
 
 impl Plan {
@@ -129,6 +203,17 @@ fn merge(batch: &[MediaAction]) -> Plan {
                 plan.read(OsdKind::Mic);
                 plan.read(OsdKind::Brightness);
             }
+            MediaAction::Devices => plan.devices = true,
+            MediaAction::DefaultDevice(_) | MediaAction::DeviceVolume(..) | MediaAction::DeviceMute(_) => {
+                if let MediaAction::DeviceVolume(id, _) = *action {
+                    plan.device.retain(|a| !matches!(a, MediaAction::DeviceVolume(other, _) if *other == id));
+                }
+                plan.device.push(*action);
+                plan.devices = true;
+                // The default device may be another now: the menubar's levels follow it.
+                plan.read(OsdKind::Volume);
+                plan.read(OsdKind::Mic);
+            }
         }
     }
     if let Some(kind) = plan.show {
@@ -156,6 +241,20 @@ fn step_arg(step: i32) -> String {
 }
 
 fn run(plan: &Plan) -> Readback {
+    for action in &plan.device {
+        match *action {
+            MediaAction::DefaultDevice(id) => {
+                command("wpctl", &["set-default", &id.to_string()]);
+            }
+            MediaAction::DeviceVolume(id, level) => {
+                command("wpctl", &["set-volume", "-l", "1.0", &id.to_string(), &format!("{level}%")]);
+            }
+            MediaAction::DeviceMute(id) => {
+                command("wpctl", &["set-mute", &id.to_string(), "toggle"]);
+            }
+            _ => {}
+        }
+    }
     if let Some(level) = plan.set_volume {
         command("wpctl", &["set-volume", "-l", "1.0", SINK, &format!("{level}%")]);
     }
@@ -187,7 +286,8 @@ fn run(plan: &Plan) -> Readback {
         };
         Some(Osd { kind, percent, muted })
     };
-    Readback { values: plan.read.iter().filter_map(|&kind| read(kind)).collect(), flash: plan.show }
+    let devices = plan.devices.then(|| command("pw-dump", &[]).map(|json| parse_pw_dump(&json)).unwrap_or_default());
+    Readback { values: plan.read.iter().filter_map(|&kind| read(kind)).collect(), flash: plan.show, devices }
 }
 
 /// `Volume: 0.45 [MUTED]` → (45, true).
@@ -265,6 +365,44 @@ mod tests {
         assert_eq!(plan.read, vec![OsdKind::Volume, OsdKind::Mic, OsdKind::Brightness]);
         assert_eq!(step_arg(10), "10%+");
         assert_eq!(step_arg(-5), "5%-");
+    }
+
+    #[test]
+    fn devices_from_pw_dump() {
+        let json = r#"[
+            {"id": 30, "type": "PipeWire:Interface:Metadata", "props": {"metadata.name": "default"},
+             "metadata": [{"subject": 0, "key": "default.audio.sink", "type": "Spa:String:JSON", "value": {"name": "speaker"}},
+                          {"subject": 0, "key": "default.audio.source", "type": "Spa:String:JSON", "value": {"name": "mic"}}]},
+            {"id": 64, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "hdmi",
+             "node.description": "HD Audio HDMI 1", "node.nick": "HDMI 1"},
+             "params": {"Props": [{"channelVolumes": [0.064, 0.064], "mute": true}]}}},
+            {"id": 63, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "speaker",
+             "node.description": "HD Audio Speaker", "node.nick": "Speaker"},
+             "params": {"Props": [{"channelVolumes": [0.091125, 0.091125], "mute": false}]}}},
+            {"id": 67, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Source", "node.name": "mic",
+             "node.description": "Digital Microphone"}, "params": {}}},
+            {"id": 80, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "firefox"}}}
+        ]"#;
+        let devices = parse_pw_dump(json);
+        let summary: Vec<_> = devices.iter().map(|d| (d.id, d.name.as_str(), d.input, d.volume, d.muted, d.default)).collect();
+        assert_eq!(
+            summary,
+            vec![(63, "Speaker", false, 45, false, true), (64, "HDMI 1", false, 40, true, false), (67, "Digital Microphone", true, 100, false, true)]
+        );
+        assert!(parse_pw_dump("not json").is_empty());
+    }
+
+    #[test]
+    fn device_commands_keep_their_order_and_last_volume() {
+        let plan = merge(&[
+            MediaAction::DeviceVolume(63, 10),
+            MediaAction::DefaultDevice(64),
+            MediaAction::DeviceVolume(63, 30),
+            MediaAction::DeviceVolume(64, 50),
+        ]);
+        assert_eq!(plan.device, vec![MediaAction::DefaultDevice(64), MediaAction::DeviceVolume(63, 30), MediaAction::DeviceVolume(64, 50)]);
+        assert!(plan.devices);
+        assert!(merge(&[MediaAction::Devices]).device.is_empty());
     }
 
     #[test]

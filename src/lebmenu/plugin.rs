@@ -154,6 +154,8 @@ pub struct Levels {
     pub volume: Option<(u8, bool)>,
     pub mic: Option<(u8, bool)>,
     pub brightness: Option<u8>,
+    /// Sound outputs and inputs, read while the media page shows.
+    pub devices: Vec<crate::ui::media::AudioDevice>,
 }
 
 /// A widget any plugin offers, for the settings page.

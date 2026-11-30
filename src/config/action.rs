@@ -121,6 +121,13 @@ pub enum MediaAction {
     SetBrightness(u8),
     /// Reads the current levels without showing them.
     Read,
+    /// Reads the sound outputs and inputs (the mixer on the media page).
+    Devices,
+    /// Makes a device (its PipeWire id) the default output or input.
+    DefaultDevice(u32),
+    /// A device's volume in percent.
+    DeviceVolume(u32, u8),
+    DeviceMute(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
