@@ -7,7 +7,7 @@ use crate::services::{ServiceCmd, WifiCmd, signal_bars, ssid_from_key};
 use crate::theme::Role;
 use crate::ui::node::{Align, Item, Node, Num, TextStyle, UiEvent, Variant};
 
-const SIGNAL: [&str; 5] = ["\u{f092e}", "\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
+const SIGNAL: [&str; 5] = ["\u{f092f}", "\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
 const OFF: &str = "\u{f092d}";
 const SCAN: &str = "\u{f0450}";
 
