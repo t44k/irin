@@ -120,8 +120,9 @@ radius = 12
 icon_theme = "breeze-dark"   # for the launcher
 
 # lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins.
-# Built in: workspace, cpu, memory, temperature, battery, power-profile, keep-awake, wifi,
-# bluetooth, media, weather, volume, mic, brightness, launcher, notifications; external
+# Built in: workspace, cpu (with a memory bar under the load: used and free RAM, then the swap in
+# use, each as long as its gigabytes), memory, temperature, battery, power-profile, keep-awake,
+# wifi, bluetooth, media, weather, volume, mic, brightness, launcher, notifications; external
 # plugins add `<plugin>:<widget>`. Widgets in `temporary` take the row under the clock for a
 # moment when they change (the widgets on that row step aside). Clicking one opens its page in
 # the control center; Settings rearranges them. Notifications pop up under the card, and while

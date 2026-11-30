@@ -6,7 +6,7 @@
 use crate::config::{Color, UiConfig};
 use crate::lebmenu::TOOLBAR_H;
 use crate::lebmenu::popups::{self, ACTIONS_H, EDGE, GAP, ICON, MARGIN, MORE_H, PAD as POP_PAD};
-use crate::lebmenu::plugin::{ToolView, WidgetView};
+use crate::lebmenu::plugin::{Ink, ToolView, WidgetView};
 use crate::theme::{Colors, Palette, Role};
 use crate::ui::node::layout::Bounds;
 use crate::ui::node::text::{Fonts, layout_on};
@@ -580,7 +580,7 @@ fn widget_width(cr: &cairo::Context, view: &WidgetView, card_width: f64, style: 
         w += layout_size(&layout_on(cr, &style.fonts.icon(None), glyph, None, false)).0;
         parts += 1;
     }
-    if view.progress.is_some() {
+    if view.progress.is_some() || !view.segments.is_empty() {
         w += bar_width(card_width);
         parts += 1;
     }
@@ -619,10 +619,32 @@ fn draw_widget(cr: &cairo::Context, x: f64, cy: f64, view: &WidgetView, card_wid
         pangocairo::functions::show_layout(cr, &layout);
         x += gw + 5.0;
     }
-    if let Some(percent) = view.progress {
+    if view.progress.is_some() || !view.segments.is_empty() {
         let w = bar_width(card_width);
         let fill = view.bar.map_or(colors.accent, |role| style.palette.get(role));
-        draw_bar(cr, x, cy, w, f64::from(percent) / 100.0, colors.highlight, fill);
+        // With segments too, two thinner bars one over the other.
+        let (h, cy_bar, cy_segments) = match (view.progress, view.segments.is_empty()) {
+            (Some(_), false) => (3.5, cy - 2.5, cy + 2.5),
+            _ => (5.0, cy, cy),
+        };
+        if let Some(percent) = view.progress {
+            draw_bar(cr, x, cy_bar, w, h, f64::from(percent) / 100.0, colors.highlight, fill);
+        }
+        if !view.segments.is_empty() {
+            let segments: Vec<(f64, Color)> = view
+                .segments
+                .iter()
+                .map(|&(weight, ink)| {
+                    let color = match ink {
+                        Ink::Bar => fill,
+                        Ink::Track => colors.highlight,
+                        Ink::Role(role) => style.palette.get(role),
+                    };
+                    (f64::from(weight), color)
+                })
+                .collect();
+            draw_segments(cr, x, cy_segments, w, h, &segments, colors.highlight);
+        }
         x += w + 5.0;
     }
     if let Some((layout, slot)) = text_slot(cr, view, style) {
@@ -660,7 +682,7 @@ fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, max_w: f64, vi
     }
     if let (Some(percent), Some(w)) = (view.progress, bar_w) {
         let fill = view.bar.map_or(colors.accent, |role| style.palette.get(role));
-        draw_bar(cr, cx, cy, w, f64::from(percent) / 100.0, colors.highlight, fill);
+        draw_bar(cr, cx, cy, w, 5.0, f64::from(percent) / 100.0, colors.highlight, fill);
         cx += w + 6.0;
     }
     if let Some(text) = &view.text {
@@ -675,9 +697,9 @@ fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, max_w: f64, vi
     cx - x
 }
 
-/// A small rounded progress bar centred on `cy`.
-fn draw_bar(cr: &cairo::Context, x: f64, cy: f64, w: f64, fill: f64, track: Color, color: Color) {
-    let h = 5.0;
+/// A small rounded progress bar `h` high, centred on `cy`.
+#[allow(clippy::too_many_arguments)]
+fn draw_bar(cr: &cairo::Context, x: f64, cy: f64, w: f64, h: f64, fill: f64, track: Color, color: Color) {
     rounded_rect(cr, x, cy - h / 2.0, w, h, [h / 2.0; 4]);
     set_color(cr, track);
     let _ = cr.fill();
@@ -689,3 +711,22 @@ fn draw_bar(cr: &cairo::Context, x: f64, cy: f64, w: f64, fill: f64, track: Colo
     }
 }
 
+/// A rounded bar `h` high, centred on `cy`, made of segments each as long as its share of the
+/// weights; the track shows when they weigh nothing.
+fn draw_segments(cr: &cairo::Context, x: f64, cy: f64, w: f64, h: f64, segments: &[(f64, Color)], track: Color) {
+    let total: f64 = segments.iter().map(|(weight, _)| weight.max(0.0)).sum();
+    let _ = cr.save();
+    rounded_rect(cr, x, cy - h / 2.0, w, h, [h / 2.0; 4]);
+    cr.clip();
+    set_color(cr, track);
+    let _ = cr.paint();
+    let mut sx = x;
+    for &(weight, color) in segments.iter().filter(|_| total > 0.0) {
+        let sw = w * weight.max(0.0) / total;
+        cr.rectangle(sx, cy - h / 2.0, sw, h);
+        set_color(cr, color);
+        let _ = cr.fill();
+        sx += sw;
+    }
+    let _ = cr.restore();
+}

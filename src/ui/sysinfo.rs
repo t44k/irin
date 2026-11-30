@@ -51,6 +51,8 @@ pub struct SysInfo {
     pub wifi: Wifi,
     /// Used and total memory in bytes.
     pub memory: Option<(u64, u64)>,
+    /// Used and total swap in bytes (no swap: `(0, 0)`).
+    pub swap: Option<(u64, u64)>,
     /// The CPU package temperature in °C.
     pub temperature: Option<f64>,
 }
@@ -143,16 +145,25 @@ pub fn parse_iw_link(text: &str) -> Option<i32> {
         .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
 }
 
+/// A `/proc/meminfo` field in bytes.
+fn meminfo_field(text: &str, name: &str) -> Option<u64> {
+    let line = text.lines().find(|l| l.starts_with(name))?;
+    let kib: u64 = line[name.len()..].trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kib * 1024)
+}
+
 /// Used (total minus available) and total memory from `/proc/meminfo`, in bytes.
 pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
-    let field = |name: &str| -> Option<u64> {
-        let line = text.lines().find(|l| l.starts_with(name))?;
-        let kib: u64 = line[name.len()..].trim().trim_end_matches("kB").trim().parse().ok()?;
-        Some(kib * 1024)
-    };
-    let total = field("MemTotal:")?;
-    let available = field("MemAvailable:")?;
+    let total = meminfo_field(text, "MemTotal:")?;
+    let available = meminfo_field(text, "MemAvailable:")?;
     Some((total.saturating_sub(available), total))
+}
+
+/// Used and total swap from `/proc/meminfo`, in bytes.
+pub fn parse_swap(text: &str) -> Option<(u64, u64)> {
+    let total = meminfo_field(text, "SwapTotal:")?;
+    let free = meminfo_field(text, "SwapFree:")?;
+    Some((total.saturating_sub(free), total))
 }
 
 /// The CPU package temperature: the `x86_pkg_temp` zone, else the hottest one.
@@ -198,7 +209,9 @@ pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
             if let Some(load) = cpu.sample() {
                 info.cpu = Some(load);
             }
-            info.memory = fs::read_to_string("/proc/meminfo").ok().and_then(|t| parse_meminfo(&t));
+            let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+            info.memory = parse_meminfo(&meminfo);
+            info.swap = parse_swap(&meminfo);
             info.temperature = read_temperature(Path::new("/sys/class/thermal"));
             if tick % 3 == 0 {
                 info.wifi = read_wifi();
@@ -276,6 +289,9 @@ mod tests {
         let meminfo = "MemTotal:       32000000 kB\nMemFree:         1000000 kB\nMemAvailable:   20000000 kB\n";
         assert_eq!(parse_meminfo(meminfo), Some((12_000_000 * 1024, 32_000_000 * 1024)));
         assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), None);
+        let swap = "SwapTotal:       8000000 kB\nSwapFree:        6000000 kB\n";
+        assert_eq!(parse_swap(swap), Some((2_000_000 * 1024, 8_000_000 * 1024)));
+        assert_eq!(parse_swap(meminfo), None);
         let root = std::env::temp_dir().join(format!("lebedia-thermal-{}", std::process::id()));
         for (zone, kind, milli) in [("thermal_zone0", "acpitz", "70000"), ("thermal_zone1", "x86_pkg_temp", "61500")] {
             std::fs::create_dir_all(root.join(zone)).unwrap();

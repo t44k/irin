@@ -93,6 +93,19 @@ pub struct WidgetView {
     /// The text's widest likely value ("100%"): its width is kept, so changing values don't
     /// push the widgets beside it around.
     pub reserve: Option<String>,
+    /// A second bar, under `progress`, in segments: each one's length as a weight (any unit, all
+    /// of them make up the bar) and its colour.
+    pub segments: Vec<(u32, Ink)>,
+}
+
+/// A bar segment's colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ink {
+    /// The bar's own (`bar`, the accent by default).
+    Bar,
+    /// The empty track's.
+    Track,
+    Role(Role),
 }
 
 impl WidgetView {

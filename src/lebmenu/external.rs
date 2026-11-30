@@ -55,6 +55,7 @@ impl ViewMsg {
             bar: role(self.bar),
             boxed: self.boxed,
             reserve: self.reserve.map(|t| t.chars().take(16).collect()),
+            segments: Vec::new(),
         }
     }
 }
