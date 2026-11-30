@@ -17,6 +17,7 @@ mod nm;
 mod notify;
 mod profiles;
 pub mod state;
+pub mod tray;
 mod upower;
 pub mod weather;
 
@@ -76,6 +77,7 @@ pub enum ServiceCmd {
     Media(MediaCmd),
     Notify(NotifyCmd),
     Fingerprint(FingerprintCmd),
+    Tray(tray::TrayCmd),
 }
 
 /// What services report.
@@ -105,6 +107,10 @@ pub enum ServiceEvent {
     NotifyOwner(NotifyOwner),
     /// The fingerprint reader, for the lock screen.
     Fingerprint(FingerprintEvent),
+    /// The tray icons now.
+    Tray(Vec<state::TrayItem>),
+    /// A tray icon's menu, as asked for.
+    TrayMenu(state::TrayMenu),
 }
 
 pub struct Services {
@@ -226,8 +232,16 @@ async fn run_dbus(
         let (bluetooth_tx, bluetooth_rx) = async_channel::unbounded::<BluetoothCmd>();
         let (media_tx, media_rx) = async_channel::unbounded::<MediaCmd>();
         let (fingerprint_tx, fingerprint_rx) = async_channel::unbounded::<FingerprintCmd>();
+        let (tray_tx, tray_rx) = async_channel::unbounded::<tray::TrayCmd>();
         match zbus::Connection::session().await {
             Ok(session) => {
+                {
+                    let (session, events, spawner) = (session.clone(), events.clone(), ex.clone());
+                    ex.spawn(supervise("tray", events.clone(), move || {
+                        tray::run(session.clone(), events.clone(), tray_rx.clone(), spawner.clone())
+                    }))
+                    .detach();
+                }
                 if let Some((notify_rx, take_over, first_id)) = notify {
                     let (session, events) = (session.clone(), events.clone());
                     ex.spawn(supervise("notifications", events.clone(), move || {
@@ -311,6 +325,9 @@ async fn run_dbus(
                 }
                 ServiceCmd::Fingerprint(cmd) => {
                     let _ = fingerprint_tx.send(cmd).await;
+                }
+                ServiceCmd::Tray(cmd) => {
+                    let _ = tray_tx.send(cmd).await;
                 }
                 // Sent to the notification server directly.
                 ServiceCmd::Notify(_) => {}
@@ -422,7 +439,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
     }
     while let Ok(cmd) = inbox.recv_blocking() {
         match cmd {
-            ServiceCmd::Notify(_) | ServiceCmd::Fingerprint(_) => {}
+            ServiceCmd::Notify(_) | ServiceCmd::Fingerprint(_) | ServiceCmd::Tray(_) => {}
             ServiceCmd::SetProfile(profile) => {
                 if let Some(profiles) = &mut profiles {
                     profiles.active = profile;
@@ -577,6 +594,11 @@ impl Lebedia {
             ServiceEvent::NotificationGone(id) => self.notification_gone(id),
             ServiceEvent::NotifyOwner(owner) => state.notifications.owner = owner,
             ServiceEvent::Fingerprint(event) => self.fingerprint_event(event),
+            ServiceEvent::Tray(items) => {
+                state.tray = items;
+                self.refresh_menu();
+            }
+            ServiceEvent::TrayMenu(menu) => self.tray_menu_arrived(menu),
         }
         if ask && self.is_locked() {
             // Nobody can answer behind the lock screen: a device asking now is turned down.

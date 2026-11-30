@@ -50,6 +50,9 @@ pub struct BarContent {
     pub picking: Option<(usize, usize)>,
     /// A look at the chosen copy.
     pub peek: Option<PeekView>,
+    /// Tray icons (a row of the fold-out under the toolbar), and the hovered one.
+    pub tray: Vec<TrayView>,
+    pub hover_tray: Option<String>,
 }
 
 /// A copy as drawn under the menubar.
@@ -68,6 +71,20 @@ pub struct ClipView {
     pub selected: bool,
     pub height: u32,
 }
+
+/// A tray icon in the fold-out.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrayView {
+    pub key: String,
+    /// `tray:<key>` (its pixels) or `icon:<name>`.
+    pub image: Option<String>,
+    /// Shown without a picture.
+    pub initial: Option<char>,
+    pub attention: bool,
+}
+
+/// The tray row's height.
+pub const TRAY_H: f64 = 40.0;
 
 /// A look at the copy chosen with the keys (Mod+B), under the list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -138,6 +155,7 @@ pub struct BarLayout {
     /// Later entries lie on top of earlier ones (a pop-up's buttons on the pop-up).
     pub popups: Vec<(Bounds, PopupTarget)>,
     pub clips: Vec<(Bounds, ClipTarget)>,
+    pub tray: Vec<(Bounds, String)>,
 }
 
 impl BarLayout {
@@ -309,18 +327,82 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         let _ = cr.restore();
     }
     let toolbar_top = clips_top + card.clips;
-    if !content.tools.is_empty() && card_h > toolbar_top + 0.5 {
-        let reveal = ((card_h - toolbar_top) / TOOLBAR_H).clamp(0.0, 1.0);
+    let fold_h = if content.tools.is_empty() { 0.0 } else { TOOLBAR_H } + if content.tray.is_empty() { 0.0 } else { TRAY_H };
+    if fold_h > 0.0 && card_h > toolbar_top + 0.5 {
+        let reveal = ((card_h - toolbar_top) / fold_h).clamp(0.0, 1.0);
         let _ = cr.save();
         rounded_rect(cr, 0.0, 0.0, width, card_h, [ui.radius; 4]);
         cr.clip();
         cr.push_group();
-        out.tools = draw_toolbar(cr, width, toolbar_top, content, &style);
+        if !content.tools.is_empty() {
+            out.tools = draw_toolbar(cr, width, toolbar_top, content, &style);
+        }
+        if !content.tray.is_empty() {
+            let top = toolbar_top + if content.tools.is_empty() { 0.0 } else { TOOLBAR_H };
+            out.tray = draw_tray(cr, width, top, content, card.images, &style);
+        }
         let _ = cr.pop_group_to_source();
         let _ = cr.paint_with_alpha(reveal);
         let _ = cr.restore();
     }
     out
+}
+
+/// The tray icons' row at `top`, centred. Returns their boxes.
+fn draw_tray(
+    cr: &cairo::Context,
+    width: f64,
+    top: f64,
+    content: &BarContent,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
+    style: &Style<'_>,
+) -> Vec<(Bounds, String)> {
+    let colors = style.colors;
+    cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
+    set_color(cr, colors.highlight);
+    let _ = cr.fill();
+    let n = content.tray.len() as f64;
+    let step = ((width - 2.0 * PAD) / n).min(38.0);
+    let icon = (step - 12.0).clamp(14.0, 22.0);
+    let x0 = (width - step * n) / 2.0;
+    let cy = top + TRAY_H / 2.0;
+    let mut boxes = Vec::new();
+    for (i, item) in content.tray.iter().enumerate() {
+        let cx = x0 + step * (i as f64 + 0.5);
+        if content.hover_tray.as_deref() == Some(item.key.as_str()) {
+            let size = icon + 10.0;
+            rounded_rect(cr, cx - size / 2.0, cy - size / 2.0, size, size, [size / 2.0; 4]);
+            set_color(cr, colors.fg.with_alpha(0.08));
+            let _ = cr.fill();
+        }
+        match item.image.as_deref().and_then(images) {
+            Some(image) => {
+                let k = icon / f64::from(image.width().max(image.height()).max(1));
+                let _ = cr.save();
+                cr.translate(cx - icon / 2.0, cy - icon / 2.0);
+                cr.scale(k, k);
+                let _ = cr.set_source_surface(&image, 0.0, 0.0);
+                cr.source().set_filter(cairo::Filter::Good);
+                let _ = cr.paint();
+                let _ = cr.restore();
+            }
+            None => {
+                let layout = layout_on(cr, &style.bold_small, &item.initial.unwrap_or('?').to_string(), None, false);
+                let (tw, th) = layout_size(&layout);
+                cr.move_to(cx - tw / 2.0, cy - th / 2.0);
+                set_color(cr, colors.fg);
+                pangocairo::functions::show_layout(cr, &layout);
+            }
+        }
+        // It wants attention: a dot in the corner.
+        if item.attention {
+            cr.arc(cx + icon / 2.0, cy - icon / 2.0, 3.5, 0.0, std::f64::consts::TAU);
+            set_color(cr, colors.accent);
+            let _ = cr.fill();
+        }
+        boxes.push((Bounds::new(cx - step / 2.0, top, step, TRAY_H), item.key.clone()));
+    }
+    boxes
 }
 
 /// The latest copies, from `top`: a "Clipboard" heading with an "All" link, then a row each.

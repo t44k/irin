@@ -171,6 +171,9 @@ pub struct Lebedia {
     pub launcher: crate::ui::launcher::Launcher,
     /// The indicator of where the next window opens.
     pub placing: crate::wm::placing::Placing,
+    /// Tray icons' pixels as surfaces, and the drawn tray menu per output.
+    pub tray_images: crate::lebmenu::traymenu::TrayImages,
+    pub tray_menu_buffers: std::collections::HashMap<String, crate::ui::UiBuffer>,
     /// How the menu island and rail show, by output name (a change at runtime), and their hover
     /// expansion.
     pub rail: crate::wm::rail::RailState,
@@ -513,6 +516,8 @@ impl Lebedia {
             sysinfo: Default::default(),
             launcher: Default::default(),
             placing: Default::default(),
+            tray_images: Default::default(),
+            tray_menu_buffers: Default::default(),
             rail: Default::default(),
             icons,
             locker,

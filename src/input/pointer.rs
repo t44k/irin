@@ -77,6 +77,9 @@ impl Lebedia {
         if self.launcher_hit(pos).is_some() {
             return PointerHit::Launcher;
         }
+        if self.tray_menu_contains(pos) {
+            return PointerHit::Blocked;
+        }
         if self.panel_hit(pos) || self.lebmenu.panel.dragging() {
             return PointerHit::Panel;
         }
@@ -362,6 +365,9 @@ impl State {
         if self.lebedia.launcher.output.is_some() {
             self.lebedia.launcher_hover(pos);
         }
+        if self.lebedia.tray_menu_open() {
+            self.lebedia.tray_menu_motion(pos);
+        }
         if self.lebedia.lebmenu.panel.is_open() {
             self.lebedia.panel_motion(pos);
             self.run_effects();
@@ -436,6 +442,12 @@ impl State {
                 self.lebedia.swallowed_button = Some(button);
                 self.run_effects();
                 self.apply_pending_focus();
+                return;
+            }
+            // So is a tray icon's menu.
+            if self.lebedia.tray_menu_open() {
+                self.lebedia.tray_menu_click(pos);
+                self.lebedia.swallowed_button = Some(button);
                 return;
             }
             // The launcher is modal: a click picks a result or, outside, closes it.

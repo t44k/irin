@@ -143,7 +143,7 @@ icon_theme = "breeze-dark"   # for the launcher
 # the hub; Settings rearranges them. Notifications pop up under the island, and while
 # the pointer is on it the toolbar folds out along its bottom: launcher, screenshot, wifi,
 # bluetooth, keep-awake, notifications, dnd, clipboard, settings, power, lock (and
-# `<plugin>:<tool>`).
+# `<plugin>:<tool>`), with the apps' tray icons (Bitwarden, Tailscale…) in a row under it.
 [menu]
 enabled = true
 height = 64

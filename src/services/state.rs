@@ -263,6 +263,56 @@ pub struct ServicesState {
     /// The one the controls act on: the last to start playing, or the one picked.
     pub active_player: Option<String>,
     pub weather: Option<super::weather::WeatherState>,
+    /// Tray icons (StatusNotifierItem), in the order they came.
+    pub tray: Vec<TrayItem>,
+}
+
+/// An app's tray icon.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayItem {
+    /// `<bus name><object path>`: how commands find it.
+    pub key: String,
+    pub id: String,
+    pub title: String,
+    /// The theme icon's name (and where else to look for it), or its pixels.
+    pub icon_name: Option<String>,
+    pub icon_theme_path: Option<String>,
+    pub pixmap: Option<TrayPixmap>,
+    pub tooltip: String,
+    /// It needs attention (`NeedsAttention`).
+    pub attention: bool,
+    /// It has a menu (com.canonical.dbusmenu), and wants it on a left click too.
+    pub has_menu: bool,
+    pub item_is_menu: bool,
+}
+
+/// Icon pixels as cairo's premultiplied ARGB32.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TrayPixmap {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+/// An entry of a tray icon's menu.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrayMenuItem {
+    pub id: i32,
+    pub label: String,
+    pub enabled: bool,
+    pub separator: bool,
+    /// A check mark or radio button, and whether it's on.
+    pub toggle: Option<bool>,
+    pub children: Vec<TrayMenuItem>,
+}
+
+/// A tray icon's menu, as read when asked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TrayMenu {
+    pub key: String,
+    pub items: Vec<TrayMenuItem>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

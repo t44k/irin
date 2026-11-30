@@ -175,6 +175,13 @@ impl Lebedia {
             }));
         }
 
+        // A tray icon's menu has the keyboard while it's open.
+        if self.tray_menu_open() && !self.is_locked() && !mods.logo {
+            self.suppressed_keys.insert(keycode);
+            self.tray_menu_key(handle.modified_sym());
+            return FilterResult::Intercept(None);
+        }
+
         // The clipboard list under the menubar (Mod+B) has the keyboard while it shows.
         if self.clipboard.picker.is_some() && !self.is_locked() && !mods.logo {
             self.suppressed_keys.insert(keycode);

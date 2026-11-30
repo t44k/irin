@@ -11,6 +11,7 @@ pub mod panel;
 pub mod plugin;
 pub mod plugins;
 pub mod popups;
+pub mod traymenu;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -50,6 +51,8 @@ pub struct MenuHover {
     pub popup: Option<PopupTarget>,
     /// The copy under it.
     pub clip: Option<ClipTarget>,
+    /// The tray icon under it.
+    pub tray: Option<String>,
 }
 
 /// The toolbar folding out (to 1) or in (to 0).
@@ -108,6 +111,9 @@ pub struct Lebmenu {
     pub hover: Option<MenuHover>,
     /// The toolbar's fold on each output.
     folds: HashMap<String, Fold>,
+    /// A tray icon's menu: asked for (its item, the output and where), then shown.
+    pub tray_pending: Option<(String, String, f64)>,
+    pub tray_menu: Option<traymenu::TrayMenuView>,
 }
 
 impl Lebmenu {
@@ -136,6 +142,8 @@ impl Lebmenu {
             tool_owner: HashMap::new(),
             hover: None,
             folds: HashMap::new(),
+            tray_pending: None,
+            tray_menu: None,
         };
         lebmenu.refresh_tool_list();
         lebmenu
@@ -248,11 +256,9 @@ fn guarded<T>(slot: &mut Slot, call: impl FnOnce(&mut dyn Plugin) -> T) -> Optio
 impl Lebedia {
     /// How far the card reaches below its menubar part: pop-ups, and the toolbar folding out.
     pub fn menu_extension(&self, output: &Output) -> f64 {
-        let toolbar = if self.config.menu.toolbar.is_empty() {
-            0.0
-        } else {
-            self.lebmenu.folds.get(&output.name()).map_or(0.0, |f| f.at(Instant::now())) * TOOLBAR_H
-        };
+        let rows = if self.config.menu.toolbar.is_empty() { 0.0 } else { TOOLBAR_H }
+            + if self.services_state.tray.is_empty() { 0.0 } else { menubar::TRAY_H };
+        let toolbar = self.lebmenu.folds.get(&output.name()).map_or(0.0, |f| f.at(Instant::now())) * rows;
         self.popup_extension(output) + self.clip_extension(output) + toolbar
     }
 
@@ -312,13 +318,16 @@ impl Lebedia {
             });
             let popup = layout.zip(local).and_then(|((_, layout), local)| layout.popup_at(local.x, local.y).cloned());
             let clip = layout.zip(local).and_then(|((_, layout), local)| layout.clip_at(local.x, local.y).cloned());
-            MenuHover { output: output.name(), tool, popup, clip }
+            let tray = layout.zip(local).and_then(|((_, layout), local)| {
+                layout.tray.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, key)| key.clone())
+            });
+            MenuHover { output: output.name(), tool, popup, clip, tray }
         });
         if hover == self.lebmenu.hover {
             return;
         }
         let before = std::mem::replace(&mut self.lebmenu.hover, hover.clone());
-        if !self.config.menu.toolbar.is_empty() {
+        if !self.config.menu.toolbar.is_empty() || !self.services_state.tray.is_empty() {
             if let Some(hover) = &hover {
                 self.fold(&hover.output, true, true);
             }
@@ -326,7 +335,9 @@ impl Lebedia {
                 let output = before.output;
                 let _ = self.loop_handle.insert_source(Timer::from_duration(FOLD_IN_AFTER), move |_, _, state| {
                     let lb = &mut state.lebedia;
-                    if lb.lebmenu.hover.as_ref().is_none_or(|h| h.output != output) {
+                    // A tray icon's menu open under it keeps it out.
+                    let menu = lb.lebmenu.tray_menu.as_ref().is_some_and(|m| m.output == output);
+                    if lb.lebmenu.hover.as_ref().is_none_or(|h| h.output != output) && !menu {
                         lb.fold(&output, false, true);
                     }
                     TimeoutAction::Drop
@@ -409,11 +420,18 @@ impl Lebedia {
         let hover_popup = hovered.and_then(|h| h.popup.clone());
         let hover_tool = hovered.and_then(|h| h.tool.clone());
         let hover_clip = hovered.and_then(|h| h.clip.clone());
-        // The hovered button's name (or what a click on a copy does) shows where the date is.
+        let hover_tray = hovered.and_then(|h| h.tray.clone());
+        let tray: Vec<menubar::TrayView> = self.services_state.tray.iter().map(|item| self.tray_view(item)).collect();
+        // The hovered button's name (or what a click on a copy does, or a tray icon's tooltip)
+        // shows where the date is.
         let hint = match &hover_clip {
             Some(ClipTarget::Item(_)) => Some("Click: paste · right: copy".to_string()),
             Some(ClipTarget::More) => Some("The whole clipboard".to_string()),
-            None => hover_tool.as_ref().and_then(|t| self.lebmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone()),
+            None => hover_tray
+                .as_ref()
+                .and_then(|k| self.services_state.tray.iter().find(|i| i.key == *k))
+                .map(|i| i.tooltip.clone())
+                .or_else(|| hover_tool.as_ref().and_then(|t| self.lebmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone())),
         };
         BarContent {
             clock: menu.clock.then(|| self.widget_view("clock", Some(output))).flatten().and_then(|v| v.text),
@@ -431,6 +449,8 @@ impl Lebedia {
             hover_clip,
             picking: self.clipboard.picker.as_ref().map(|p| (p.selected + 1, self.clipboard.history.len())),
             peek: self.pick_peek(),
+            tray,
+            hover_tray,
         }
     }
 
@@ -522,6 +542,14 @@ impl Lebedia {
 
     /// A click on `output`'s menubar at `pos` (global logical).
     pub fn menu_click(&mut self, output: &Output, pos: Point<f64, Logical>, button: u32) {
+        let tray = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
+            let local = pos - *origin;
+            layout.tray.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, key)| key.clone())
+        });
+        if let Some(key) = tray {
+            self.tray_click(output, &key, pos, button);
+            return;
+        }
         let popup = self.lebmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
             let local = pos - *origin;
             layout.popup_at(local.x, local.y).cloned()

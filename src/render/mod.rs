@@ -179,6 +179,9 @@ impl Lebedia {
         if let Some(panel) = self.panel_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(panel));
         }
+        if let Some(menu) = self.tray_menu_element(renderer, output, scale) {
+            elements.push(OutputElements::Ui(menu));
+        }
 
         self.update_thumbnails(renderer, output, scale);
 
@@ -349,7 +352,20 @@ impl Lebedia {
         // Pop-up pictures: sent along, or icons (which load in the background).
         let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
         let px = (crate::lebmenu::popups::ICON * scale).round() as u32;
-        for src in content.popups.iter().filter_map(|p| p.image.as_deref()).chain(content.clips.iter().filter_map(|c| c.image.as_deref())) {
+        let tray_srcs: Vec<String> = content.tray.iter().filter_map(|t| t.image.clone()).collect();
+        for src in content
+            .popups
+            .iter()
+            .filter_map(|p| p.image.as_deref())
+            .chain(content.clips.iter().filter_map(|c| c.image.as_deref()))
+            .chain(tray_srcs.iter().map(String::as_str))
+        {
+            if let Some(key) = src.strip_prefix("tray:") {
+                if let Some(image) = self.tray_image(key) {
+                    images.insert(src.to_string(), image);
+                }
+                continue;
+            }
             if let Some(id) = src.strip_prefix("clip:") {
                 if let Some(image) = id.parse().ok().and_then(|id: u64| self.clipboard.thumbs.get(&id)) {
                     images.insert(src.to_string(), image.clone());
