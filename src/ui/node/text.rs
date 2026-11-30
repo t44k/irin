@@ -60,6 +60,12 @@ impl Fonts {
         self.icon_base
     }
 
+    /// A monospace font at `factor` times the body size (code and markup).
+    pub fn mono(&self, factor: f64) -> String {
+        let size = (f64::from(self.base) * factor).round().max(6.0) as u32;
+        format!("Monospace {size}")
+    }
+
     /// The body font at `factor` times its size, optionally bold.
     pub fn scaled(&self, factor: f64, bold: bool) -> String {
         let size = (f64::from(self.base) * factor).round().max(6.0) as u32;

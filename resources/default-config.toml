@@ -217,7 +217,8 @@ path = "xwayland-satellite"
 # into (the Clipboard page, Mod+B, `lebedia msg clipboard`), and the latest shows under the
 # menubar for a while after a copy (the strip moves out of its way); lebedia holds the
 # clipboard, so a copy outlives its app.
-# Passwords marked by password managers, and copies from the apps in `ignore`, are left alone.
+# Passwords marked by password managers, and copies from the apps in `ignore`, are left alone;
+# other copies that look like a password, a token or a key show as dots and aren't saved.
 # send-shortcut (Mod+C/X/V below) sends Ctrl+Shift+C/V to terminals (recognised by their
 # .desktop files and the usual app ids, plus `terminals`) and Ctrl+C/X/V elsewhere.
 [clipboard]
@@ -249,8 +250,8 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+C" = "send-shortcut copy"
 "Mod+X" = "send-shortcut cut"
 "Mod+V" = "send-shortcut paste"
-# The clipboard history under the menubar, with the keyboard: Up/Down choose, Enter copies
-# (Shift+Enter pastes), Backspace removes, Escape closes.
+# The clipboard history under the menubar, with the keyboard: Up/Down choose, Enter pastes
+# (Shift+Enter only copies), Backspace removes, Escape closes.
 "Mod+B" = "clipboard pick"
 
 # Screenshots to the clipboard: a region, or the whole screen with Shift.

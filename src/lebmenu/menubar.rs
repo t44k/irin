@@ -48,6 +48,8 @@ pub struct BarContent {
     pub hover_clip: Option<ClipTarget>,
     /// The copies have the keyboard: the chosen one's position (from 1) and how many there are.
     pub picking: Option<(usize, usize)>,
+    /// A look at the chosen copy.
+    pub peek: Option<PeekView>,
 }
 
 /// A copy as drawn under the menubar.
@@ -65,6 +67,17 @@ pub struct ClipView {
     /// Chosen in the list that has the keyboard (Mod+B).
     pub selected: bool,
     pub height: u32,
+}
+
+/// A look at the copy chosen with the keys (Mod+B), under the list.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PeekView {
+    /// Its first lines, formatted (markup indented, JSON pretty-printed).
+    pub lines: Vec<String>,
+    /// They read best in a monospace font.
+    pub mono: bool,
+    /// `clip:<id>`: its picture instead.
+    pub image: Option<String>,
 }
 
 /// What a click on the copies does.
@@ -313,7 +326,7 @@ fn draw_clips(
     set_color(cr, colors.dim);
     pangocairo::functions::show_layout(cr, &heading);
     if content.picking.is_some() {
-        let keys = layout_on(cr, &heading_font, "↑↓  ⏎ copy  ⌫ remove", None, false);
+        let keys = layout_on(cr, &heading_font, "↑↓  ⏎ paste  ⌫ remove", None, false);
         let (kw, kh) = layout_size(&keys);
         cr.move_to(width - PAD - kw, top + (HEADER_H - kh) / 2.0);
         set_color(cr, colors.dim);
@@ -384,7 +397,58 @@ fn draw_clips(
         boxes.push((Bounds::new(x, y, w, h), target));
         y += h + GAP;
     }
+    if let Some(peek) = &content.peek {
+        draw_peek(cr, width, y, peek, images, style);
+    }
     boxes
+}
+
+/// The chosen copy's peek at `top`: its picture, or its first lines.
+fn draw_peek(
+    cr: &cairo::Context,
+    width: f64,
+    top: f64,
+    peek: &PeekView,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
+    style: &Style<'_>,
+) {
+    use crate::clipboard::{PEEK_IMAGE_H, PEEK_LINE_H, PEEK_PAD};
+    let colors = style.colors;
+    let (x, w) = (MARGIN, width - 2.0 * MARGIN);
+    let h = crate::clipboard::peek_height(Some(peek)) - crate::clipboard::GAP;
+    // Solid, so what's under the card doesn't show through the text.
+    rounded_rect(cr, x, top, w, h, [10.0; 4]);
+    set_color(cr, colors.bg.with_alpha(1.0));
+    let _ = cr.fill_preserve();
+    set_color(cr, colors.fg.with_alpha(0.03));
+    let _ = cr.fill_preserve();
+    set_color(cr, colors.highlight);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    if let Some(image) = peek.image.as_deref().and_then(images) {
+        let (iw, ih) = (f64::from(image.width().max(1)), f64::from(image.height().max(1)));
+        let k = (PEEK_IMAGE_H / ih).min((w - 2.0 * PEEK_PAD) / iw);
+        let _ = cr.save();
+        cr.translate(x + (w - iw * k) / 2.0, top + PEEK_PAD + (PEEK_IMAGE_H - ih * k) / 2.0);
+        cr.scale(k, k);
+        let _ = cr.set_source_surface(&image, 0.0, 0.0);
+        cr.source().set_filter(cairo::Filter::Good);
+        let _ = cr.paint();
+        let _ = cr.restore();
+        return;
+    }
+    let font = if peek.mono { style.fonts.mono(0.78) } else { style.fonts.scaled(0.82, false) };
+    let _ = cr.save();
+    cr.rectangle(x, top, w, h);
+    cr.clip();
+    set_color(cr, colors.fg.with_alpha(0.85));
+    for (i, line) in peek.lines.iter().enumerate() {
+        let layout = layout_on(cr, &font, line, Some(w - 2.0 * PEEK_PAD), false);
+        let (_, lh) = layout_size(&layout);
+        cr.move_to(x + PEEK_PAD, top + PEEK_PAD + i as f64 * PEEK_LINE_H + (PEEK_LINE_H - lh) / 2.0);
+        pangocairo::functions::show_layout(cr, &layout);
+    }
+    let _ = cr.restore();
 }
 
 /// The notification pop-ups under the menubar part, from `top`. Returns their parts' boxes.

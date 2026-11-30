@@ -181,8 +181,8 @@ impl Lebedia {
             let cmd = match handle.modified_sym() {
                 Keysym::Up | Keysym::KP_Up => Some(PickCmd::Up),
                 Keysym::Down | Keysym::KP_Down => Some(PickCmd::Down),
-                Keysym::Return | Keysym::KP_Enter if mods.shift => Some(PickCmd::Paste),
-                Keysym::Return | Keysym::KP_Enter => Some(PickCmd::Select),
+                Keysym::Return | Keysym::KP_Enter if mods.shift => Some(PickCmd::Select),
+                Keysym::Return | Keysym::KP_Enter => Some(PickCmd::Paste),
                 Keysym::BackSpace | Keysym::Delete => Some(PickCmd::Remove),
                 Keysym::Escape => Some(PickCmd::Close),
                 _ => None,

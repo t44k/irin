@@ -26,8 +26,9 @@ use smithay::wayland::selection::data_device::{
     clear_data_device_selection, request_data_device_client_selection, set_data_device_selection,
 };
 
+use crate::clipview::{self, Kind, Shown};
 use crate::config::action::{ClipAction, ClipRef, PickCmd};
-use crate::lebmenu::menubar::ClipView;
+use crate::lebmenu::menubar::{ClipView, PeekView};
 use crate::lebmenu::popups::{Height, surface};
 use crate::services::state::age_label;
 use crate::state::{Lebedia, State};
@@ -87,6 +88,10 @@ pub const ROW_H: f64 = 44.0;
 pub const IMAGE_ROW_H: f64 = 56.0;
 pub const GAP: f64 = 4.0;
 pub const BOTTOM: f64 = 8.0;
+/// The peek at the chosen copy (Mod+B): a line of it, its padding, a picture's height.
+pub const PEEK_LINE_H: f64 = 15.0;
+pub const PEEK_PAD: f64 = 8.0;
+pub const PEEK_IMAGE_H: f64 = 140.0;
 /// Previews of pictures are at most this big.
 const THUMB: u32 = 128;
 
@@ -125,6 +130,8 @@ pub struct Clip {
     pub image: bool,
     /// The picture saved for after a restart (PNG).
     pub image_path: Option<PathBuf>,
+    /// What it is, its summary and its peek (none for a picture or data without text).
+    pub shown: Option<Shown>,
     /// The app it was copied from: its name, and its app id.
     pub source: Option<String>,
     pub source_id: Option<String>,
@@ -145,7 +152,22 @@ impl Clip {
             data.hash(&mut hasher);
         }
         let (source_id, source) = source.unzip();
-        Clip { id: payload.id, payload, text, image, image_path: None, source, source_id, pasted: Vec::new(), copied_at, key: hasher.finish() }
+        // Read once: markup, JSON, links and secrets show as what they are.
+        let html = payload.get("text/html").map(|data| String::from_utf8_lossy(data).into_owned());
+        let shown = text.as_deref().or(html.as_deref()).map(|t| clipview::describe(t, 160));
+        Clip {
+            id: payload.id,
+            payload,
+            text,
+            image,
+            image_path: None,
+            shown,
+            source,
+            source_id,
+            pasted: Vec::new(),
+            copied_at,
+            key: hasher.finish(),
+        }
     }
 
     /// The apps it was pasted into, latest last, each once.
@@ -182,20 +204,7 @@ pub fn text_of(items: &[(String, Arc<[u8]>)]) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
-/// `text` on one line, at most `max` characters.
-pub fn one_line(text: &str, max: usize) -> String {
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-        if line.chars().count() > max {
-            break;
-        }
-    }
-    if line.chars().count() > max { line.chars().take(max).chain(std::iter::once('…')).collect() } else { line }
-}
+pub use crate::clipview::one_line;
 
 /// The history as saved.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -220,8 +229,12 @@ struct SavedClip {
 }
 
 impl SavedClip {
-    /// What's kept of a copy: its text (and HTML, file list) and its picture.
+    /// What's kept of a copy: its text (and HTML, file list) and its picture. What looks like a
+    /// password or a token is never written down.
     fn of(clip: &Clip) -> Option<SavedClip> {
+        if clip.shown.as_ref().is_some_and(|s| s.kind == Kind::Secret) {
+            return None;
+        }
         let text = |mime: &str| clip.payload.get(mime).map(|data| String::from_utf8_lossy(data).into_owned());
         let saved = SavedClip {
             id: clip.id,
@@ -734,9 +747,11 @@ impl Lebedia {
             .history
             .iter()
             .map(|clip| {
+                let secret = clip.shown.as_ref().filter(|s| s.kind == Kind::Secret);
                 serde_json::json!({
                     "id": clip.id,
-                    "text": clip.text.as_deref().map(|t| one_line(t, 120)),
+                    "text": secret.map(|s| s.summary.clone()).or_else(|| clip.text.as_deref().map(|t| one_line(t, 120))),
+                    "kind": clip.shown.as_ref().and_then(|s| s.kind.label()),
                     "picture": clip.image,
                     "types": clip.payload.mimes(),
                     "from": clip.source,
@@ -765,7 +780,9 @@ impl Lebedia {
             .skip(start)
             .take(count)
             .map(|(index, clip)| {
-                let mut detail = vec![clip.source.clone().unwrap_or_else(|| "Copied".into()), age_label(clip.copied_at, now)];
+                let mut detail: Vec<String> = clip.shown.as_ref().and_then(|s| s.kind.label()).map(String::from).into_iter().collect();
+                detail.push(clip.source.clone().unwrap_or_else(|| "Copied".into()));
+                detail.push(age_label(clip.copied_at, now));
                 if let Some(app) = clip.pasted_into().last() {
                     detail.push(format!("→ {app}"));
                 }
@@ -773,7 +790,7 @@ impl Lebedia {
                 let height = if picture.is_some() { IMAGE_ROW_H } else { ROW_H };
                 ClipView {
                     id: clip.id,
-                    text: clip.text.as_deref().map(|t| one_line(t, 160)).or_else(|| clip.image.then(|| "A picture".into())),
+                    text: clip.shown.as_ref().map(|s| s.summary.clone()).or_else(|| clip.image.then(|| "A picture".into())),
                     image: picture,
                     detail: detail.join(" · "),
                     current: self.clipboard.current == Some(clip.id),
@@ -834,7 +851,7 @@ impl Lebedia {
             || (hovered && self.clipboard.visible);
         let visible = output.is_some() && shown && !self.clipboard.history.is_empty();
         self.clipboard.visible = visible;
-        let target = if visible { Self::clip_area(&self.clip_views()) } else { 0.0 };
+        let target = if visible { Self::clip_area(&self.clip_views()) + peek_height(self.pick_peek().as_ref()) } else { 0.0 };
         if let Some(output) = output.as_ref().filter(|_| visible) {
             if self.clipboard.output.as_deref() != Some(&output.name()) {
                 self.clipboard.height = Height::default();
@@ -858,6 +875,18 @@ impl Lebedia {
             }
         }
         self.schedule_clip_timer();
+    }
+
+    /// A look at the copy chosen with the keys: its picture, or its first lines formatted, when
+    /// that shows more than its row (never for a secret).
+    pub fn pick_peek(&self) -> Option<PeekView> {
+        let picker = self.clipboard.picker.as_ref()?;
+        let clip = self.clipboard.history.get(picker.selected)?;
+        if self.clipboard.thumbs.contains_key(&clip.id) {
+            return Some(PeekView { lines: Vec::new(), mono: false, image: Some(format!("clip:{}", clip.id)) });
+        }
+        let shown = clip.shown.as_ref().filter(|s| s.kind != Kind::Secret && s.peek.len() > 1)?;
+        Some(PeekView { lines: shown.peek.clone(), mono: shown.mono, image: None })
     }
 
     /// How far below the menubar part of `output`'s card the strip keeps clear.
@@ -946,6 +975,15 @@ impl Lebedia {
         if let Ok(token) = inserted {
             self.clipboard.timer = Some((next, token));
         }
+    }
+}
+
+/// How much room a peek takes under the copies.
+pub fn peek_height(peek: Option<&PeekView>) -> f64 {
+    match peek {
+        None => 0.0,
+        Some(p) if p.image.is_some() => GAP + PEEK_IMAGE_H + 2.0 * PEEK_PAD,
+        Some(p) => GAP + p.lines.len() as f64 * PEEK_LINE_H + 2.0 * PEEK_PAD,
     }
 }
 

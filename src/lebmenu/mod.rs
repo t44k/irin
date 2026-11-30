@@ -447,6 +447,7 @@ impl Lebedia {
             clips,
             hover_clip,
             picking: self.clipboard.picker.as_ref().map(|p| (p.selected + 1, self.clipboard.history.len())),
+            peek: self.pick_peek(),
         }
     }
 

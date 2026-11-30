@@ -2,6 +2,7 @@
 //! and a toolbar button for it. The latest copies also show under the menubar after a copy.
 
 use crate::clipboard::Clip;
+use crate::clipview::Kind;
 use crate::config::Action;
 use crate::config::action::{ClipAction, ClipRef};
 use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetInput};
@@ -41,12 +42,18 @@ fn card(clip: &Clip, current: bool, picture: bool, now: chrono::DateTime<chrono:
     if picture {
         children.push(Node::Image { src: format!("clip:{}", clip.id), size: Num(96.0), round: false });
     }
-    match &clip.text {
-        Some(text) => children.push(Node::Label { text: excerpt(text), style: TextStyle::Body, color: None, wrap: true }),
+    // Markup indented, JSON pretty-printed, a password as dots.
+    match &clip.shown {
+        Some(shown) => {
+            let text = if shown.kind == Kind::Secret { shown.summary.clone() } else { excerpt(&shown.peek.join("\n")) };
+            children.push(Node::Label { text, style: TextStyle::Body, color: None, wrap: true });
+        }
         None if !picture => children.push(Node::styled(if clip.image { "A picture" } else { "Data" }, TextStyle::Dim)),
         None => {}
     }
-    let mut detail = vec![format!("from {}", clip.source.as_deref().unwrap_or("an app")), age_label(clip.copied_at, now)];
+    let mut detail: Vec<String> = clip.shown.as_ref().and_then(|s| s.kind.label()).map(String::from).into_iter().collect();
+    detail.push(format!("from {}", clip.source.as_deref().unwrap_or("an app")));
+    detail.push(age_label(clip.copied_at, now));
     if current {
         detail.push("on the clipboard".into());
     }

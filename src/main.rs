@@ -1,6 +1,7 @@
 mod backend;
 mod capture;
 mod clipboard;
+mod clipview;
 mod config;
 mod cursor;
 mod handlers;
