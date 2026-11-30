@@ -304,6 +304,10 @@ impl State {
             // Keep frame callbacks paced at the refresh rate without submitting a frame.
             lebedia.queue_estimated_vblank_timer(output.clone(), target);
         }
+        // Clients draw their next frame while this one waits for the vblank. Waiting for that
+        // vblank instead would cost them the whole refresh whenever something else (the pointer,
+        // another window, a timer) queued a redraw meanwhile. At most one per surface per refresh.
+        lebedia.send_frame_callbacks(output);
         lebedia.maybe_confirm_lock();
         lebedia.check_sleep_wait();
     }
