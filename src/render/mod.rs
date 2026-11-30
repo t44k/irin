@@ -158,6 +158,15 @@ impl Lebedia {
         let special_slide = self.animations.special_slide(output);
         let workspace_slide = self.animations.workspace_slide(output);
 
+        // Pinned windows (picture-in-picture) float above everything but the overlay layer, and
+        // stay put while workspaces slide.
+        for ws in special.into_iter().chain(std::iter::once(regular)) {
+            let pinned = self.workspace(ws).map(|w| w.pinned_floating.clone()).unwrap_or_default();
+            for &id in pinned.iter().rev() {
+                self.window_elements_at(renderer, shaders.as_deref(), id, output, Point::default(), scale, &mut elements);
+            }
+        }
+
         // A fullscreen window covers the top layer and everything below (lebmenu shows over it
         // only for a critical notification).
         let top_ws = special.unwrap_or(regular);
@@ -433,7 +442,9 @@ impl Lebedia {
         let set = workspace.set();
         let floating: Vec<WindowId> = set.floating.iter().rev().copied().collect();
         let cover = set.fullscreen.or(set.maximized);
-        let placements = workspace.placements.clone();
+        // Pinned windows are drawn on their own, above everything.
+        let placements: Vec<Placement> =
+            workspace.placements.iter().filter(|p| !workspace.pinned_floating.contains(&p.id)).copied().collect();
         let slots = workspace.slots.clone();
         let titlebars = workspace.titlebars.clone();
         let current_set = set.id;

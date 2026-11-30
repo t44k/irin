@@ -242,6 +242,7 @@ impl Lebedia {
             kind,
             output,
             strip: Strip::new(&self.config.layout.default),
+            pinned_floating: Vec::new(),
             has_strip,
             placements: Vec::new(),
             slots: Vec::new(),
@@ -313,6 +314,7 @@ impl Lebedia {
         }
         self.animations.workspace_switch(&output, old, ws, self.workspace_order(old, ws));
         self.focused_output = Some(output.clone());
+        self.carry_pinned(&output);
         self.arrange_workspace(ws);
         self.cleanup_workspaces();
         self.focus_workspace(ws);
@@ -374,6 +376,7 @@ impl Lebedia {
                 os.special = None;
             }
             self.animations.special_toggled(&output, ws, false);
+            self.carry_pinned(&output);
             let regular = self.output_state(&output).map(|o| o.workspace);
             self.cleanup_workspaces();
             if let Some(regular) = regular {
@@ -385,6 +388,7 @@ impl Lebedia {
             {
                 os.special = None;
                 self.queue_redraw(&other);
+                self.carry_pinned(&other);
             }
             if let Some(os) = self.output_state_mut(&output) {
                 os.special = Some(ws);
@@ -392,6 +396,7 @@ impl Lebedia {
             if let Some(w) = self.workspace_mut(ws) {
                 w.output = Some(output.clone());
             }
+            self.carry_pinned(&output);
             self.arrange_workspace(ws);
             self.animations.special_toggled(&output, ws, true);
             let empty = self.workspace(ws).is_some_and(|w| w.is_empty());
@@ -410,6 +415,7 @@ impl Lebedia {
         if old == ws {
             return;
         }
+        self.unpin(id);
         let floating = self.window(id).is_some_and(|w| w.floating);
         self.detach_from_workspace(id, old);
         if let Some(w) = self.window_mut(id) {
@@ -459,7 +465,9 @@ impl Lebedia {
         let mut target_ws = None;
         let mut floating = None;
         let mut fullscreen = false;
-        let mut silent = false;
+        // Picture-in-picture floats above everything and leaves the focus where it is.
+        let mut pinned = is_picture_in_picture(&title);
+        let mut silent = pinned;
         let mut size = None;
         let mut new_set = false;
         for rule in &self.config.compiled.rules {
@@ -474,6 +482,7 @@ impl Lebedia {
             fullscreen = rule.fullscreen.unwrap_or(fullscreen);
             size = rule.size.or(size);
             new_set |= rule.new_set;
+            pinned = rule.pin.unwrap_or(pinned);
         }
         // Dialogs and fixed-size windows float.
         let toplevel = window.toplevel().unwrap();
@@ -484,7 +493,7 @@ impl Lebedia {
             let current = guard.current();
             current.min_size.w > 0 && current.min_size == current.max_size
         });
-        let floating = floating.unwrap_or(is_dialog || fixed);
+        let floating = pinned || floating.unwrap_or(is_dialog || fixed);
 
         // A pending `spawn_on_empty` claims the next window (within a few seconds).
         let now = std::time::Instant::now();
@@ -503,7 +512,7 @@ impl Lebedia {
                 }
             },
         };
-        MapTarget { workspace, floating, fullscreen, silent, size, new_set }
+        MapTarget { workspace, floating, fullscreen, silent, size, new_set, pinned }
     }
 
     /// Size and states for the initial configure of a new toplevel.
@@ -560,7 +569,13 @@ impl Lebedia {
                 .and_then(|o| self.output_state(&o))
                 .map(|o| o.work_area)
                 .unwrap_or_default();
-            let loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
+            // Pinned ones (picture-in-picture) go to the bottom right corner, the rest in the middle.
+            let loc = if target.pinned {
+                let margin = self.config.layout.gaps_out.round() as i32;
+                area.loc + Point::from((area.size.w - size.w - margin, area.size.h - size.h - margin))
+            } else {
+                area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2))
+            };
             Some(Rectangle::new(loc, size))
         } else {
             None
@@ -585,21 +600,25 @@ impl Lebedia {
         let stage = self.stage_rect(ws);
         let join = self.config.layout.groups.join;
         if let Some(workspace) = self.workspace_mut(ws) {
-            // A rule can open the window in a set of its own (the empty tail).
-            let set = if target.new_set {
-                workspace.strip.sets.last_mut().unwrap()
+            if target.pinned {
+                workspace.pinned_floating.push(id);
             } else {
-                workspace.strip.current_mut()
-            };
-            if target.floating {
-                set.add_floating(id);
-            } else {
-                set.add_tiled(id, stage, join);
+                // A rule can open the window in a set of its own (the empty tail).
+                let set = if target.new_set {
+                    workspace.strip.sets.last_mut().unwrap()
+                } else {
+                    workspace.strip.current_mut()
+                };
+                if target.floating {
+                    set.add_floating(id);
+                } else {
+                    set.add_tiled(id, stage, join);
+                }
+                if set.focus.is_none() || !target.silent {
+                    set.focus = Some(id);
+                }
+                workspace.strip.normalize();
             }
-            if set.focus.is_none() || !target.silent {
-                set.focus = Some(id);
-            }
-            workspace.strip.normalize();
         }
         if target.fullscreen {
             self.set_fullscreen(id, true);
@@ -620,6 +639,7 @@ impl Lebedia {
     /// Takes a window out of its workspace, keeping the layout's focus logic.
     pub(super) fn detach_from_workspace(&mut self, id: WindowId, ws: WorkspaceId) {
         let Some(workspace) = self.workspace_mut(ws) else { return };
+        workspace.pinned_floating.retain(|w| *w != id);
         let was_current = workspace.set().contains(id);
         let next = workspace.set_of_mut(id).and_then(|set| set.remove(id));
         workspace.strip.normalize();
@@ -655,6 +675,9 @@ impl Lebedia {
 
     pub fn set_fullscreen(&mut self, id: WindowId, fullscreen: bool) {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        if fullscreen {
+            self.unpin(id);
+        }
         let previous = self.workspace(ws).and_then(|w| w.set_of(id)).and_then(|s| s.fullscreen);
         if let Some(previous) = previous.filter(|p| *p != id)
             && let Some(w) = self.window_mut(previous)
@@ -678,6 +701,9 @@ impl Lebedia {
 
     pub fn set_maximized(&mut self, id: WindowId, maximized: bool) {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        if maximized {
+            self.unpin(id);
+        }
         let previous = self.workspace(ws).and_then(|w| w.set_of(id)).and_then(|s| s.maximized);
         if let Some(previous) = previous.filter(|p| *p != id)
             && let Some(w) = self.window_mut(previous)
@@ -700,6 +726,7 @@ impl Lebedia {
     }
 
     pub fn toggle_floating(&mut self, id: WindowId) {
+        self.unpin(id);
         let Some(mapped) = self.window(id) else { return };
         let ws = mapped.workspace;
         let floating = !mapped.floating;
@@ -731,6 +758,71 @@ impl Lebedia {
         if let Some(output) = self.showing_output(ws) {
             self.queue_redraw(&output);
         }
+    }
+
+    /// Pins a window (it floats where it is, above every set, and goes along between workspaces)
+    /// or puts a pinned one back into the staged set.
+    pub fn toggle_pin(&mut self, id: WindowId) {
+        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        if self.workspace(ws).is_some_and(|w| w.pinned_floating.contains(&id)) {
+            self.unpin(id);
+        } else {
+            if !self.window(id).is_some_and(|w| w.floating) {
+                self.toggle_floating(id);
+            }
+            if let Some(workspace) = self.workspace_mut(ws) {
+                if let Some(set) = workspace.set_of_mut(id) {
+                    set.remove(id);
+                }
+                workspace.strip.normalize();
+                workspace.pinned_floating.push(id);
+            }
+            if let Some(w) = self.window_mut(id) {
+                w.fullscreen = false;
+                w.maximized = false;
+            }
+        }
+        self.arrange_workspace(ws);
+        self.focus_window(id);
+    }
+
+    /// Puts a pinned window back into the staged set of its workspace, floating where it is.
+    pub(super) fn unpin(&mut self, id: WindowId) {
+        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        let Some(workspace) = self.workspace_mut(ws) else { return };
+        let Some(pos) = workspace.pinned_floating.iter().position(|w| *w == id) else { return };
+        workspace.pinned_floating.remove(pos);
+        workspace.set_mut().add_floating(id);
+        workspace.strip.normalize();
+    }
+
+    /// Moves pinned windows along to the workspace `output` shows now (the special one when it's
+    /// up).
+    fn carry_pinned(&mut self, output: &Output) {
+        let Some(target) = self.focused_workspace_on(output) else { return };
+        let from: Vec<WorkspaceId> = self
+            .workspaces
+            .iter()
+            .filter(|w| w.id != target && !w.pinned_floating.is_empty())
+            .filter(|w| self.workspace_output(w.id).as_ref() == Some(output))
+            .map(|w| w.id)
+            .collect();
+        if from.is_empty() {
+            return;
+        }
+        for ws in from {
+            let ids = self.workspace_mut(ws).map(|w| std::mem::take(&mut w.pinned_floating)).unwrap_or_default();
+            for &id in &ids {
+                if let Some(w) = self.window_mut(id) {
+                    w.workspace = target;
+                }
+            }
+            if let Some(w) = self.workspace_mut(target) {
+                w.pinned_floating.extend(ids);
+            }
+            self.arrange_workspace(ws);
+        }
+        self.arrange_workspace(target);
     }
 
     pub fn output_in_direction(&self, from: &Output, target: &OutputTarget) -> Option<Output> {
@@ -942,9 +1034,14 @@ impl Lebedia {
                 floating.push(placement);
             }
         }
-        // Floating windows come last, bottom to top.
+        // Floating windows come last, bottom to top, and pinned ones over them (not in the strip).
+        let pinned = workspace.pinned_floating.iter().map(|&id| {
+            let rect = self.window(id).and_then(|w| w.float_rect).map(|r| r.to_f64()).unwrap_or(stage);
+            Placement { id, rect, visual: Visual::Live { strip: None } }
+        });
         let mut placements = tiled;
         placements.extend(floating);
+        placements.extend(pinned);
 
         let old: Vec<Placement> = std::mem::take(&mut self.workspace_mut(ws).unwrap().placements);
         let old_slots: Vec<SlotView> = std::mem::take(&mut self.workspace_mut(ws).unwrap().slots);
@@ -1028,17 +1125,24 @@ impl Lebedia {
         }
         let mut rearrange = false;
         if let Some(workspace) = self.workspace_mut(ws) {
-            if let Some(idx) = workspace.strip.set_of_window(id)
-                && idx != workspace.strip.current
-            {
-                workspace.strip.select(idx);
-                rearrange = true;
+            if let Some(pos) = workspace.pinned_floating.iter().position(|w| *w == id) {
+                rearrange = pos + 1 != workspace.pinned_floating.len();
+                workspace.pinned_floating.remove(pos);
+                workspace.pinned_floating.push(id);
+            } else {
+                // In a set: stage that set, show its tab and raise it.
+                if let Some(idx) = workspace.strip.set_of_window(id)
+                    && idx != workspace.strip.current
+                {
+                    workspace.strip.select(idx);
+                    rearrange = true;
+                }
+                let set = workspace.set_mut();
+                let shown = set.tile_of(id).and_then(|t| set.tile(t)).is_none_or(|t| t.active_window() == Some(id));
+                let on_top = set.floating.last() == Some(&id) || !set.floating.contains(&id);
+                rearrange |= !shown || !on_top;
+                set.activate(id);
             }
-            let set = workspace.set_mut();
-            let shown = set.tile_of(id).and_then(|t| set.tile(t)).is_none_or(|t| t.active_window() == Some(id));
-            let on_top = set.floating.last() == Some(&id) || !set.floating.contains(&id);
-            rearrange |= !shown || !on_top;
-            set.activate(id);
         }
         if rearrange {
             self.arrange_workspace(ws);
@@ -1213,6 +1317,11 @@ fn normalized(rect: Rect, area: Rect) -> Rect {
     )
 }
 
+/// Chromium's ("Picture in picture") and Firefox's ("Picture-in-Picture") video windows.
+fn is_picture_in_picture(title: &str) -> bool {
+    title.eq_ignore_ascii_case("picture in picture") || title.eq_ignore_ascii_case("picture-in-picture")
+}
+
 pub fn toplevel_ids(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
@@ -1234,4 +1343,17 @@ pub fn window_surface_under(
     window
         .surface_under(pos - tree_origin, WindowSurfaceType::ALL)
         .map(|(surface, loc)| (surface, tree_origin + loc.to_f64()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_in_picture_titles() {
+        assert!(is_picture_in_picture("Picture in picture"));
+        assert!(is_picture_in_picture("Picture-in-Picture"));
+        assert!(!is_picture_in_picture("Picture in picture - Chromium"));
+        assert!(!is_picture_in_picture(""));
+    }
 }

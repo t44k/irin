@@ -887,6 +887,9 @@ pub struct WindowRuleConfig {
     pub fullscreen: Option<bool>,
     /// Open in a set of its own instead of joining the current one.
     pub new_set: bool,
+    /// Float on top of every set and workspace of its output (picture-in-picture windows do by
+    /// default).
+    pub pin: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -905,6 +908,7 @@ pub struct WindowRule {
     pub size: Option<[i32; 2]>,
     pub fullscreen: Option<bool>,
     pub new_set: bool,
+    pub pin: Option<bool>,
 }
 
 impl WindowRule {
@@ -1017,6 +1021,7 @@ impl Config {
                 size: rule.size,
                 fullscreen: rule.fullscreen,
                 new_set: rule.new_set,
+                pin: rule.pin,
             });
         }
 
@@ -1173,6 +1178,9 @@ mod tests {
             app_id = "^([Ss]lack)$"
             workspace = "special"
             silent = true
+            [[window_rule]]
+            title = "^Picture in picture$"
+            pin = false
             "##,
             None,
         )
@@ -1183,6 +1191,7 @@ mod tests {
         assert!(rule.matches("Slack", "anything"));
         assert!(!rule.matches("slacker", ""));
         assert_eq!(rule.workspace, Some(RuleWorkspace::Special("special".into())));
+        assert_eq!((rule.pin, config.compiled.rules[1].pin), (None, Some(false)));
     }
 
     #[test]

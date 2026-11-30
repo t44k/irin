@@ -73,7 +73,8 @@ Actions:
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
 - **Windows and workspaces:** `spawn <cmd>`, `close`, `quit`, `reload`, `fullscreen`,
-  `maximize`, `toggle-floating`, `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
+  `maximize`, `toggle-floating`, `pin` (on top of every set and workspace, or back into the
+  set), `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-special [name]`, `move-to-special [name]`, `focus-output <dir|next|name>`,
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
@@ -93,6 +94,11 @@ into `config.toml`, comments and all (a backup is kept as `config.toml.bak-lebed
 Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, screen-off or
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
 (keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
+
+Picture-in-picture windows (Chromium's and Firefox's) float in the bottom right corner, pinned:
+they stay on top of every set and go along between workspaces, and they don't take the focus.
+A window rule's `pin = true|false` pins other windows or turns it off; `pin` and
+`toggle-floating` put a pinned window back into the staged set.
 
 With `general.mouse_follows_focus` (on by default) the pointer moves into a window that gets the
 focus from the keyboard, or by opening or closing; a click leaves it where it is.

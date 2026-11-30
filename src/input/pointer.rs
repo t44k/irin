@@ -99,6 +99,15 @@ impl Lebedia {
         }
 
         let workspaces: Vec<_> = os.special.into_iter().chain(std::iter::once(os.workspace)).collect();
+        // Pinned windows (picture-in-picture) are above everything but the overlay layer.
+        for &ws in &workspaces {
+            let Some(workspace) = self.workspace(ws) else { continue };
+            for &id in workspace.pinned_floating.iter().rev() {
+                if let Some(hit) = self.window_hit(id, pos) {
+                    return hit;
+                }
+            }
+        }
         let on_menu = self.menu_visible(&output) && self.menu_card_rect(&output).is_some_and(|r| r.contains(pos));
         // Fullscreen windows cover the top layer (lebmenu shows over them for critical
         // notifications only).

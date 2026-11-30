@@ -167,6 +167,7 @@ impl State {
                             "title": w.title,
                             "workspace": lb.workspace(w.workspace).map(|ws| ws.name()),
                             "floating": w.floating,
+                            "pinned": ws.is_some_and(|ws| ws.pinned_floating.contains(&w.id)),
                             "fullscreen": w.fullscreen,
                             "maximized": w.maximized,
                             "focused": lb.focused_window() == Some(w.id),

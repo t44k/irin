@@ -350,3 +350,9 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # app_id = "^(org\\.telegram\\.desktop|TelegramDesktop)$"
 # workspace = "special"
 # silent = true
+
+# Picture-in-picture windows are pinned (on top of every set and workspace) by default; `pin`
+# does it for others, or turns it off.
+# [[window_rule]]
+# app_id = "^mpv$"
+# pin = true

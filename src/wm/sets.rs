@@ -174,6 +174,7 @@ impl Lebedia {
     /// Moves the focused window to another set of its workspace.
     pub fn move_to_set(&mut self, target: SetTarget, silent: bool) {
         let Some(id) = self.focused_window() else { return };
+        self.unpin(id);
         let Some(mapped) = self.window(id) else { return };
         let (ws, floating) = (mapped.workspace, mapped.floating);
         let Some(workspace) = self.workspace_mut(ws) else { return };

@@ -196,6 +196,8 @@ pub enum Action {
     Fullscreen,
     Maximize,
     ToggleFloating,
+    /// Keeps the window on top of every set and workspace (or stops).
+    Pin,
     FocusOutput(OutputTarget),
     MoveToOutput(OutputTarget),
     SendShortcut(Shortcut),
@@ -369,6 +371,10 @@ impl Action {
             "toggle-floating" | "float" => {
                 no_args()?;
                 Action::ToggleFloating
+            }
+            "pin" => {
+                no_args()?;
+                Action::Pin
             }
             "focus-output" => Action::FocusOutput(OutputTarget::parse(need(0)?)?),
             "move-to-output" => Action::MoveToOutput(OutputTarget::parse(need(0)?)?),
@@ -561,6 +567,8 @@ mod tests {
         );
         assert!(Action::parse("workspace 0").is_err());
         assert!(Action::parse("move-to-workspace 2 loud").is_err());
+        assert_eq!(Action::parse("pin").unwrap(), Action::Pin);
+        assert!(Action::parse("pin now").is_err());
     }
 
     #[test]

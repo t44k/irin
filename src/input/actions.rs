@@ -94,6 +94,11 @@ impl State {
                     lb.toggle_floating(id);
                 }
             }
+            Action::Pin => {
+                if let Some(id) = lb.focused_window() {
+                    lb.toggle_pin(id);
+                }
+            }
             Action::FocusOutput(target) => lb.focus_output(&target),
             Action::MoveToOutput(target) => lb.move_to_output(&target),
             Action::SendShortcut(shortcut) => self.send_clipboard_key(shortcut, time),

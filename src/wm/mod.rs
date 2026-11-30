@@ -69,6 +69,8 @@ pub struct MapTarget {
     pub size: Option<[i32; 2]>,
     /// Open in the strip's empty set instead of the current one.
     pub new_set: bool,
+    /// Keep it on top of every set and workspace (picture-in-picture).
+    pub pinned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +87,9 @@ pub struct Workspace {
     pub output: Option<Output>,
     /// The sets of this workspace; the current one is on the stage.
     pub strip: Strip,
+    /// Floating windows kept above every set (picture-in-picture), bottom to top. They go along
+    /// to whatever workspace their output shows.
+    pub pinned_floating: Vec<WindowId>,
     /// Whether the strip column is shown (specials can turn it off).
     pub has_strip: bool,
     /// Results of the last arrange, in global logical coordinates.
@@ -100,7 +105,7 @@ impl Workspace {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.strip.is_empty()
+        self.strip.is_empty() && self.pinned_floating.is_empty()
     }
 
     /// The staged set.
