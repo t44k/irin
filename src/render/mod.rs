@@ -36,7 +36,7 @@ use self::shaders::Shaders;
 use self::thumbnail::{Fill, PlaneParams, Thumbnail, ThumbnailElement, render_window};
 use crate::layout::set::SetId;
 use crate::layout::stage::thumbnail_box;
-use crate::layout::tiling::TileId;
+use crate::layout::tiling::{Rect, TileId};
 use crate::layout::{Placement, TitlebarView, Visual};
 use crate::config::Color;
 use crate::state::Lebedia;
@@ -80,6 +80,8 @@ pub struct Renderables {
 enum PlaneKey {
     Morph(WindowId),
     Preview(WindowId),
+    /// A pinned tile in one set's preview (it shows in all of them).
+    PinnedPreview(WindowId, SetId),
     Plate(SetId),
     Outline(SetId),
     Bar(TileId),
@@ -442,13 +444,22 @@ impl Lebedia {
         let set = workspace.set();
         let floating: Vec<WindowId> = set.floating.iter().rev().copied().collect();
         let cover = set.fullscreen.or(set.maximized);
-        // Pinned windows are drawn on their own, above everything.
+        // Pinned tiles stay beside a maximized window; a fullscreen one covers them.
+        let beside_cover: Vec<WindowId> =
+            if set.fullscreen.is_none() { workspace.pinned_tiles.iter().map(|p| p.id).collect() } else { Vec::new() };
+        // Pinned floating windows are drawn on their own, above everything.
         let placements: Vec<Placement> =
             workspace.placements.iter().filter(|p| !workspace.pinned_floating.contains(&p.id)).copied().collect();
         let slots = workspace.slots.clone();
         let titlebars = workspace.titlebars.clone();
         let current_set = set.id;
         let stage = workspace.stage;
+        // Pinned tiles show in every set's preview, where they are on the stage.
+        let pinned_previews: Vec<(WindowId, Rect)> = workspace
+            .pinned_tiles
+            .iter()
+            .filter_map(|pin| workspace.placement(pin.id).map(|p| (pin.id, p.rect)))
+            .collect();
 
         for &id in &floating {
             if cover != Some(id) {
@@ -456,6 +467,9 @@ impl Lebedia {
             }
         }
         if let Some(id) = cover {
+            for &pinned in &beside_cover {
+                self.window_elements_at(renderer, shaders, pinned, output, offset, scale, out);
+            }
             self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
             return;
         }
@@ -552,16 +566,27 @@ impl Lebedia {
                     scale,
                 )));
             }
+            if !slot.empty {
+                for &(id, rect) in &pinned_previews {
+                    let Some(thumbnail) = self.windows.iter().find(|w| w.id == id).and_then(|w| w.thumbnail.as_ref())
+                    else {
+                        continue;
+                    };
+                    let params = PlaneParams { sub: normalized(rect, stage), radius: preview_radius, ..plate };
+                    out.push(OutputElements::Thumbnail(plane_element(
+                        &mut self.renderables,
+                        shaders,
+                        PlaneKey::PinnedPreview(id, slot.set),
+                        Fill::Texture(thumbnail),
+                        &params,
+                        output_loc,
+                        scale,
+                    )));
+                }
+            }
             // Tab bars show up as bands in the preview.
             for titlebar in titlebars.iter().filter(|t| t.set == slot.set) {
-                let sub = Rectangle::new(
-                    (
-                        (titlebar.rect.loc.x - stage.loc.x) / stage.size.w,
-                        (titlebar.rect.loc.y - stage.loc.y) / stage.size.h,
-                    )
-                        .into(),
-                    (titlebar.rect.size.w / stage.size.w, titlebar.rect.size.h / stage.size.h).into(),
-                );
+                let sub = normalized(titlebar.rect, stage);
                 let params = PlaneParams { sub, radius: preview_radius.min(2.0), ..plate };
                 out.push(OutputElements::Thumbnail(plane_element(
                     &mut self.renderables,
@@ -890,6 +915,9 @@ impl Lebedia {
                     wanted.push(p.id);
                 }
             }
+            if !workspace.slots.is_empty() {
+                wanted.extend(workspace.pinned_tiles.iter().map(|p| p.id));
+            }
         }
 
         let mut retry_in: Option<Duration> = None;
@@ -964,11 +992,20 @@ impl Lebedia {
         self.renderables.borders.retain(|id, _| alive.contains(id));
         self.renderables.planes.retain(|key, _| match key {
             PlaneKey::Morph(id) | PlaneKey::Preview(id) => alive.contains(id),
+            PlaneKey::PinnedPreview(id, set) => alive.contains(id) && sets.contains(set),
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
             PlaneKey::Bar(tile) => tiles.contains(tile),
         });
         self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
     }
+}
+
+/// `rect` relative to `stage`, both axes scaled to 0..1 (where it goes in a preview).
+fn normalized(rect: Rect, stage: Rect) -> Rect {
+    Rectangle::new(
+        ((rect.loc.x - stage.loc.x) / stage.size.w.max(1.0), (rect.loc.y - stage.loc.y) / stage.size.h.max(1.0)).into(),
+        (rect.size.w / stage.size.w.max(1.0), rect.size.h / stage.size.h.max(1.0)).into(),
+    )
 }
 
 fn plane_element(

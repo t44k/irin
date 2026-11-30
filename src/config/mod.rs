@@ -887,8 +887,8 @@ pub struct WindowRuleConfig {
     pub fullscreen: Option<bool>,
     /// Open in a set of its own instead of joining the current one.
     pub new_set: bool,
-    /// Float on top of every set and workspace of its output (picture-in-picture windows do by
-    /// default).
+    /// Show it in every set and workspace of its output: floating above them if it floats
+    /// (picture-in-picture windows do by default), else tiled in a band the sets leave free.
     pub pin: Option<bool>,
 }
 

@@ -73,8 +73,8 @@ Actions:
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
 - **Windows and workspaces:** `spawn <cmd>`, `close`, `quit`, `reload`, `fullscreen`,
-  `maximize`, `toggle-floating`, `pin` (on top of every set and workspace, or back into the
-  set), `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
+  `maximize`, `toggle-floating`, `pin` (in every set and workspace, or back into the set),
+  `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-special [name]`, `move-to-special [name]`, `focus-output <dir|next|name>`,
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
@@ -95,10 +95,20 @@ Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, scr
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
 (keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
 
-Picture-in-picture windows (Chromium's and Firefox's) float in the bottom right corner, pinned:
-they stay on top of every set and go along between workspaces, and they don't take the focus.
-A window rule's `pin = true|false` pins other windows or turns it off; `pin` and
-`toggle-floating` put a pinned window back into the staged set.
+`pin` shows a window in every set, and it goes along when its output shows another workspace.
+A tiled window gets a band along the stage edge it's nearest to, as wide as it is and at most
+half the stage (more if the app needs it); it keeps its own height (or width) in it where it
+was, and every set tiles the rest, so nothing overlaps (a calculator next to whatever set is
+staged, and in every set's preview in the strip). `focus` and `focus next` go into and out of it;
+`resize` moves the band's inner edge, from it or from the tile beside it, and resizes it along
+the band; `move` takes it across to the other side, or along the band to its end and from there
+onto that edge. Maximized windows stop at the band; fullscreen ones cover it. A floating window
+floats where it is, above every set. `pin` again, `toggle-floating`, or moving the window to a
+set or workspace puts it back into the staged set.
+
+Picture-in-picture windows (Chromium's and Firefox's) are pinned floating in the bottom right
+corner, without taking the focus. A window rule's `pin = true` pins a window as it opens (in a
+band, or floating if it floats), `pin = false` keeps picture-in-picture from being pinned.
 
 With `general.mouse_follows_focus` (on by default) the pointer moves into a window that gets the
 focus from the keyboard, or by opening or closing; a click leaves it where it is.
@@ -128,6 +138,8 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
 - `src/layout/set.rs`: sets, tiles (tabs) and the strip with its trailing empty set;
   `src/layout/tiling.rs`: the `Tiling` trait and dwindle.
 - `src/layout/stage.rs`: a port of the hypr-stage plugin's `stripLayout()` (one slot per set).
+- `src/layout/pin.rs`: the bands of pinned tiles: where a window docks, and the stage left for
+  the sets once the bands are taken off.
 - `src/layout/tilt.rs`: its perspective math, inverted per pixel; the same math drives the
   plane shader (`src/render/shaders.rs`) that draws each window into its part of a tilted slot,
   and click hit-testing.

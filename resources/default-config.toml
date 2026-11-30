@@ -351,8 +351,8 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # workspace = "special"
 # silent = true
 
-# Picture-in-picture windows are pinned (on top of every set and workspace) by default; `pin`
-# does it for others, or turns it off.
+# Show a window in every set: tiled, in a band of the stage the sets leave free; floating if it
+# floats (picture-in-picture windows are pinned like that by default; `pin = false` stops it).
 # [[window_rule]]
-# app_id = "^mpv$"
+# app_id = "^org\\.gnome\\.Calculator$"
 # pin = true

@@ -3,8 +3,9 @@
 use super::ops::remembered_focus;
 use super::{FocusTarget, WindowId, WorkspaceId};
 use crate::config::action::{Direction, GroupCmd, SetTarget, StageCmd};
+use crate::layout::pin;
 use crate::layout::set::Tile;
-use crate::layout::tiling::new_tiling;
+use crate::layout::tiling::{Rect, neighbor, new_tiling};
 use crate::state::Lebedia;
 
 impl Lebedia {
@@ -55,15 +56,32 @@ impl Lebedia {
         }
     }
 
-    /// Focuses the tile next to the focused one in `dir`. Returns false when there is none.
+    /// Focuses the tile next to the focused one in `dir`, a pinned tile included. Returns false
+    /// when there is none.
     pub fn focus_dir(&mut self, dir: Direction) -> bool {
         let Some(ws) = self.action_workspace() else { return false };
         let Some(workspace) = self.workspace(ws) else { return false };
         let set = workspace.set();
-        let from = self.focused_window().and_then(|id| set.tile_of(id)).or_else(|| set.focused_tile());
-        let Some(from) = from else { return false };
-        let to = set.neighbor_tile(from, dir, workspace.stage, self.config.layout.gaps_in);
-        match to.and_then(|t| set.tile(t)).and_then(Tile::active_window) {
+        // From the focused tile (with nothing focused, the set's); a pinned tile isn't in the set.
+        let from = match self.focused_window() {
+            Some(id) => set.tile_of(id),
+            None => set.focused_tile(),
+        };
+        let to = from.and_then(|from| set.neighbor_tile(from, dir, workspace.tiling_area, self.config.layout.gaps_in));
+        let mut target = to.and_then(|t| set.tile(t)).and_then(Tile::active_window);
+        // Into or out of a pinned tile: whatever tile on the stage lies that way.
+        if target.is_none()
+            && let Some(focused) = self.focused_window()
+        {
+            let shown = |id: WindowId| {
+                workspace.pinned_tiles.iter().any(|p| p.id == id)
+                    || set.tile_of(id).and_then(|t| set.tile(t)).is_some_and(|t| t.active_window() == Some(id))
+            };
+            let rects: Vec<(WindowId, Rect)> =
+                workspace.placements.iter().filter(|p| p.is_live() && shown(p.id)).map(|p| (p.id, p.rect)).collect();
+            target = neighbor(&rects, focused, dir);
+        }
+        match target {
             Some(id) => {
                 self.focus_window(id);
                 true
@@ -72,7 +90,7 @@ impl Lebedia {
         }
     }
 
-    /// Cycles focus through the staged set: tiles in order, then floating windows.
+    /// Cycles focus through the staged set: tiles in order, pinned tiles, then floating windows.
     pub fn focus_cycle(&mut self, forward: bool) {
         let Some(ws) = self.action_workspace() else { return };
         let Some(workspace) = self.workspace(ws) else { return };
@@ -81,6 +99,7 @@ impl Lebedia {
             .ordered_tiles()
             .into_iter()
             .filter_map(Tile::active_window)
+            .chain(workspace.pinned_tiles.iter().map(|p| p.id))
             .chain(set.floating.iter().copied())
             .collect();
         if order.is_empty() {
@@ -95,13 +114,24 @@ impl Lebedia {
         self.focus_window(order[next]);
     }
 
-    /// Swaps the focused tile with its neighbour in `dir`.
+    /// Swaps the focused tile with its neighbour in `dir`; a pinned tile moves its band instead
+    /// (see `pin::moved`).
     pub fn move_dir(&mut self, dir: Direction) {
         let Some(id) = self.focused_window() else { return };
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
         let gap = self.config.layout.gaps_in;
+        if let Some((index, area)) = self.pinned_band(ws, id) {
+            let window = self.placement(id).map(|p| p.rect).unwrap_or(area);
+            let hints = self.size_hints(id);
+            let Some(workspace) = self.workspace_mut(ws) else { return };
+            if let Some(moved) = pin::moved(workspace.pinned_tiles[index], dir, window, area, hints) {
+                workspace.pinned_tiles[index] = moved;
+                self.arrange_workspace(ws);
+            }
+            return;
+        }
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        let stage = workspace.stage;
+        let stage = workspace.tiling_area;
         let set = workspace.set_mut();
         let Some(from) = set.tile_of(id) else { return };
         let Some(to) = set.neighbor_tile(from, dir, stage, gap) else { return };
@@ -109,17 +139,80 @@ impl Lebedia {
         self.arrange_workspace(ws);
     }
 
-    /// Moves the focused tile's edge in `dir` by `px` (negative shrinks).
+    /// Moves the focused tile's edge in `dir` by `px` (negative shrinks). A band's inner edge
+    /// moves like any split line: from a pinned tile, or from a tile beside it; along its band a
+    /// pinned tile resizes like a tile.
     pub fn resize_dir(&mut self, dir: Direction, px: f64) {
         let Some(id) = self.focused_window() else { return };
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        if let Some((index, area)) = self.pinned_band(ws, id) {
+            let hints = self.size_hints(id);
+            let Some(workspace) = self.workspace_mut(ws) else { return };
+            let pin = &mut workspace.pinned_tiles[index];
+            let band = pin::band_length(pin.side, area);
+            if pin::push_edge(pin, dir, px, area, hints) || pin::resize_along(pin, dir, px, band, hints) {
+                self.arrange_workspace(ws);
+            }
+            return;
+        }
+        // Only a tile of the set borders a band (a floating window may just touch the edge).
+        let tiled = self.workspace(ws).is_some_and(|w| w.set().tile_of(id).is_some());
+        let rect = self.placement(id).map(|p| p.rect).filter(|_| tiled);
+        // The tile's edge facing `dir` first, else the one behind it, as the tiling does.
+        let facing = rect.and_then(|r| self.band_beside(ws, r, dir));
+        let behind = rect.and_then(|r| self.band_beside(ws, r, pin::opposite(dir)));
+        if let Some(index) = facing
+            && self.push_band(ws, index, dir, px)
+        {
+            return;
+        }
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        let stage = workspace.stage;
+        let stage = workspace.tiling_area;
         let set = workspace.set_mut();
         let Some(tile) = set.tile_of(id) else { return };
         if set.tiling.resize(tile, dir, px, stage) {
             self.arrange_workspace(ws);
+        } else if let Some(index) = behind {
+            self.push_band(ws, index, dir, px);
         }
+    }
+
+    /// The index of a pinned tile in its workspace, and the area its band is taken from.
+    fn pinned_band(&self, ws: WorkspaceId, id: WindowId) -> Option<(usize, Rect)> {
+        let workspace = self.workspace(ws)?;
+        let index = workspace.pinned_tiles.iter().position(|p| p.id == id)?;
+        Some((index, pin::area_before(workspace.stage, &workspace.pinned_tiles, index, self.config.layout.gaps_in)))
+    }
+
+    /// The band whose inner edge is the edge of `rect` (a tile) on `side`, if any: the last band
+    /// on that side borders the area the sets tile.
+    fn band_beside(&self, ws: WorkspaceId, rect: Rect, side: Direction) -> Option<usize> {
+        let workspace = self.workspace(ws)?;
+        let area = workspace.tiling_area;
+        let touches = match side {
+            Direction::Left => (rect.loc.x - area.loc.x).abs() < 1.0,
+            Direction::Right => (rect.loc.x + rect.size.w - (area.loc.x + area.size.w)).abs() < 1.0,
+            Direction::Up => (rect.loc.y - area.loc.y).abs() < 1.0,
+            Direction::Down => (rect.loc.y + rect.size.h - (area.loc.y + area.size.h)).abs() < 1.0,
+        };
+        if !touches {
+            return None;
+        }
+        workspace.pinned_tiles.iter().rposition(|p| p.side == side)
+    }
+
+    /// Moves the inner edge of the band at `index` by `px` toward `dir`.
+    fn push_band(&mut self, ws: WorkspaceId, index: usize, dir: Direction, px: f64) -> bool {
+        let gap = self.config.layout.gaps_in;
+        let Some(workspace) = self.workspace(ws) else { return false };
+        let area = pin::area_before(workspace.stage, &workspace.pinned_tiles, index, gap);
+        let hints = self.size_hints(workspace.pinned_tiles[index].id);
+        let Some(workspace) = self.workspace_mut(ws) else { return false };
+        let changed = pin::push_edge(&mut workspace.pinned_tiles[index], dir, px, area, hints);
+        if changed {
+            self.arrange_workspace(ws);
+        }
+        changed
     }
 
     pub fn toggle_split(&mut self) {
@@ -136,7 +229,7 @@ impl Lebedia {
     pub fn set_layout(&mut self, name: &str) {
         let Some(ws) = self.action_workspace() else { return };
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        let stage = workspace.stage;
+        let stage = workspace.tiling_area;
         let set = workspace.set_mut();
         let mut tiling = new_tiling(name);
         let mut previous = None;
@@ -152,7 +245,7 @@ impl Lebedia {
         let Some(ws) = self.action_workspace() else { return };
         let gap = self.config.layout.gaps_in;
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        let stage = workspace.stage;
+        let stage = workspace.tiling_area;
         let set = workspace.set_mut();
         let changed = match cmd {
             GroupCmd::Toggle => set.toggle_group(stage),
@@ -178,7 +271,7 @@ impl Lebedia {
         let Some(mapped) = self.window(id) else { return };
         let (ws, floating) = (mapped.workspace, mapped.floating);
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        let stage = workspace.stage;
+        let stage = workspace.tiling_area;
         let strip = &mut workspace.strip;
         let Some(from) = strip.set_of_window(id) else { return };
         let last = strip.sets.len() - 1;

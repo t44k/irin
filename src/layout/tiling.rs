@@ -293,9 +293,9 @@ impl Tiling for Dwindle {
     }
 }
 
-/// The tile in direction `dir` from `from`: the nearest one past that edge, preferring tiles
-/// that overlap on the other axis.
-pub fn neighbor(rects: &[(TileId, Rect)], from: TileId, dir: Direction) -> Option<TileId> {
+/// The tile (or window) in direction `dir` from `from`: the nearest one past that edge,
+/// preferring ones that overlap on the other axis.
+pub fn neighbor<T: Copy + PartialEq>(rects: &[(T, Rect)], from: T, dir: Direction) -> Option<T> {
     let (_, f) = rects.iter().find(|(id, _)| *id == from)?;
     let eps = 1.0;
     let center = |r: &Rect| (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);

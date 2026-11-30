@@ -19,6 +19,7 @@ use super::{
 };
 use crate::config::RuleWorkspace;
 use crate::config::action::{Direction, OutputTarget, WorkspaceTarget};
+use crate::layout::pin::{self, SizeHints};
 use crate::layout::set::Strip;
 use crate::layout::set::Tile;
 use crate::layout::stage::{StageParams, StripLayout, strip_layout, thumbnail_box};
@@ -244,11 +245,13 @@ impl Lebedia {
             output,
             strip: Strip::new(&self.config.layout.default),
             pinned_floating: Vec::new(),
+            pinned_tiles: Vec::new(),
             has_strip,
             placements: Vec::new(),
             slots: Vec::new(),
             titlebars: Vec::new(),
             stage: Rectangle::default(),
+            tiling_area: Rectangle::default(),
         });
         self.workspaces.sort_by(|a, b| match (&a.kind, &b.kind) {
             (WorkspaceKind::Regular(x), WorkspaceKind::Regular(y)) => x.cmp(y),
@@ -424,7 +427,7 @@ impl Lebedia {
             w.fullscreen = false;
             w.maximized = false;
         }
-        let stage = self.stage_rect(ws);
+        let stage = self.tiling_rect(ws);
         if let Some(workspace) = self.workspace_mut(ws) {
             let set = workspace.set_mut();
             if floating {
@@ -467,8 +470,9 @@ impl Lebedia {
         let mut floating = None;
         let mut fullscreen = false;
         // Picture-in-picture floats above everything and leaves the focus where it is.
-        let mut pinned = is_picture_in_picture(&title);
-        let mut silent = pinned;
+        let pip = is_picture_in_picture(&title);
+        let mut pinned = pip;
+        let mut silent = pip;
         let mut size = None;
         let mut new_set = false;
         for rule in &self.config.compiled.rules {
@@ -494,7 +498,8 @@ impl Lebedia {
             let current = guard.current();
             current.min_size.w > 0 && current.min_size == current.max_size
         });
-        let floating = pinned || floating.unwrap_or(is_dialog || fixed);
+        // A pinned window is pinned as it opens: floating above the sets, or tiled in a band.
+        let floating = floating.unwrap_or(pip || is_dialog || fixed);
 
         // A pending `spawn_on_empty` claims the next window (within a few seconds).
         let now = std::time::Instant::now();
@@ -524,7 +529,7 @@ impl Lebedia {
             (Some(output), true, _) => Some(output_geometry(output).size),
             (_, _, true) => target.size.map(|[w, h]| Size::from((w, h))),
             (Some(_), false, false) => self.workspace(target.workspace).map(|ws| {
-                let stage = self.stage_rect(target.workspace);
+                let stage = self.tiling_rect(target.workspace);
                 let set = if target.new_set { ws.strip.sets.last().unwrap_or(ws.set()) } else { ws.set() };
                 let rect = set.tiling.predict(set.focused_tile(), stage, self.config.layout.gaps_in);
                 Size::from((rect.size.w.round() as i32, rect.size.h.round() as i32))
@@ -604,10 +609,10 @@ impl Lebedia {
             last_thumbnail_frame: None,
             border,
         });
-        let stage = self.stage_rect(ws);
+        let stage = self.tiling_rect(ws);
         let join = self.config.layout.groups.join;
         if let Some(workspace) = self.workspace_mut(ws) {
-            if target.pinned {
+            if target.pinned && target.floating {
                 workspace.pinned_floating.push(id);
             } else {
                 // A rule can open the window in a set of its own (the empty tail).
@@ -631,6 +636,11 @@ impl Lebedia {
             self.set_fullscreen(id, true);
         }
         self.arrange_workspace(ws);
+        // A tiled one gets its band from the tile it would have had.
+        if target.pinned && !target.floating {
+            self.pin_tile(id);
+            self.arrange_workspace(ws);
+        }
         self.animations.window_opened(id);
 
         let visible = self.is_visible(ws);
@@ -647,6 +657,7 @@ impl Lebedia {
     pub(super) fn detach_from_workspace(&mut self, id: WindowId, ws: WorkspaceId) {
         let Some(workspace) = self.workspace_mut(ws) else { return };
         workspace.pinned_floating.retain(|w| *w != id);
+        workspace.pinned_tiles.retain(|p| p.id != id);
         let was_current = workspace.set().contains(id);
         let next = workspace.set_of_mut(id).and_then(|set| set.remove(id));
         workspace.strip.normalize();
@@ -738,7 +749,7 @@ impl Lebedia {
         let ws = mapped.workspace;
         let floating = !mapped.floating;
         let current = self.placement(id).map(|p| p.rect);
-        let stage = self.stage_rect(ws);
+        let stage = self.tiling_rect(ws);
         if let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id)) {
             set.remove(id);
             if floating {
@@ -767,16 +778,15 @@ impl Lebedia {
         }
     }
 
-    /// Pins a window (it floats where it is, above every set, and goes along between workspaces)
-    /// or puts a pinned one back into the staged set.
+    /// Pins a window, or puts a pinned one back into the staged set. A floating window floats
+    /// where it is, above every set; a tiled one gets a band of the stage that every set leaves
+    /// free. Either goes along between workspaces.
     pub fn toggle_pin(&mut self, id: WindowId) {
-        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
-        if self.workspace(ws).is_some_and(|w| w.pinned_floating.contains(&id)) {
+        let Some(mapped) = self.window(id) else { return };
+        let (ws, floating) = (mapped.workspace, mapped.floating);
+        if self.workspace(ws).is_some_and(|w| w.is_pinned(id)) {
             self.unpin(id);
-        } else {
-            if !self.window(id).is_some_and(|w| w.floating) {
-                self.toggle_floating(id);
-            }
+        } else if floating {
             if let Some(workspace) = self.workspace_mut(ws) {
                 if let Some(set) = workspace.set_of_mut(id) {
                     set.remove(id);
@@ -784,52 +794,119 @@ impl Lebedia {
                 workspace.strip.normalize();
                 workspace.pinned_floating.push(id);
             }
-            if let Some(w) = self.window_mut(id) {
-                w.fullscreen = false;
-                w.maximized = false;
-            }
+        } else {
+            self.pin_tile(id);
+        }
+        if let Some(w) = self.window_mut(id) {
+            w.fullscreen = false;
+            w.maximized = false;
         }
         self.arrange_workspace(ws);
         self.focus_window(id);
     }
 
-    /// Puts a pinned window back into the staged set of its workspace, floating where it is.
+    /// A window's size limits, as the app set them.
+    pub(super) fn size_hints(&self, id: WindowId) -> SizeHints {
+        let Some(mapped) = self.window(id) else { return SizeHints::default() };
+        with_states(mapped.toplevel().wl_surface(), |states| {
+            let mut cached = states.cached_state.get::<smithay::wayland::shell::xdg::SurfaceCachedState>();
+            let current = cached.current();
+            SizeHints {
+                min: (f64::from(current.min_size.w), f64::from(current.min_size.h)),
+                max: (f64::from(current.max_size.w), f64::from(current.max_size.h)),
+            }
+        })
+    }
+
+    /// Gives a tiled window a band of the stage, from where and how big it is now.
+    pub(super) fn pin_tile(&mut self, id: WindowId) {
+        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        let hints = self.size_hints(id);
+        // From what the sets have now, so a second band goes beside the first.
+        let area = self.tiling_rect(ws);
+        let rect = self.placement(id).map(|p| p.rect).unwrap_or(area);
+        let tile = pin::dock(id, rect, area, hints);
+        if let Some(workspace) = self.workspace_mut(ws) {
+            if let Some(set) = workspace.set_of_mut(id) {
+                set.remove(id);
+            }
+            workspace.strip.normalize();
+            workspace.pinned_tiles.push(tile);
+        }
+    }
+
+    /// Puts a pinned window back into the staged set of its workspace: a floating one floating
+    /// where it is, a tiled one as a tile next to the one nearest its band's side.
     pub(super) fn unpin(&mut self, id: WindowId) {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
         let Some(workspace) = self.workspace_mut(ws) else { return };
-        let Some(pos) = workspace.pinned_floating.iter().position(|w| *w == id) else { return };
-        workspace.pinned_floating.remove(pos);
-        workspace.set_mut().add_floating(id);
+        if let Some(pos) = workspace.pinned_floating.iter().position(|w| *w == id) {
+            workspace.pinned_floating.remove(pos);
+            workspace.set_mut().add_floating(id);
+            workspace.strip.normalize();
+            return;
+        }
+        let Some(pos) = workspace.pinned_tiles.iter().position(|p| p.id == id) else { return };
+        let side = workspace.pinned_tiles.remove(pos).side;
+        let area = self.tiling_rect(ws);
+        let gap = self.config.layout.gaps_in;
+        let Some(workspace) = self.workspace_mut(ws) else { return };
+        let set = workspace.set_mut();
+        let toward = |r: &Rect| match side {
+            Direction::Left => -r.loc.x,
+            Direction::Right => r.loc.x + r.size.w,
+            Direction::Up => -r.loc.y,
+            Direction::Down => r.loc.y + r.size.h,
+        };
+        let nearest = set.tiling.arrange(area, gap).into_iter().max_by(|(_, a), (_, b)| toward(a).total_cmp(&toward(b)));
+        if let Some(window) = nearest.and_then(|(tile, _)| set.tile(tile)).and_then(Tile::active_window) {
+            set.focus = Some(window);
+        }
+        set.add_tiled(id, area, false);
+        set.focus = Some(id);
         workspace.strip.normalize();
     }
 
-    /// Moves pinned windows along to the workspace `output` shows now (the special one when it's
-    /// up).
+    /// Moves pinned windows along to what `output` shows now: floating ones to the workspace in
+    /// front (the special one when it's up), tiled ones to the regular workspace.
     fn carry_pinned(&mut self, output: &Output) {
-        let Some(target) = self.focused_workspace_on(output) else { return };
-        let from: Vec<WorkspaceId> = self
+        let Some(front) = self.focused_workspace_on(output) else { return };
+        let Some(regular) = self.output_state(output).map(|o| o.workspace) else { return };
+        let from: Vec<(WorkspaceId, bool, bool)> = self
             .workspaces
             .iter()
-            .filter(|w| w.id != target && !w.pinned_floating.is_empty())
             .filter(|w| self.workspace_output(w.id).as_ref() == Some(output))
-            .map(|w| w.id)
+            .map(|w| {
+                let floating = w.id != front && !w.pinned_floating.is_empty();
+                let tiles = w.id != regular && !w.is_special() && !w.pinned_tiles.is_empty();
+                (w.id, floating, tiles)
+            })
+            .filter(|(_, floating, tiles)| *floating || *tiles)
             .collect();
         if from.is_empty() {
             return;
         }
-        for ws in from {
-            let ids = self.workspace_mut(ws).map(|w| std::mem::take(&mut w.pinned_floating)).unwrap_or_default();
-            for &id in &ids {
+        for (ws, floating, tiles) in from {
+            let Some(w) = self.workspace_mut(ws) else { continue };
+            let floating = if floating { std::mem::take(&mut w.pinned_floating) } else { Vec::new() };
+            let tiles = if tiles { std::mem::take(&mut w.pinned_tiles) } else { Vec::new() };
+            for (id, to) in floating.iter().map(|&id| (id, front)).chain(tiles.iter().map(|p| (p.id, regular))) {
                 if let Some(w) = self.window_mut(id) {
-                    w.workspace = target;
+                    w.workspace = to;
                 }
             }
-            if let Some(w) = self.workspace_mut(target) {
-                w.pinned_floating.extend(ids);
+            if let Some(w) = self.workspace_mut(front) {
+                w.pinned_floating.extend(floating);
+            }
+            if let Some(w) = self.workspace_mut(regular) {
+                w.pinned_tiles.extend(tiles);
             }
             self.arrange_workspace(ws);
         }
-        self.arrange_workspace(target);
+        self.arrange_workspace(front);
+        if regular != front {
+            self.arrange_workspace(regular);
+        }
     }
 
     pub fn output_in_direction(&self, from: &Output, target: &OutputTarget) -> Option<Output> {
@@ -945,11 +1022,20 @@ impl Lebedia {
         }
     }
 
-    /// The area a set's tiling fills on its workspace.
+    /// Where a workspace's sets go on its output.
     pub fn stage_rect(&self, ws: WorkspaceId) -> Rect {
         match self.workspace_output(ws).or_else(|| self.active_output()) {
             Some(output) => self.strip_geometry(ws, &output).stage,
             None => Rectangle::from_size((1280.0, 720.0).into()),
+        }
+    }
+
+    /// The part of the stage a set's tiling fills: all of it but the pinned tiles' bands.
+    pub fn tiling_rect(&self, ws: WorkspaceId) -> Rect {
+        let stage = self.stage_rect(ws);
+        match self.workspace(ws) {
+            Some(w) if !w.pinned_tiles.is_empty() => pin::carve(stage, &w.pinned_tiles, self.config.layout.gaps_in).0,
+            _ => stage,
         }
     }
 
@@ -969,6 +1055,9 @@ impl Lebedia {
         let gap = self.config.layout.gaps_in;
         let bar = self.config.layout.groups.titlebar_height;
         let Some(workspace) = self.workspace(ws) else { return };
+        // Pinned tiles take their bands off the stage; the sets tile the rest.
+        let (tiling_area, pinned_tiles) = pin::carve(stage, &workspace.pinned_tiles, gap);
+        let maximized_rect = pin::clear_of(work.to_f64(), stage, &workspace.pinned_tiles, gap);
 
         let mut tiled = Vec::new();
         let mut floating = Vec::new();
@@ -1003,9 +1092,9 @@ impl Lebedia {
             };
             let cover = set.fullscreen.or(set.maximized);
             let covered_rect = |id: WindowId| {
-                if set.fullscreen == Some(id) { output_geo } else { work.to_f64() }
+                if set.fullscreen == Some(id) { output_geo } else { maximized_rect }
             };
-            for (tile_id, rect) in set.tiling.arrange(stage, gap) {
+            for (tile_id, rect) in set.tiling.arrange(tiling_area, gap) {
                 let Some(tile) = set.tile(tile_id) else { continue };
                 let mut window_rect = rect;
                 if tile.has_tabs() {
@@ -1041,14 +1130,18 @@ impl Lebedia {
                 floating.push(placement);
             }
         }
-        // Floating windows come last, bottom to top, and pinned ones over them (not in the strip).
-        let pinned = workspace.pinned_floating.iter().map(|&id| {
+        // Pinned tiles go with the tiles (shown in every set, not in the strip); floating windows
+        // come last, bottom to top, and pinned floating ones over them.
+        let pinned_tiles =
+            pinned_tiles.into_iter().map(|(id, rect)| Placement { id, rect, visual: Visual::Live { strip: None } });
+        let pinned_floating = workspace.pinned_floating.iter().map(|&id| {
             let rect = self.window(id).and_then(|w| w.float_rect).map(|r| r.to_f64()).unwrap_or(stage);
             Placement { id, rect, visual: Visual::Live { strip: None } }
         });
         let mut placements = tiled;
+        placements.extend(pinned_tiles);
         placements.extend(floating);
-        placements.extend(pinned);
+        placements.extend(pinned_floating);
 
         let old: Vec<Placement> = std::mem::take(&mut self.workspace_mut(ws).unwrap().placements);
         let old_slots: Vec<SlotView> = std::mem::take(&mut self.workspace_mut(ws).unwrap().slots);
@@ -1094,6 +1187,7 @@ impl Lebedia {
             w.slots = slots;
             w.titlebars = titlebars;
             w.stage = stage;
+            w.tiling_area = tiling_area;
         }
         self.queue_redraw(&output);
     }
@@ -1136,7 +1230,7 @@ impl Lebedia {
                 rearrange = pos + 1 != workspace.pinned_floating.len();
                 workspace.pinned_floating.remove(pos);
                 workspace.pinned_floating.push(id);
-            } else {
+            } else if workspace.pinned_tiles.iter().all(|p| p.id != id) {
                 // In a set: stage that set, show its tab and raise it.
                 if let Some(idx) = workspace.strip.set_of_window(id)
                     && idx != workspace.strip.current
@@ -1306,13 +1400,14 @@ const TILED: [xdg_toplevel::State; 4] = [
 ];
 
 /// The window a workspace would focus: its current set's last focus, else the first tile's
-/// active tab, else the topmost floating window.
+/// active tab, else the topmost floating window, else a pinned tile.
 pub fn remembered_focus(ws: &Workspace) -> Option<WindowId> {
     let set = ws.set();
     set.focus
         .filter(|id| set.contains(*id))
         .or_else(|| set.focused_tile().and_then(|t| set.tile(t)).and_then(Tile::active_window))
         .or_else(|| set.floating.last().copied())
+        .or_else(|| ws.pinned_tiles.first().map(|p| p.id))
 }
 
 /// `rect` relative to `area`, both axes scaled to 0..1.

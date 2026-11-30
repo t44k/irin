@@ -11,6 +11,7 @@ use smithay::reexports::calloop::RegistrationToken;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::session_lock::LockSurface;
 
+use crate::layout::pin::PinnedTile;
 use crate::layout::set::{Set, Strip};
 use crate::layout::tiling::Rect;
 use crate::layout::{Placement, SlotView, TitlebarView};
@@ -71,7 +72,8 @@ pub struct MapTarget {
     pub size: Option<[i32; 2]>,
     /// Open in the strip's empty set instead of the current one.
     pub new_set: bool,
-    /// Keep it on top of every set and workspace (picture-in-picture).
+    /// Show it in every set and workspace: floating above them (picture-in-picture), or tiled
+    /// in a band.
     pub pinned: bool,
 }
 
@@ -92,6 +94,9 @@ pub struct Workspace {
     /// Floating windows kept above every set (picture-in-picture), bottom to top. They go along
     /// to whatever workspace their output shows.
     pub pinned_floating: Vec<WindowId>,
+    /// Windows tiled in every set, each in a band of the stage the sets leave free. They go along
+    /// to whatever regular workspace their output shows.
+    pub pinned_tiles: Vec<PinnedTile>,
     /// Whether the strip column is shown (specials can turn it off).
     pub has_strip: bool,
     /// Results of the last arrange, in global logical coordinates.
@@ -99,6 +104,8 @@ pub struct Workspace {
     pub slots: Vec<SlotView>,
     pub titlebars: Vec<TitlebarView>,
     pub stage: Rect,
+    /// The part of the stage the sets tile: all of it but the pinned tiles' bands.
+    pub tiling_area: Rect,
 }
 
 impl Workspace {
@@ -107,7 +114,12 @@ impl Workspace {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.strip.is_empty() && self.pinned_floating.is_empty()
+        self.strip.is_empty() && self.pinned_floating.is_empty() && self.pinned_tiles.is_empty()
+    }
+
+    /// Whether `id` is pinned here, floating or tiled.
+    pub fn is_pinned(&self, id: WindowId) -> bool {
+        self.pinned_floating.contains(&id) || self.pinned_tiles.iter().any(|p| p.id == id)
     }
 
     /// The staged set.

@@ -137,6 +137,12 @@ impl Lebedia {
                     return hit;
                 }
             }
+            // Pinned tiles sit beside a maximized window as well as beside the tiles.
+            for pin in &workspace.pinned_tiles {
+                if let Some(hit) = self.window_hit(pin.id, pos) {
+                    return hit;
+                }
+            }
             if let Some(id) = set.maximized {
                 if let Some(hit) = self.window_hit(id, pos) {
                     return hit;
