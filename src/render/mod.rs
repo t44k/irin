@@ -10,7 +10,7 @@ pub mod thumbnail;
 pub mod wallpaper;
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -72,6 +72,8 @@ pub struct Renderables {
     thumbnail_timers: HashSet<String>,
     /// The blur behind the strip's empty slot, per set.
     slot_blurs: HashMap<SetId, SlotBlur>,
+    /// When the caches were last pruned.
+    pruned: Option<Instant>,
     planes: HashMap<PlaneKey, CachedPlane>,
     titlebars: HashMap<TileId, UiBuffer>,
     menus: HashMap<String, UiBuffer>,
@@ -1031,8 +1033,13 @@ impl Lebedia {
         }
     }
 
-    /// Forgets render caches of windows that are gone.
+    /// Forgets render caches of windows that are gone, once a second (it runs every loop
+    /// iteration).
     pub fn prune_render_caches(&mut self) {
+        if self.renderables.pruned.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.renderables.pruned = Some(Instant::now());
         let alive: HashSet<WindowId> = self.windows.iter().map(|w| w.id).collect();
         let sets: HashSet<SetId> = self.workspaces.iter().flat_map(|w| w.strip.sets.iter().map(|s| s.id)).collect();
         let tiles: HashSet<TileId> = self

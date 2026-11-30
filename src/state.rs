@@ -249,7 +249,7 @@ impl State {
     /// Runs after every event-loop dispatch: housekeeping, then at most one redraw per output.
     pub fn refresh_and_flush(&mut self) {
         self.lebedia.refresh();
-        self.output_management_refresh(false);
+        self.output_management_poll();
         self.apply_pending_focus();
         self.apply_pending_warp();
         // Input queued during this dispatch goes out now, not after the render.

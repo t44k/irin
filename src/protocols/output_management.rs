@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use smithay::output::{Mode as WlMode, Output, Scale};
 use smithay::reexports::wayland_protocols_wlr::output_management::v1::server::{
@@ -55,7 +56,12 @@ pub struct OutputManagementState {
     instances: Vec<ManagerInstance>,
     serial: u32,
     last: Vec<HeadInfo>,
+    /// When the loop last looked for changes (reading the modes asks the kernel each time).
+    checked: Option<Instant>,
 }
+
+/// How often the event loop looks for output changes to tell the clients about.
+const POLL: Duration = Duration::from_millis(250);
 
 pub struct ManagerGlobal;
 pub struct ManagerData;
@@ -309,6 +315,16 @@ impl State {
     }
 
     /// Sends output changes to display-settings clients (with `force`, even when nothing changed).
+    /// The event loop's look for changes, at most every `POLL`: outputs change rarely.
+    pub fn output_management_poll(&mut self) {
+        let state = &mut self.lebedia.output_management_state;
+        if state.instances.is_empty() || state.checked.is_some_and(|t| t.elapsed() < POLL) {
+            return;
+        }
+        state.checked = Some(Instant::now());
+        self.output_management_refresh(false);
+    }
+
     pub fn output_management_refresh(&mut self, force: bool) {
         if self.lebedia.output_management_state.instances.is_empty() {
             return;
