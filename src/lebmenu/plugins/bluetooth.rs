@@ -220,16 +220,9 @@ impl Plugin for Bluetooth {
         if !bt.powered {
             return Some(WidgetView::glyph(OFF).with_color(Role::OnSurfaceVariant));
         }
-        match bt.devices.iter().find(|d| d.connected) {
-            Some(device) => {
-                let view = WidgetView::glyph(CONNECTED);
-                Some(match device.battery {
-                    Some(battery) => view.with_percent(battery),
-                    None => view,
-                })
-            }
-            None => Some(WidgetView::glyph(ON)),
-        }
+        // Just the state; a device's battery is on the Bluetooth page.
+        let connected = bt.devices.iter().any(|d| d.connected);
+        Some(WidgetView::glyph(if connected { CONNECTED } else { ON }))
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
