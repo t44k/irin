@@ -263,7 +263,8 @@ pub struct OutputConfig {
     /// Connector name (`eDP-1`) or `desc:<text>` matched against "<make> <model> <serial>".
     #[serde(rename = "match")]
     pub match_: String,
-    /// `WIDTHxHEIGHT[@REFRESH]` or `preferred`.
+    /// `WIDTHxHEIGHT[@REFRESH]` (without a refresh rate, the highest at that size) or `preferred`
+    /// (the default: the preferred size at its highest refresh rate).
     pub mode: Option<String>,
     pub scale: Option<f64>,
     pub position: Option<[i32; 2]>,

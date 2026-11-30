@@ -54,10 +54,11 @@ dwt = true
 # direction = "horizontal"
 # action = "workspace"
 
-# Outputs not listed here use their preferred mode at scale 1, placed left to right.
+# Outputs not listed here use their preferred size at its highest refresh rate, a scale guessed
+# from their pixel density, placed left to right.
 # [[output]]
 # match = "eDP-1"                 # or "desc:<make> <model> <serial>"
-# mode = "2880x1800@120"
+# mode = "2880x1800@120"          # default: the preferred size at its highest refresh rate
 # scale = 1.666667
 # position = [0, 0]
 

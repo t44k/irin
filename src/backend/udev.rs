@@ -630,29 +630,41 @@ fn pick_mode(
     wanted: Option<(i32, i32, Option<f64>)>,
 ) -> Option<smithay::reexports::drm::control::Mode> {
     let modes = connector.modes();
-    if let Some((w, h, refresh)) = wanted {
-        let matching = modes.iter().filter(|m| {
-            let (mw, mh) = m.size();
-            i32::from(mw) == w && i32::from(mh) == h
-        });
+    let summary: Vec<(i32, i32, u32, bool)> = modes
+        .iter()
+        .map(|m| {
+            let (w, h) = m.size();
+            (i32::from(w), i32::from(h), m.vrefresh(), m.mode_type().contains(ModeTypeFlags::PREFERRED))
+        })
+        .collect();
+    choose_mode(&summary, wanted).map(|i| modes[i])
+}
+
+/// Which of `modes` (width, height, refresh in Hz, preferred) to use: `wanted`'s size at its
+/// refresh rate (or the highest), else the preferred mode's size at its highest refresh rate
+/// (panels often mark 60 Hz preferred though they do 120), else the first.
+fn choose_mode(modes: &[(i32, i32, u32, bool)], wanted: Option<(i32, i32, Option<f64>)>) -> Option<usize> {
+    let at_size = |w: i32, h: i32, refresh: Option<f64>| {
+        let matching = modes.iter().enumerate().filter(|(_, m)| m.0 == w && m.1 == h);
         let best = match refresh {
-            Some(r) => matching.min_by(|a, b| {
-                let da = (f64::from(a.vrefresh()) - r).abs();
-                let db = (f64::from(b.vrefresh()) - r).abs();
-                da.total_cmp(&db)
+            Some(r) => matching.min_by(|(_, a), (_, b)| {
+                (f64::from(a.2) - r).abs().total_cmp(&(f64::from(b.2) - r).abs())
             }),
-            None => matching.max_by_key(|m| m.vrefresh()),
+            // The fastest; of equals, the preferred one.
+            None => matching.max_by_key(|(_, m)| (m.2, m.3)),
         };
-        if let Some(mode) = best {
-            return Some(*mode);
+        best.map(|(i, _)| i)
+    };
+    if let Some((w, h, refresh)) = wanted {
+        if let Some(i) = at_size(w, h, refresh) {
+            return Some(i);
         }
         warn!("mode {w}x{h} not available, using the preferred one");
     }
-    modes
-        .iter()
-        .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-        .or_else(|| modes.first())
-        .copied()
+    match modes.iter().find(|m| m.3) {
+        Some(&(w, h, _, _)) => at_size(w, h, None),
+        None => (!modes.is_empty()).then_some(0),
+    }
 }
 
 /// A guess for outputs without a configured scale: aim for ~110 logical px per inch.
@@ -901,3 +913,23 @@ pub fn init(
 }
 
 type libc_dev = smithay::reexports::rustix::fs::Dev;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_default_to_the_fastest_at_the_preferred_size() {
+        // The laptop panel: 120 Hz listed first, 60 Hz marked preferred, and a smaller mode.
+        let panel = [(2880, 1800, 120, false), (2880, 1800, 60, true), (1920, 1200, 144, false)];
+        assert_eq!(choose_mode(&panel, None), Some(0));
+        assert_eq!(choose_mode(&panel, Some((2880, 1800, Some(60.0)))), Some(1));
+        assert_eq!(choose_mode(&panel, Some((1920, 1200, None))), Some(2));
+        // A size it doesn't have: the default.
+        assert_eq!(choose_mode(&panel, Some((3840, 2160, None))), Some(0));
+        // Equal rates: the preferred one; nothing preferred: the first.
+        assert_eq!(choose_mode(&[(1920, 1080, 60, false), (1920, 1080, 60, true)], None), Some(1));
+        assert_eq!(choose_mode(&[(1024, 768, 60, false)], None), Some(0));
+        assert_eq!(choose_mode(&[], None), None);
+    }
+}
