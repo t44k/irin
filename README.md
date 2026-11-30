@@ -61,8 +61,10 @@ Actions:
   set), `move-to-set <N|next|prev|new> [silent]`, `set-move <up|down>`.
 - **Tiles of the staged set:** `focus <dir|next|prev>` (past the edge, focus moves to the next
   output), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
-  stage's edge the one behind it; a floating window's edges move the same way within the work
-  area), `toggle-split`, `layout <name>`.
+  stage's edge the one behind it; a tile with no other tile in its row or column shrinks and
+  leaves empty space, which the next window opened beside it fills, and which a window pinned
+  from there leaves free in every set; a floating window's edges move within the work area),
+  `toggle-split`, `layout <name>`.
 - **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
 - **Shell:** `launcher [toggle|open|close|type <text>]`, `menu [toggle|open|close] [page]`
   (pages: home, power, wifi, bluetooth, media, weather, settings, external plugin ids),

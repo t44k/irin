@@ -32,6 +32,10 @@ pub trait Tiling: std::fmt::Debug {
     fn swap(&mut self, a: TileId, b: TileId);
     /// Moves the edge of `tile` facing `dir` by `delta` logical px (positive grows the tile).
     fn resize(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool;
+    /// Shrinks a tile that has no other tile in its row (or column, for Up/Down) by `delta`
+    /// px, leaving empty space beside it: the edge behind `dir` moves toward it, as `resize`
+    /// does at the outer edge. False when the tile shares its row.
+    fn open_gap(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool;
     fn toggle_split(&mut self, tile: TileId) -> bool;
 }
 
@@ -52,12 +56,21 @@ pub fn known_tiling(name: &str) -> bool {
 #[derive(Debug, Clone)]
 enum Node {
     Leaf(TileId),
+    /// Empty space cut from the subtree beside it (`open_gap`). It goes when that subtree does,
+    /// and the next tile inserted next to it takes its place.
+    Gap,
     /// `horizontal`: children side by side (a vertical split line).
     Split { horizontal: bool, ratio: f64, a: Box<Node>, b: Box<Node> },
 }
 
+/// The probe tile `predict` inserts into a copy of the tree.
+const PROBE: TileId = TileId(u64::MAX);
+
+/// A gap narrower than this (logical px) closes.
+const MIN_GAP: f64 = 2.0;
+
 /// Binary space partitioning: each new tile halves the focused one along its longer side.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Dwindle {
     root: Option<Node>,
 }
@@ -82,6 +95,7 @@ impl Node {
     fn leaves(&self, out: &mut Vec<TileId>) {
         match self {
             Node::Leaf(id) => out.push(*id),
+            Node::Gap => (),
             Node::Split { a, b, .. } => {
                 a.leaves(out);
                 b.leaves(out);
@@ -92,6 +106,7 @@ impl Node {
     fn arrange(&self, area: Rect, gap: f64, out: &mut Vec<(TileId, Rect)>) {
         match self {
             Node::Leaf(id) => out.push((*id, area)),
+            Node::Gap => (),
             Node::Split { horizontal, ratio, a, b } => {
                 let (ra, rb) = split_rect(area, *horizontal, *ratio, gap);
                 a.arrange(ra, gap, out);
@@ -107,8 +122,45 @@ impl Node {
                 *self = f(*id);
                 true
             }
-            Node::Leaf(_) => false,
+            Node::Leaf(_) | Node::Gap => false,
             Node::Split { a, b, .. } => a.replace_leaf(target, f) || b.replace_leaf(target, f),
+        }
+    }
+
+    /// Puts `tile` into the gap beside the leaf `target`, if it has one.
+    fn fill_gap_beside(&mut self, target: TileId, tile: TileId) -> bool {
+        let Node::Split { a, b, .. } = self else { return false };
+        match (a.as_mut(), b.as_mut()) {
+            (Node::Leaf(id), gap @ Node::Gap) | (gap @ Node::Gap, Node::Leaf(id)) if *id == target => {
+                *gap = Node::Leaf(tile);
+                true
+            }
+            (a, b) => a.fill_gap_beside(target, tile) || b.fill_gap_beside(target, tile),
+        }
+    }
+
+    /// Replaces each split whose gap has shrunk to nothing with the other side.
+    fn close_gaps(&mut self) {
+        if let Node::Split { a, b, .. } = self {
+            a.close_gaps();
+            b.close_gaps();
+        }
+        let closed = match self {
+            Node::Split { ratio, a, b, .. } if matches!(**a, Node::Gap) && *ratio <= 0.0 => Some(std::mem::replace(b.as_mut(), Node::Gap)),
+            Node::Split { ratio, a, b, .. } if matches!(**b, Node::Gap) && *ratio >= 1.0 => Some(std::mem::replace(a.as_mut(), Node::Gap)),
+            _ => None,
+        };
+        if let Some(node) = closed {
+            *self = node;
+        }
+    }
+
+    /// Which child of this split is a gap: `Some(true)` for `a`.
+    fn gap_side(&self) -> Option<bool> {
+        match self {
+            Node::Split { a, .. } if matches!(**a, Node::Gap) => Some(true),
+            Node::Split { b, .. } if matches!(**b, Node::Gap) => Some(false),
+            _ => None,
         }
     }
 
@@ -117,8 +169,11 @@ impl Node {
         match self {
             Node::Leaf(id) if id == target => None,
             Node::Leaf(id) => Some(Node::Leaf(id)),
+            Node::Gap => Some(Node::Gap),
             Node::Split { horizontal, ratio, a, b } => match (a.remove(target), b.remove(target)) {
                 (Some(a), Some(b)) => Some(Node::Split { horizontal, ratio, a: Box::new(a), b: Box::new(b) }),
+                // The gap goes with what it was cut from.
+                (None, Some(Node::Gap)) | (Some(Node::Gap), None) => None,
                 (Some(only), None) | (None, Some(only)) => Some(only),
                 (None, None) => None,
             },
@@ -128,6 +183,7 @@ impl Node {
     fn map_leaves(&mut self, f: &mut dyn FnMut(TileId) -> TileId) {
         match self {
             Node::Leaf(id) => *id = f(*id),
+            Node::Gap => (),
             Node::Split { a, b, .. } => {
                 a.map_leaves(f);
                 b.map_leaves(f);
@@ -138,21 +194,24 @@ impl Node {
     fn contains(&self, target: TileId) -> bool {
         match self {
             Node::Leaf(id) => *id == target,
+            Node::Gap => false,
             Node::Split { a, b, .. } => a.contains(target) || b.contains(target),
         }
     }
 
     /// Walks from the leaf up, offering each enclosing split (innermost first) to `f` together
-    /// with the split's own rect and whether the leaf is in its first child. Stops when `f`
-    /// returns true.
+    /// with the split's own rect, whether the leaf is in its first child, and which child is a
+    /// gap (`gap_side`). Stops when `f` returns true.
     fn with_ancestors(
         &mut self,
         target: TileId,
         area: Rect,
-        f: &mut dyn FnMut(&mut bool, &mut f64, Rect, bool) -> bool,
+        f: &mut dyn FnMut(&mut bool, &mut f64, Rect, bool, Option<bool>) -> bool,
     ) -> Option<bool> {
+        let gap = self.gap_side();
         match self {
             Node::Leaf(id) => (*id == target).then_some(false),
+            Node::Gap => None,
             Node::Split { horizontal, ratio, a, b } => {
                 let (ra, rb) = split_rect(area, *horizontal, *ratio, 0.0);
                 let in_a = if a.contains(target) {
@@ -167,15 +226,9 @@ impl Node {
                 if done {
                     return Some(true);
                 }
-                Some(f(horizontal, ratio, area, in_a))
+                Some(f(horizontal, ratio, area, in_a, gap))
             }
         }
-    }
-}
-
-impl Dwindle {
-    fn last_leaf(&self) -> Option<TileId> {
-        self.tiles().last().copied()
     }
 }
 
@@ -203,6 +256,9 @@ impl Tiling for Dwindle {
             leaves.last().copied()
         });
         let Some(target) = target else { return };
+        if root.fill_gap_beside(target, tile) {
+            return;
+        }
         let mut rects = Vec::new();
         root.arrange(area, 0.0, &mut rects);
         let rect = rects.iter().find(|(id, _)| *id == target).map(|(_, r)| *r).unwrap_or(area);
@@ -217,7 +273,7 @@ impl Tiling for Dwindle {
 
     fn remove(&mut self, tile: TileId) {
         if let Some(root) = self.root.take() {
-            self.root = root.remove(tile);
+            self.root = root.remove(tile).filter(|n| !matches!(n, Node::Gap));
         }
     }
 
@@ -230,12 +286,10 @@ impl Tiling for Dwindle {
     }
 
     fn predict(&self, near: Option<TileId>, area: Rect, gap: f64) -> Rect {
-        let rects = self.arrange(area, gap);
-        let target = near.filter(|n| rects.iter().any(|(id, _)| id == n)).or_else(|| self.last_leaf());
-        match target.and_then(|t| rects.iter().find(|(id, _)| *id == t)) {
-            Some((_, rect)) => split_rect(*rect, rect.size.w >= rect.size.h, 0.5, gap).1,
-            None => area,
-        }
+        // Exactly what `insert` would do, on a copy.
+        let mut probe = self.clone();
+        probe.insert(PROBE, near, area);
+        probe.arrange(area, gap).into_iter().find(|(id, _)| *id == PROBE).map_or(area, |(_, r)| r)
     }
 
     fn swap(&mut self, a: TileId, b: TileId) {
@@ -260,7 +314,7 @@ impl Tiling for Dwindle {
         // where the tile sits on side `in_a` of the line.
         let push = |root: &mut Node, side_a: bool| {
             let mut changed = false;
-            root.with_ancestors(tile, area, &mut |horizontal, ratio, rect, in_a| {
+            root.with_ancestors(tile, area, &mut |horizontal, ratio, rect, in_a, gap| {
                 if *horizontal != want_horizontal || in_a != side_a {
                     return false;
                 }
@@ -270,7 +324,14 @@ impl Tiling for Dwindle {
                 }
                 let step = delta / extent;
                 let new = if toward_b { *ratio + step } else { *ratio - step };
-                *ratio = new.clamp(0.1, 0.9);
+                *ratio = match gap {
+                    // A gap may close entirely (`close_gaps` then drops it); the tile keeps 10%.
+                    Some(true) if new * extent < MIN_GAP => 0.0,
+                    Some(false) if (1.0 - new) * extent < MIN_GAP => 1.0,
+                    Some(true) => new.clamp(0.0, 0.9),
+                    Some(false) => new.clamp(0.1, 1.0),
+                    None => new.clamp(0.1, 0.9),
+                };
                 changed = true;
                 true
             });
@@ -278,13 +339,44 @@ impl Tiling for Dwindle {
         };
         // The edge toward `dir` grows the tile; at the outer edge, the line on the other side
         // moves the same way instead and the tile shrinks.
-        push(root, toward_b) || push(root, !toward_b)
+        let changed = push(root, toward_b) || push(root, !toward_b);
+        root.close_gaps();
+        changed
+    }
+
+    fn open_gap(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool {
+        let Some(root) = &mut self.root else { return false };
+        let horizontal = matches!(dir, Direction::Left | Direction::Right);
+        let mut shares_row = false;
+        root.with_ancestors(tile, area, &mut |h, _, _, _, _| {
+            shares_row |= *h == horizontal;
+            false
+        });
+        if shares_row || delta <= 0.0 {
+            return false;
+        }
+        let mut rects = Vec::new();
+        root.arrange(area, 0.0, &mut rects);
+        let Some((_, rect)) = rects.iter().find(|(id, _)| *id == tile) else { return false };
+        let extent = if horizontal { rect.size.w } else { rect.size.h };
+        if extent <= 0.0 {
+            return false;
+        }
+        let cut = (delta / extent).min(0.9);
+        // Toward the end (right, down) the start edge follows and the gap opens before the
+        // tile; toward the start, after it.
+        let toward_end = matches!(dir, Direction::Right | Direction::Down);
+        root.replace_leaf(tile, &mut |old| {
+            let (a, b, ratio) =
+                if toward_end { (Node::Gap, Node::Leaf(old), cut) } else { (Node::Leaf(old), Node::Gap, 1.0 - cut) };
+            Node::Split { horizontal, ratio, a: Box::new(a), b: Box::new(b) }
+        })
     }
 
     fn toggle_split(&mut self, tile: TileId) -> bool {
         let Some(root) = &mut self.root else { return false };
         let mut changed = false;
-        root.with_ancestors(tile, Rectangle::from_size((1.0, 1.0).into()), &mut |horizontal, _, _, _| {
+        root.with_ancestors(tile, Rectangle::from_size((1.0, 1.0).into()), &mut |horizontal, _, _, _, _| {
             *horizontal = !*horizontal;
             changed = true;
             true
@@ -454,6 +546,87 @@ mod tests {
         // Clamped.
         d.resize(a, Direction::Right, 10_000.0, area());
         assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 1440.0);
+    }
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn a_lone_tile_leaves_a_gap_and_takes_it_back() {
+        let mut d = Dwindle::default();
+        let a = TileId(1);
+        d.insert(a, None, area());
+        // Left: the right edge comes in.
+        assert!(d.open_gap(a, Direction::Left, 160.0, area()));
+        assert_eq!(d.arrange(area(), 0.0), vec![(a, rect(0.0, 0.0, 1440.0, 1000.0))]);
+        assert_eq!(d.tiles(), vec![a]);
+        // The gap now shares the row: resizing moves its edge like any split.
+        assert!(!d.open_gap(a, Direction::Left, 160.0, area()));
+        assert!(d.resize(a, Direction::Left, 160.0, area()));
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), a).size.w, 1280.0);
+        // Growing over the gap closes it.
+        assert!(d.resize(a, Direction::Right, 400.0, area()));
+        assert_eq!(d.arrange(area(), 0.0), vec![(a, area())]);
+        assert!(d.open_gap(a, Direction::Left, 160.0, area()), "no split left behind");
+        // Right on a lone tile: the gap opens on the left.
+        let mut d = Dwindle::default();
+        d.insert(a, None, area());
+        assert!(d.open_gap(a, Direction::Right, 160.0, area()));
+        assert_eq!(d.arrange(area(), 0.0), vec![(a, rect(160.0, 0.0, 1440.0, 1000.0))]);
+        assert!(d.resize(a, Direction::Left, 160.0, area()));
+        assert_eq!(d.arrange(area(), 0.0), vec![(a, area())]);
+        // The tile keeps a tenth.
+        assert!(d.open_gap(a, Direction::Up, 10_000.0, area()));
+        assert!(d.resize(a, Direction::Up, 10_000.0, area()));
+        assert_eq!(d.arrange(area(), 0.0), vec![(a, rect(0.0, 0.0, 1600.0, 100.0))]);
+    }
+
+    #[test]
+    fn a_gap_is_only_beside_its_tile_and_goes_with_it() {
+        let mut d = Dwindle::default();
+        let (a, b) = (TileId(1), TileId(2));
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        assert!(d.toggle_split(a)); // a on top, b below, both full width
+        assert!(!d.open_gap(a, Direction::Up, 100.0, area()), "b shares the column");
+        assert!(d.open_gap(a, Direction::Left, 400.0, area()));
+        let rects = d.arrange(area(), 0.0);
+        assert_eq!(rect_of(&rects, a), rect(0.0, 0.0, 1200.0, 500.0));
+        assert_eq!(rect_of(&rects, b), rect(0.0, 500.0, 1600.0, 500.0));
+        d.remove(a);
+        assert_eq!(d.arrange(area(), 0.0), vec![(b, area())]);
+        d.remove(b);
+        assert!(d.tiles().is_empty());
+        assert_eq!(d.predict(None, area(), 8.0), area());
+    }
+
+    #[test]
+    fn the_next_tile_fills_the_gap() {
+        let mut d = Dwindle::default();
+        let (a, c) = (TileId(1), TileId(3));
+        d.insert(a, None, area());
+        assert!(d.open_gap(a, Direction::Left, 600.0, area()));
+        let predicted = d.predict(Some(a), area(), 8.0);
+        d.insert(c, Some(a), area());
+        let rects = d.arrange(area(), 8.0);
+        assert_eq!(rect_of(&rects, c), predicted);
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), c), rect(1000.0, 0.0, 600.0, 1000.0));
+        assert_eq!(rect_of(&rects, a).size.w, 1000.0 - 8.0 * 1000.0 / 1600.0);
+    }
+
+    #[test]
+    fn predict_matches_insert_everywhere() {
+        // Near-square tiles: the orientation must not flip between predict and insert.
+        let square = rect(0.0, 0.0, 1000.0, 1004.0);
+        let mut d = Dwindle::default();
+        let ids: Vec<TileId> = (1..=5).map(TileId).collect();
+        d.insert(ids[0], None, square);
+        for w in ids.windows(2) {
+            let predicted = d.predict(Some(w[0]), square, 10.0);
+            d.insert(w[1], Some(w[0]), square);
+            assert_eq!(rect_of(&d.arrange(square, 10.0), w[1]), predicted);
+        }
     }
 
     #[test]

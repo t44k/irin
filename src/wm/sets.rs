@@ -174,7 +174,9 @@ impl Lebedia {
         let stage = workspace.tiling_area;
         let set = workspace.set_mut();
         let Some(tile) = set.tile_of(id) else { return };
-        if set.tiling.resize(tile, dir, px, stage) {
+        // With no other tile in its row (or column), the tile shrinks and leaves empty space
+        // instead: room a window pinned from here keeps in every other set.
+        if set.tiling.resize(tile, dir, px, stage) || set.tiling.open_gap(tile, dir, px, stage) {
             self.arrange_workspace(ws);
         } else if let Some(index) = behind {
             self.push_band(ws, index, dir, px);
