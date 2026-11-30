@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::KeepAwake;
 use super::idle::{IdleInput, idle_step};
+use crate::services::state::ChargeState;
 use crate::services::{LogindCmd, ServiceCmd};
 use crate::state::{Lebedia, State};
 
@@ -35,6 +36,11 @@ impl SessionAction {
     }
 }
 
+/// On battery (not on the charger) at or below `threshold` percent; 0 never is.
+fn battery_low(threshold: u8, percent: f64, state: ChargeState) -> bool {
+    threshold > 0 && matches!(state, ChargeState::Discharging | ChargeState::Empty) && percent <= f64::from(threshold)
+}
+
 impl Lebedia {
     /// Whether logind will act for us (a real session, with logind there).
     pub fn can_act(&self) -> bool {
@@ -48,6 +54,7 @@ impl Lebedia {
         tracing::info!("keep awake: {level:?}");
         self.keep_awake = level;
         self.apply_keep_awake();
+        self.check_battery_sleep();
         self.rearm_idle_timer();
         self.refresh_menu();
         self.refresh_panel();
@@ -94,11 +101,32 @@ impl Lebedia {
             self.last_activity = Instant::now();
             self.sleep_requested = false;
             self.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(self.config.idle.lock_before_sleep)));
+            // Keep awake let go of its inhibitor if the battery sent us to sleep.
+            self.apply_keep_awake();
             self.loop_handle.insert_idle(|state| state.wake_monitors());
             self.rearm_idle_timer();
             // Whatever changed while asleep.
             self.refresh_weather();
         }
+    }
+
+    /// Keep-awake holds sleep off, but on battery at or below `[idle] battery_sleep` percent the
+    /// machine sleeps anyway: once, until it charges or climbs back above.
+    pub fn check_battery_sleep(&mut self) {
+        let threshold = self.config.idle.battery_sleep.min(100);
+        let Some(battery) = self.services_state.battery.as_ref() else { return };
+        if !battery_low(threshold, battery.percent, battery.state) {
+            self.battery_slept = false;
+            return;
+        }
+        if self.battery_slept || !self.keep_awake.holds_sleep() || !self.can_act() {
+            return;
+        }
+        self.battery_slept = true;
+        tracing::info!("battery at {:.0}% (sleeps at {threshold}%) and kept awake: sleeping anyway", battery.percent);
+        // Our own inhibitor would hold it back; it's taken again on waking.
+        self.services.send(ServiceCmd::Logind(LogindCmd::Inhibit(None)));
+        self.services.send(ServiceCmd::Logind(LogindCmd::Suspend));
     }
 
     /// Lets the machine sleep once the lock screen is on every lit screen.
@@ -206,5 +234,20 @@ impl State {
             self.backend.set_monitors_active(true);
             self.lebedia.queue_redraw_all();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn low_battery_counts_only_off_the_charger() {
+        assert!(battery_low(15, 15.0, ChargeState::Discharging));
+        assert!(battery_low(15, 3.0, ChargeState::Empty));
+        assert!(!battery_low(15, 15.4, ChargeState::Discharging));
+        assert!(!battery_low(15, 10.0, ChargeState::Charging));
+        assert!(!battery_low(15, 10.0, ChargeState::NotCharging));
+        assert!(!battery_low(0, 1.0, ChargeState::Discharging), "0 turns it off");
     }
 }

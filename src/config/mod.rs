@@ -596,6 +596,9 @@ pub struct IdleConfig {
     /// The keep-awake level at startup: off, monitors, machine or lid. Changes made at runtime
     /// aren't saved, so a laptop isn't left running in a bag by accident.
     pub keep_awake: crate::power::KeepAwake,
+    /// While keep-awake holds sleep off: sleep anyway on battery at or below this percent (0:
+    /// never).
+    pub battery_sleep: u8,
     /// The built-in panel the lid covers; eDP, LVDS and DSI outputs by default.
     pub lid_output: Option<String>,
 }
@@ -609,6 +612,7 @@ impl Default for IdleConfig {
             lock_before_sleep: true,
             lock_on_lid_close: true,
             keep_awake: crate::power::KeepAwake::Off,
+            battery_sleep: 0,
             lid_output: None,
         }
     }

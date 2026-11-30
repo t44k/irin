@@ -247,6 +247,22 @@ impl Plugin for Power {
             selected: KeepAwake::ALL.iter().position(|k| *k == cx.keep_awake),
         });
         children.push(Node::Label { text: cx.keep_awake.describe().into(), style: TextStyle::Small, color: None, wrap: true });
+        // Kept awake on battery, it can still sleep before the battery runs out.
+        if cx.keep_awake != KeepAwake::Off {
+            let below = cx.config.idle.battery_sleep.min(100);
+            children.push(Node::Label {
+                text: "Sleep anyway on battery below".into(),
+                style: TextStyle::Body,
+                color: None,
+                wrap: false,
+            });
+            children.push(Node::Slider {
+                id: "battery-sleep".into(),
+                value: Num::from(f32::from(below) / 100.0),
+                glyph: Some(BATTERY[1].into()),
+                label: Some(if below == 0 { "Never".into() } else { format!("{below}%") }),
+            });
+        }
         children.push(Node::Button {
             id: "screen-off".into(),
             label: Some("Turn off screen".into()),
@@ -319,6 +335,14 @@ impl Plugin for Power {
                     }
                     "sleep" => out.push(idle_edit("sleep", None, idle_step(secs(t.sleep), *delta))),
                     _ => {}
+                }
+                return;
+            }
+            UiEvent::Slide { id, value, done } if id == "battery-sleep" => {
+                // In steps of 5; written once the drag ends.
+                if *done {
+                    let percent = ((value * 20.0).round() * 5.0).clamp(0.0, 100.0) as i64;
+                    out.push(Effect::EditConfig(vec![ConfigEdit::set(&["idle", "battery_sleep"], EditValue::Int(percent))]));
                 }
                 return;
             }

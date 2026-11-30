@@ -183,6 +183,7 @@ sleep = 0
 lock_before_sleep = true
 lock_on_lid_close = true
 keep_awake = "off"
+battery_sleep = 0       # while kept awake: sleep anyway on battery at this percent (0: never)
 
 [animations]
 enabled = true

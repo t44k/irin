@@ -537,7 +537,10 @@ impl Lebedia {
         // Pairing asked something new: show the question.
         let mut ask = false;
         match event {
-            ServiceEvent::Battery(battery) => state.battery = Some(battery),
+            ServiceEvent::Battery(battery) => {
+                state.battery = Some(battery);
+                self.check_battery_sleep();
+            }
             ServiceEvent::Profiles(profiles) => state.profiles = Some(profiles),
             ServiceEvent::Wifi(wifi) => state.wifi = Some(wifi),
             ServiceEvent::Bluetooth(bluetooth) => {

@@ -181,6 +181,9 @@ pub struct Lebedia {
     pub keep_awake: crate::power::KeepAwake,
     /// Idle sleep was asked for since the last input.
     pub sleep_requested: bool,
+    /// The battery ran below `[idle] battery_sleep` while kept awake and the machine was sent to
+    /// sleep; not again until it charges or climbs back above.
+    pub battery_slept: bool,
     /// What logind was last told about our lock state.
     pub locked_hint: Option<bool>,
     /// Input before this doesn't wake the screens (they were just turned off on purpose).
@@ -508,6 +511,7 @@ impl Lebedia {
             idle_timer: None,
             keep_awake: config_keep_awake,
             sleep_requested: false,
+            battery_slept: false,
             locked_hint: None,
             wake_grace_until: None,
             sleep_wait: None,
@@ -905,6 +909,9 @@ impl Lebedia {
 
     pub fn apply_config(&mut self, config: Config) {
         let old = std::mem::replace(&mut self.config, config);
+        if self.config.idle.battery_sleep != old.idle.battery_sleep {
+            self.check_battery_sleep();
+        }
         let kb = &self.config.input.keyboard;
         if kb != &old.input.keyboard
             && let Some(keyboard) = self.seat.get_keyboard()

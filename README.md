@@ -27,7 +27,7 @@ still work through the usual protocols.
 | Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `LEBEDIA_BLUR_TIMING=<frames>` measures it) | done |
 | External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, lebmenu, the launcher, tab bars and the lock screen | done |
-| Power: idle lock/screen-off/sleep, keep-awake levels, the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
+| Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
 | leblaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
 | Workspaces, scratchpad and other special workspaces, floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
