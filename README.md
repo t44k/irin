@@ -88,16 +88,16 @@ Actions:
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
 The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the control center
-(Mod+Alt+C its home page, Mod+Z settings), Mod+Up/Down walk the tiles and on through the strip's
-sets,
-Mod+Shift+J back to the last set, Mod+1–9 stage a set (Shift moves the window there, Alt moves
-and follows), Mod+N moves the window to a new set, Mod+Left/Right focus and Mod+Shift+arrows
-swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G groups and Mod+Ctrl+G pops a
-tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next window opens (Mod+Alt+BackSpace
-back to automatic; holding Mod+Alt shows the spot, blurred in the accent colour, and
-Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the window to every set,
-Mod+Ctrl+1–9 switch workspaces, and the media keys change volume and brightness and control the
-playing media player.
+(Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Ctrl+Shift+1–9 move
+the window there), Mod+Alt+1–9 stage a set (Mod+Shift+1–9 move the window there,
+Mod+Alt+Shift+1–9 move it and follow), Mod+Up/Down walk the tiles and on through the strip's
+sets, Mod+Shift+J back to the last set, Mod+N moves the window to a new set, Mod+Left/Right
+focus and Mod+Shift+arrows swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G
+groups and Mod+Ctrl+G pops a tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next
+window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
+the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the
+window to every set, and the media keys change volume and brightness and control the playing
+media player.
 
 lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
