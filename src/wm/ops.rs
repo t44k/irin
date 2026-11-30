@@ -4,6 +4,7 @@ use smithay::desktop::{Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::Seat;
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use smithay::wayland::compositor::with_states;
@@ -580,6 +581,11 @@ impl Lebedia {
         } else {
             None
         };
+        let pid = window
+            .wl_surface()
+            .and_then(|s| s.client())
+            .and_then(|c| c.get_credentials(&self.display_handle).ok())
+            .and_then(|c| u32::try_from(c.pid).ok());
         debug!(?id, %app_id, %title, "mapping window");
         self.windows.push(Mapped {
             id,
@@ -592,6 +598,7 @@ impl Lebedia {
             urgent: false,
             app_id,
             title,
+            pid,
             commits: 0,
             thumbnail: None,
             last_thumbnail_frame: None,

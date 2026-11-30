@@ -38,6 +38,8 @@ pub struct Mapped {
     pub urgent: bool,
     pub app_id: String,
     pub title: String,
+    /// The client's process, to tell its windows when it plays media (MPRIS).
+    pub pid: Option<u32>,
     /// Bumped on every commit to the window's surface tree; thumbnails compare against it.
     pub commits: u64,
     pub thumbnail: Option<Thumbnail>,

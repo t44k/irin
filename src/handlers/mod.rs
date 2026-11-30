@@ -425,6 +425,17 @@ impl crate::state::Lebedia {
         }
     }
 
+    /// The output of a hidden window whose app plays media: it gets frame callbacks there all the
+    /// same, and its commits must keep that output's frame clock going.
+    pub fn playing_window_output(&self, root: &WlSurface) -> Option<Output> {
+        let mapped = self.window(self.window_for_surface(root)?)?;
+        let pid = mapped.pid?;
+        if !self.playing_pids().contains(&pid) {
+            return None;
+        }
+        self.workspace_output(mapped.workspace)
+    }
+
     /// The output a surface tree (window, layer, lock or popup root) is shown on.
     pub fn output_for_root(&self, root: &WlSurface) -> Option<Output> {
         if let Some(id) = self.window_for_surface(root) {

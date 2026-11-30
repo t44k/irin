@@ -59,7 +59,9 @@ impl CompositorHandler for State {
                 root = parent;
             }
             self.toplevel_commit(&root);
-            if let Some(output) = self.lebedia.output_for_root(&root) {
+            if let Some(output) =
+                self.lebedia.output_for_root(&root).or_else(|| self.lebedia.playing_window_output(&root))
+            {
                 self.lebedia.queue_redraw(&output);
             }
         }

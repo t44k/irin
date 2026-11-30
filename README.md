@@ -103,6 +103,11 @@ A window rule's `pin = true|false` pins other windows or turns it off; `pin` and
 With `general.mouse_follows_focus` (on by default) the pointer moves into a window that gets the
 focus from the keyboard, or by opening or closing; a click leaves it where it is.
 
+Windows only seen in the strip get few frame callbacks (at most `thumbnail_fps` a second, and
+only when their output redraws anyway), hidden ones none, so apps hardly draw what nobody sees.
+The windows of an app playing media (MPRIS, matched by process) get one every refresh wherever
+they are, so their video keeps going.
+
 `send-shortcut` sends Ctrl+C/X/V, or Ctrl+Shift+C/V to terminals (by their .desktop files, the
 usual app ids and `clipboard.terminals`; cut copies there), which gives macOS-style Mod+C/X/V
 everywhere.

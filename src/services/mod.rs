@@ -486,6 +486,7 @@ impl Lebedia {
     /// New player states: a player that starts playing becomes the active one.
     fn players_changed(&mut self, players: Vec<PlayerState>) {
         use self::state::PlaybackStatus;
+        let before = self.playing_pids();
         let state = &mut self.services_state;
         let started = players.iter().find(|p| {
             p.status == PlaybackStatus::Playing
@@ -499,6 +500,10 @@ impl Lebedia {
             state.active_player = playing.or(players.first()).map(|p| p.bus.clone());
         }
         state.players = players;
+        // A hidden window that just started playing waits for a frame callback: a redraw sends it.
+        if self.playing_pids() != before {
+            self.queue_redraw_all();
+        }
     }
 
     /// A request from a plugin: most go to the services thread.

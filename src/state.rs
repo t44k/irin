@@ -703,6 +703,9 @@ impl Lebedia {
         let thumbnail_interval =
             Duration::from_secs_f64(1.0 / f64::from(self.config.layout.stage.thumbnail_fps.max(1)));
         let thumb_send = |_: &WlSurface, states: &SurfaceData| throttle(output, sequence, states);
+        // Windows of an app playing media get one every refresh wherever they are (in the strip,
+        // a hidden tab, another workspace), so their video keeps going.
+        let playing = self.playing_pids();
 
         if self.output_lit(output) {
             let visible: Vec<WorkspaceId> = self.visible_workspaces_on(output);
@@ -716,8 +719,14 @@ impl Lebedia {
             for id in self.window_ids_on_workspaces(&visible) {
                 let behind_blur = blurred.is_some() && self.window(id).is_some_and(|w| Some(w.workspace) == blurred);
                 let thumbnail_only = self.is_thumbnail_only(id);
+                let on_stage = self.is_on_stage(id);
                 let Some(mapped) = self.window_mut(id) else { continue };
-                if thumbnail_only {
+                let plays = mapped.pid.is_some_and(|pid| playing.contains(&pid));
+                if behind_blur || (plays && !on_stage) {
+                    mapped.window.send_frame(output, now, None, thumb_send);
+                } else if thumbnail_only {
+                    // At most at the thumbnail rate, and only when this output redraws anyway:
+                    // without media, a window in the strip draws little.
                     let due = mapped
                         .last_thumbnail_frame
                         .is_none_or(|last| now_dur.saturating_sub(last) >= thumbnail_interval);
@@ -725,10 +734,21 @@ impl Lebedia {
                         mapped.last_thumbnail_frame = Some(now_dur);
                         mapped.window.send_frame(output, now, None, thumb_send);
                     }
-                } else if behind_blur {
-                    mapped.window.send_frame(output, now, None, thumb_send);
                 } else {
                     mapped.window.send_frame(output, now, None, should_send);
+                }
+            }
+            // Workspaces of this output that aren't shown: only windows playing media.
+            let hidden: Vec<WindowId> = self
+                .windows
+                .iter()
+                .filter(|w| !visible.contains(&w.workspace) && w.pid.is_some_and(|pid| playing.contains(&pid)))
+                .filter(|w| self.workspace_output(w.workspace).as_ref() == Some(output))
+                .map(|w| w.id)
+                .collect();
+            for id in hidden {
+                if let Some(mapped) = self.window(id) {
+                    mapped.window.send_frame(output, now, None, thumb_send);
                 }
             }
             for layer in layer_map_for_output(output).layers() {
@@ -744,6 +764,16 @@ impl Lebedia {
         if let Some(icon) = &self.dnd_icon {
             smithay::desktop::utils::send_frames_surface_tree(icon, output, now, None, should_send);
         }
+    }
+
+    /// The processes of the media players playing now (MPRIS).
+    pub fn playing_pids(&self) -> Vec<u32> {
+        self.services_state
+            .players
+            .iter()
+            .filter(|p| p.status == crate::services::state::PlaybackStatus::Playing)
+            .filter_map(|p| p.pid)
+            .collect()
     }
 
     /// Records which output each visible surface is mostly shown on (for frame callbacks and

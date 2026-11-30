@@ -231,6 +231,8 @@ pub enum PlaybackStatus {
 pub struct PlayerState {
     /// Its D-Bus name, `org.mpris.MediaPlayer2.<…>`.
     pub bus: String,
+    /// The process behind the bus name, to find the player's windows.
+    pub pid: Option<u32>,
     pub identity: String,
     pub status: PlaybackStatus,
     pub title: String,

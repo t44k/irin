@@ -9,7 +9,7 @@ use anyhow::Context;
 use futures_lite::FutureExt;
 use smithay::reexports::calloop::channel;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
-use zbus::names::InterfaceName;
+use zbus::names::{BusName, InterfaceName};
 use zbus::zvariant::{ObjectPath, Value};
 
 use super::props::{self, Props};
@@ -78,6 +78,7 @@ pub fn parse(bus: &str, root: &Props, player: &Props) -> PlayerState {
     let meta = |key: &str| metadata.get(key).and_then(string_of);
     PlayerState {
         bus: bus.to_string(),
+        pid: None,
         identity: props::string(root, "Identity").unwrap_or_else(|| bus.trim_start_matches(PREFIX).to_string()),
         status: match props::string(player, "PlaybackStatus").as_deref() {
             Some("Playing") => PlaybackStatus::Playing,
@@ -134,7 +135,13 @@ pub async fn run(
         let mut players = Vec::new();
         for bus in buses {
             match read(&connection, &bus).await {
-                Ok(player) => players.push(player),
+                Ok(mut player) => {
+                    player.pid = match BusName::try_from(bus.as_str()) {
+                        Ok(name) => dbus.get_connection_unix_process_id(name).await.ok(),
+                        Err(_) => None,
+                    };
+                    players.push(player);
+                }
                 Err(err) => tracing::debug!("mpris {bus}: {err:#}"),
             }
         }
