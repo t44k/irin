@@ -15,6 +15,11 @@ mod = "Super"
 focus_follows_mouse = false
 # Move the pointer into a window that gets the focus from the keyboard, or by opening or closing.
 mouse_follows_focus = true
+# The compositor's CPU priority, as far as your limits allow (see Priority in the README):
+# started by greetd it often inherits a low one. Apps it launches get nice 0. Applied at start.
+nice = -11
+# Realtime scheduling for the event loop instead (needs RLIMIT_RTPRIO or CAP_SYS_NICE).
+realtime = false
 # Let apps maximize themselves (this hides the command center strip).
 allow_client_maximize = false
 cursor_theme = ""

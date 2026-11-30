@@ -305,6 +305,7 @@ impl Lebedia {
             command.pre_exec(|| {
                 // Gone with lebedia, even if it crashes.
                 rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::TERM))?;
+                crate::priority::for_child();
                 Ok(())
             });
         }

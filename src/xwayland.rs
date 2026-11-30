@@ -2,6 +2,7 @@
 //! once at startup and restarted if it dies (with backoff, giving up if it keeps crashing).
 
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -64,6 +65,13 @@ fn run(lb: &mut Lebedia, mut satellite: Satellite) {
         .env("WAYLAND_DISPLAY", &lb.socket_name)
         .stdin(Stdio::null())
         .stdout(Stdio::null());
+    // SAFETY: only async-signal-safe calls between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            crate::priority::for_child();
+            Ok(())
+        });
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => {

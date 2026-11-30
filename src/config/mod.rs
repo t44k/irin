@@ -103,6 +103,10 @@ pub struct General {
     /// Moves the pointer into a window that gets the focus some other way than the pointer
     /// (keys, a new window, a closed one).
     pub mouse_follows_focus: bool,
+    /// The event loop's nice level (-20 to 19), as far as RLIMIT_NICE allows; applied at start.
+    pub nice: i32,
+    /// Realtime scheduling (SCHED_RR) for the event loop, within RLIMIT_RTPRIO; applied at start.
+    pub realtime: bool,
     /// Whether apps may maximize themselves (the `maximize` action always works).
     pub allow_client_maximize: bool,
     pub cursor_theme: String,
@@ -117,6 +121,8 @@ impl Default for General {
             mod_key: "Super".into(),
             focus_follows_mouse: false,
             mouse_follows_focus: true,
+            nice: -11,
+            realtime: false,
             allow_client_maximize: false,
             cursor_theme: String::new(),
             cursor_size: 24,
@@ -1060,6 +1066,9 @@ impl Config {
         }
         if !crate::layout::tiling::known_tiling(&self.layout.default) {
             bail!("layout.default: unknown tiling `{}` (known: dwindle)", self.layout.default);
+        }
+        if !(-20..=19).contains(&self.general.nice) {
+            bail!("general.nice must be within -20..=19");
         }
         let stage = &self.layout.stage;
         if !(0.05..=0.5).contains(&stage.strip_width) {

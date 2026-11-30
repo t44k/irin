@@ -136,6 +136,7 @@ impl Services {
             Some((take_over, first_id)) if alone => {
                 let events = events.clone();
                 let spawned = std::thread::Builder::new().name("lebedia-notify".into()).spawn(move || {
+                    crate::priority::background();
                     async_io::block_on(async move {
                         match zbus::Connection::session().await {
                             Ok(session) => supervise("notifications", events.clone(), move || {
@@ -161,11 +162,17 @@ impl Services {
             ServicesMode::Off => return Services { commands: None, notify: notify_sender, mode },
             ServicesMode::Fixture(path) => {
                 let path = path.clone();
-                std::thread::Builder::new().name("lebedia-fixture".into()).spawn(move || run_fixture(&path, events, inbox))
+                std::thread::Builder::new().name("lebedia-fixture".into()).spawn(move || {
+                    crate::priority::background();
+                    run_fixture(&path, events, inbox)
+                })
             }
             ServicesMode::Dbus => std::thread::Builder::new()
                 .name("lebedia-dbus".into())
-                .spawn(move || async_io::block_on(run_dbus(events, inbox, real, notify))),
+                .spawn(move || {
+                    crate::priority::background();
+                    async_io::block_on(run_dbus(events, inbox, real, notify))
+                }),
         };
         match spawned {
             Ok(_) => {

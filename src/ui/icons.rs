@@ -46,6 +46,7 @@ impl IconCache {
         });
         let (requests, queue) = mpsc::channel::<(String, u32, String)>();
         let spawned = std::thread::Builder::new().name("lebedia-icons".into()).spawn(move || {
+            crate::priority::background();
             let mut themes = Themes::default();
             while let Ok((name, size, theme)) = queue.recv() {
                 let pixels = themes.find(&name, size, &theme).and_then(|path| rasterize(&path, size));

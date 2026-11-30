@@ -24,10 +24,12 @@ pub fn spawn(lb: &Lebedia, program: &str, args: &[&str]) {
     if lb.xwayland_display.is_none() {
         command.env_remove("DISPLAY");
     }
-    // Own session, so the child survives us and doesn't get our terminal's signals.
+    // Own session, so the child survives us and doesn't get our terminal's signals; and the
+    // priority of an app, not the compositor's (or greetd's).
     unsafe {
         command.pre_exec(|| {
             let _ = rustix::process::setsid();
+            crate::priority::for_child();
             Ok(())
         });
     }

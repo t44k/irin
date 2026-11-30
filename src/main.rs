@@ -10,6 +10,7 @@ mod layout;
 mod lebmenu;
 mod paths;
 mod power;
+mod priority;
 mod protocols;
 mod render;
 mod secret;
@@ -145,6 +146,11 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             Config::parse(config::DEFAULT_CONFIG, mod_override).expect("default config is valid")
         }
     };
+
+    // Before any thread starts: they inherit it (and go back to normal themselves).
+    if !nested {
+        priority::raise(config.general.nice, config.general.realtime);
+    }
 
     let mut event_loop: EventLoop<'static, State> = EventLoop::try_new()?;
     let display: Display<State> = Display::new()?;

@@ -402,6 +402,8 @@ impl State {
             .and_then(|device| device.try_get_render_node().ok().flatten())
             .unwrap_or(node);
         let context = EGLContext::new_with_priority(&display, ContextPriority::High)?;
+        // Some drivers (Intel xe) only grant high with CAP_SYS_NICE: say what we got.
+        info!("GPU context priority: {:?}", context.get_context_priority());
         let renderer = unsafe { GlesRenderer::new(context)? };
         let render_formats: FormatSet = renderer.egl_context().dmabuf_render_formats().clone();
 

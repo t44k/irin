@@ -203,6 +203,7 @@ pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
         return;
     }
     let spawned = std::thread::Builder::new().name("lebedia-status".into()).spawn(move || {
+        crate::priority::background();
         let mut cpu = CpuSampler::default();
         let mut info = SysInfo::default();
         for tick in 0u64.. {

@@ -122,6 +122,18 @@ they are, so their video keeps going.
 usual app ids and `clipboard.terminals`; cut copies there), which gives macOS-style Mod+C/X/V
 everywhere.
 
+## Priority
+
+A compositor should win the CPU over the apps it draws. Started by greetd, lebedia inherits
+greetd's priority, which ananicy-cpp sets low (nice 16, idle I/O). So at start it raises its
+event loop to `[general] nice` (-11 by default) as far as `RLIMIT_NICE` allows (members of the
+usual `audio` or `realtime` groups may go to -11), with normal I/O, and its worker threads and
+the apps it launches start at nice 0. `[general] realtime = true` asks for realtime scheduling
+(SCHED_RR) instead, within `RLIMIT_RTPRIO`. With ananicy-cpp, `resources/ananicy/lebedia.rules`
+treats lebedia like niri or sway; `sudo setcap cap_sys_nice+ep` on the binary lifts the limits
+(and gets the GPU context high priority on drivers that want CAP_SYS_NICE for it, like Intel's
+xe). The log says what it got (`priority:` and `GPU context priority:`).
+
 ## IPC
 
 ```sh

@@ -52,6 +52,7 @@ impl Media {
         });
         let (commands, queue) = mpsc::channel::<MediaAction>();
         let spawned = std::thread::Builder::new().name("lebedia-media".into()).spawn(move || {
+            crate::priority::background();
             while let Ok(first) = queue.recv() {
                 let mut batch = vec![first];
                 batch.extend(queue.try_iter());

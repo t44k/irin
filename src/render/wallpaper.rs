@@ -107,6 +107,7 @@ impl Lebedia {
                 },
             );
             std::thread::spawn(move || {
+                crate::priority::background();
                 let start = std::time::Instant::now();
                 let pixels = load(&source).map_err(|err| format!("{err:#}"));
                 tracing::debug!("wallpaper for {name} prepared in {:?}", start.elapsed());

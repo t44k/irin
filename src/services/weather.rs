@@ -259,6 +259,7 @@ impl Weather {
         });
         let (jobs, queue) = mpsc::channel::<Job>();
         let spawned = std::thread::Builder::new().name("lebedia-weather".into()).spawn(move || {
+            crate::priority::background();
             while let Ok(job) = queue.recv() {
                 let done = match job {
                     Job::Forecast { place, lat, lon, units } => Done::Forecast(forecast(&place, lat, lon, units).map_err(|e| format!("{e:#}"))),

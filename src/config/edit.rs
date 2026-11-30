@@ -117,6 +117,7 @@ impl ConfigWriter {
     pub fn new() -> ConfigWriter {
         let (sender, queue) = mpsc::channel::<(PathBuf, String)>();
         let spawned = std::thread::Builder::new().name("lebedia-config".into()).spawn(move || {
+            crate::priority::background();
             let mut backed_up = false;
             while let Ok(mut job) = queue.recv() {
                 while let Ok(newer) = queue.try_recv() {

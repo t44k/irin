@@ -35,6 +35,7 @@ impl ArtCache {
         });
         let (requests, queue) = mpsc::channel::<(String, PathBuf)>();
         let spawned = std::thread::Builder::new().name("lebedia-art".into()).spawn(move || {
+            crate::priority::background();
             while let Ok((url, path)) = queue.recv() {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);

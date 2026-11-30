@@ -112,6 +112,7 @@ impl ThemeWorker {
         });
         let (requests, queue) = mpsc::channel::<Request>();
         let spawned = std::thread::Builder::new().name("lebedia-theme".into()).spawn(move || {
+            crate::priority::background();
             while let Ok(mut request) = queue.recv() {
                 // Only the newest request matters.
                 while let Ok(newer) = queue.try_recv() {

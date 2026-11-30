@@ -224,6 +224,7 @@ impl Lebedia {
         let user = self.locker.user.clone();
         let service = self.config.lock.pam_service.clone();
         let spawned = std::thread::Builder::new().name("lebedia-pam".into()).spawn(move || {
+            crate::priority::background();
             let conversation = Conversation { user: user.clone(), password };
             let ok = pam_client::Context::new(&service, Some(&user), conversation)
                 .and_then(|mut context| context.authenticate(Flag::NONE))

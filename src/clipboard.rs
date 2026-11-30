@@ -295,6 +295,7 @@ pub struct Thumb {
 /// Decodes a picture into a preview, and saves it as a PNG with `save`, off the event loop.
 fn picture_worker(tx: channel::Sender<Thumb>, id: u64, mime: String, data: Arc<[u8]>, save: bool) {
     let spawned = std::thread::Builder::new().name("lebedia-clip-picture".into()).spawn(move || {
+        crate::priority::background();
         let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(&*data)).with_guessed_format() else { return };
         let mut limits = image::Limits::default();
         limits.max_alloc = Some(512 << 20);
@@ -584,6 +585,7 @@ impl Lebedia {
         tracing::debug!("clipboard: copy {} read as {mime}", payload.id);
         let Some(data) = payload.get(mime).cloned() else { return };
         let spawned = std::thread::Builder::new().name("lebedia-paste".into()).spawn(move || {
+            crate::priority::background();
             let _ = std::fs::File::from(fd).write_all(&data);
         });
         if let Err(err) = spawned {
