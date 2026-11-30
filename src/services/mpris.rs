@@ -2,10 +2,11 @@
 //! once a second while someone looks; MPRIS doesn't signal it).
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::Context;
-use futures_lite::{FutureExt, StreamExt};
+use futures_lite::FutureExt;
 use smithay::reexports::calloop::channel;
 use zbus::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::InterfaceName;
@@ -13,7 +14,7 @@ use zbus::zvariant::{ObjectPath, Value};
 
 use super::props::{self, Props};
 use super::state::{PlaybackStatus, PlayerState};
-use super::ServiceEvent;
+use super::{Changes, ServiceEvent};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -108,16 +109,15 @@ pub async fn run(
     connection: zbus::Connection,
     events: channel::Sender<ServiceEvent>,
     requests: async_channel::Receiver<MediaCmd>,
+    ex: Rc<async_executor::LocalExecutor<'static>>,
 ) -> anyhow::Result<()> {
     let dbus = DBusProxy::new(&connection).await?;
-    let mut owners = dbus.receive_name_owner_changed().await?;
+    let owners = Changes::new(&ex, dbus.receive_name_owner_changed().await?);
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .path(PATH)?
         .build();
-    let mut changes = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-    let mut buses: Vec<String> =
-        dbus.list_names().await?.into_iter().map(|n| n.to_string()).filter(|n| n.starts_with(PREFIX)).collect();
+    let changes = Changes::new(&ex, zbus::MessageStream::for_match_rule(rule, &connection, None).await?);
     let mut polling = false;
 
     enum Next {
@@ -127,9 +127,13 @@ pub async fn run(
         Request(Option<MediaCmd>),
     }
     loop {
+        let mut buses: Vec<String> =
+            dbus.list_names().await?.into_iter().map(|n| n.to_string()).filter(|n| n.starts_with(PREFIX)).collect();
+        // In a steady order, so the media page doesn't reshuffle.
+        buses.sort();
         let mut players = Vec::new();
-        for bus in &buses {
-            match read(&connection, bus).await {
+        for bus in buses {
+            match read(&connection, &bus).await {
                 Ok(player) => players.push(player),
                 Err(err) => tracing::debug!("mpris {bus}: {err:#}"),
             }
@@ -137,32 +141,9 @@ pub async fn run(
         let playing = players.iter().any(|p| p.status == PlaybackStatus::Playing);
         events.send(ServiceEvent::Players(players)).context("lebedia is gone")?;
 
-        let owner = async {
-            match owners.next().await {
-                Some(signal) => {
-                    if let Ok(args) = signal.args()
-                        && args.name().starts_with(PREFIX)
-                    {
-                        let name = args.name().to_string();
-                        buses.retain(|b| *b != name);
-                        if args.new_owner().is_some() {
-                            buses.push(name);
-                        }
-                    }
-                    Next::Changed
-                }
-                None => Next::Gone,
-            }
-        };
-        let change = async {
-            match changes.next().await {
-                Some(_) => {
-                    async_io::Timer::after(Duration::from_millis(150)).await;
-                    Next::Changed
-                }
-                None => Next::Gone,
-            }
-        };
+        // Any name coming or going: the players are listed again.
+        let owner = async { if owners.next(Duration::ZERO).await { Next::Changed } else { Next::Gone } };
+        let change = async { if changes.next(Duration::from_millis(150)).await { Next::Changed } else { Next::Gone } };
         let tick = async {
             if polling && playing {
                 async_io::Timer::after(Duration::from_secs(1)).await;

@@ -10,10 +10,11 @@
 //! password, usually) the half-made profile is deleted again, as nmcli does.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use futures_lite::{FutureExt, StreamExt};
+use futures_lite::FutureExt;
 use smithay::reexports::calloop::channel;
 use zbus::fdo::PropertiesProxy;
 use zbus::names::InterfaceName;
@@ -21,7 +22,7 @@ use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 use super::props::{self, Props};
 use super::state::{Network, SavedNetwork, Security, WifiState};
-use super::ServiceEvent;
+use super::{Changes, ServiceEvent};
 use crate::secret::Secret;
 
 const SERVICE: &str = "org.freedesktop.NetworkManager";
@@ -297,13 +298,14 @@ pub async fn run(
     connection: zbus::Connection,
     events: channel::Sender<ServiceEvent>,
     requests: async_channel::Receiver<WifiCmd>,
+    ex: Rc<async_executor::LocalExecutor<'static>>,
 ) -> anyhow::Result<()> {
     let root = PropertiesProxy::builder(&connection).destination(SERVICE)?.path(ROOT)?.build().await?;
     let nm = Nm { connection: &connection, root };
     let device = nm.wifi_device().await?;
-    let mut root_changes = nm.root.receive_properties_changed().await?;
-    let mut device_changes = match &device {
-        Some(device) => Some(nm.props(device.as_str()).await?.receive_properties_changed().await?),
+    let root_changes = Changes::new(&ex, nm.root.receive_properties_changed().await?);
+    let device_changes = match &device {
+        Some(device) => Some(Changes::new(&ex, nm.props(device.as_str()).await?.receive_properties_changed().await?)),
         None => None,
     };
     // Everything NetworkManager changes (access points too), only listened to while shown.
@@ -313,7 +315,7 @@ pub async fn run(
         .interface("org.freedesktop.DBus.Properties")?
         .member("PropertiesChanged")?
         .build();
-    let mut everything: Option<zbus::MessageStream> = None;
+    let mut everything: Option<Changes> = None;
     let mut visible = false;
     let mut last_request: Option<Instant> = None;
     let mut scan: Option<Scan> = None;
@@ -374,11 +376,11 @@ pub async fn run(
         state.scanning = scan.is_some();
         events.send(ServiceEvent::Wifi(state)).context("lebedia is gone")?;
 
-        let changed_root = async { if root_changes.next().await.is_some() { Next::Changed } else { Next::Gone } };
+        let changed_root = async { if root_changes.next(Duration::ZERO).await { Next::Changed } else { Next::Gone } };
         let changed_device = async {
-            match &mut device_changes {
-                Some(stream) => {
-                    if stream.next().await.is_some() {
+            match &device_changes {
+                Some(changes) => {
+                    if changes.next(Duration::ZERO).await {
                         Next::Changed
                     } else {
                         Next::Gone
@@ -388,12 +390,14 @@ pub async fn run(
             }
         };
         let changed_any = async {
-            match &mut everything {
-                Some(stream) => {
-                    stream.next().await;
-                    // Access points report often; let a burst settle.
-                    async_io::Timer::after(Duration::from_millis(700)).await;
-                    Next::Changed
+            match &everything {
+                // Access points report often; let a burst settle.
+                Some(changes) => {
+                    if changes.next(Duration::from_millis(700)).await {
+                        Next::Changed
+                    } else {
+                        Next::Gone
+                    }
                 }
                 None => std::future::pending().await,
             }
@@ -432,7 +436,11 @@ pub async fn run(
                     match cmd {
                         WifiCmd::Visible(shown) => {
                             visible = shown;
-                            everything = if shown { Some(zbus::MessageStream::for_match_rule(rule.clone(), &connection, None).await?) } else { None };
+                            everything = if shown {
+                                Some(Changes::new(&ex, zbus::MessageStream::for_match_rule(rule.clone(), &connection, None).await?))
+                            } else {
+                                None
+                            };
                             if shown {
                                 scan_now = true;
                                 saved = None;

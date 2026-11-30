@@ -25,7 +25,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 
 use super::props::{self, Props};
 use super::state::{AgentRequest, AgentRequestKind, BluetoothDevice, BluetoothState};
-use super::ServiceEvent;
+use super::{Changes, ServiceEvent};
 use crate::secret::Secret;
 
 const SERVICE: &str = "org.bluez";
@@ -387,7 +387,7 @@ pub async fn run(
     let owner = dbus.get_name_owner(SERVICE.try_into()?).await.context("BlueZ isn't running")?;
     let mut restarts = dbus.receive_name_owner_changed_with_args(&[(0, SERVICE)]).await?;
     let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).sender(SERVICE)?.build();
-    let mut changes = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+    let changes = Changes::new(&spawner, zbus::MessageStream::for_match_rule(rule, &connection, None).await?);
 
     let (agent_tx, agent_rx) = async_channel::unbounded::<AgentEvent>();
     let agent = Agent { events: agent_tx, bluez: Arc::new(Mutex::new(Some(owner))) };
@@ -451,16 +451,8 @@ pub async fn run(
         state.request = request.clone();
         events.send(ServiceEvent::Bluetooth(state.clone())).context("lebedia is gone")?;
 
-        let changed = async {
-            match changes.next().await {
-                Some(_) => {
-                    // Devices report in bursts (RSSI while discovering); let them settle.
-                    async_io::Timer::after(Duration::from_millis(500)).await;
-                    Next::Changed
-                }
-                None => Next::Gone,
-            }
-        };
+        // Devices report in bursts (RSSI while discovering); let them settle.
+        let changed = async { if changes.next(Duration::from_millis(500)).await { Next::Changed } else { Next::Gone } };
         let restarted = async {
             restarts.next().await;
             Next::Restarted

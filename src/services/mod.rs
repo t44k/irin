@@ -228,9 +228,11 @@ async fn run_dbus(
                     }))
                     .detach();
                 }
-                let events = events.clone();
-                ex.spawn(supervise("mpris", events.clone(), move || mpris::run(session.clone(), events.clone(), media_rx.clone())))
-                    .detach();
+                let (events, spawner) = (events.clone(), ex.clone());
+                ex.spawn(supervise("mpris", events.clone(), move || {
+                    mpris::run(session.clone(), events.clone(), media_rx.clone(), spawner.clone())
+                }))
+                .detach();
             }
             Err(err) => {
                 let _ = events.send(ServiceEvent::Down { service: "mpris", reason: format!("no session bus: {err}") });
@@ -246,9 +248,11 @@ async fn run_dbus(
             .detach();
         }
         {
-            let (system, events) = (system.clone(), events.clone());
-            ex.spawn(supervise("networkmanager", events.clone(), move || nm::run(system.clone(), events.clone(), wifi_rx.clone())))
-                .detach();
+            let (system, events, spawner) = (system.clone(), events.clone(), ex.clone());
+            ex.spawn(supervise("networkmanager", events.clone(), move || {
+                nm::run(system.clone(), events.clone(), wifi_rx.clone(), spawner.clone())
+            }))
+            .detach();
         }
         {
             let (system, events) = (system.clone(), events.clone());
@@ -333,6 +337,44 @@ where
         }
         async_io::Timer::after(delay).await;
         delay = (delay * 2).min(Duration::from_secs(60));
+    }
+}
+
+/// A signal stream read as the signals come, for a service that only needs to know that something
+/// changed. zbus stops reading a connection, method replies included, while any of its streams
+/// has 64 messages waiting; a service that read its streams only between calls would wait
+/// forever on a reply after a burst (NetworkManager's after a resume, BlueZ's while discovering),
+/// and every other service on that bus with it. Dropping it stops the reading.
+pub(crate) struct Changes {
+    flag: async_channel::Receiver<()>,
+    _reader: async_executor::Task<()>,
+}
+
+impl Changes {
+    pub fn new<S>(ex: &async_executor::LocalExecutor<'static>, mut stream: S) -> Changes
+    where
+        S: futures_lite::Stream + Unpin + 'static,
+    {
+        let (tx, flag) = async_channel::bounded(1);
+        let reader = ex.spawn(async move {
+            while futures_lite::StreamExt::next(&mut stream).await.is_some() {
+                let _ = tx.try_send(());
+            }
+        });
+        Changes { flag, _reader: reader }
+    }
+
+    /// Waits for a change since the last call, and `settle` longer for the rest of its burst.
+    /// `false` once the stream has ended.
+    pub async fn next(&self, settle: Duration) -> bool {
+        if self.flag.recv().await.is_err() {
+            return false;
+        }
+        if !settle.is_zero() {
+            async_io::Timer::after(settle).await;
+            let _ = self.flag.try_recv();
+        }
+        true
     }
 }
 
