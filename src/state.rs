@@ -252,6 +252,8 @@ impl State {
         self.output_management_refresh(false);
         self.apply_pending_focus();
         self.apply_pending_warp();
+        // Input queued during this dispatch goes out now, not after the render.
+        let _ = self.lebedia.display_handle.flush_clients();
         self.redraw_queued_outputs();
         if let Err(err) = self.lebedia.display_handle.flush_clients() {
             warn!("error flushing clients: {err}");
