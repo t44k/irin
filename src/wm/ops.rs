@@ -17,7 +17,7 @@ use super::{
     FrameClock, MapTarget, Mapped, OutputState, RedrawState, WindowId, Workspace, WorkspaceId,
     WorkspaceKind, output_geometry,
 };
-use crate::config::RuleWorkspace;
+use crate::config::{RuleLength, RuleWorkspace};
 use crate::config::action::{Direction, OutputTarget, WorkspaceTarget};
 use crate::layout::pin::{self, SizeHints};
 use crate::layout::set::Strip;
@@ -518,6 +518,14 @@ impl Lebedia {
                 }
             },
         };
+        // Sizes in percent are of the output's usable area.
+        let area = self
+            .workspace_output(workspace)
+            .or_else(|| self.active_output())
+            .and_then(|o| self.output_state(&o))
+            .map(|o| o.work_area.size)
+            .unwrap_or_default();
+        let size = size.map(|[w, h]: [RuleLength; 2]| [w.resolve(area.w), h.resolve(area.h)]);
         MapTarget { workspace, floating, fullscreen, silent, size, new_set, pinned }
     }
 

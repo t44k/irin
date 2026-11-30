@@ -359,6 +359,12 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # workspace = "special"
 # silent = true
 
+# Float a window at a share of the output, centred (or in pixels: size = [1100, 760]).
+# [[window_rule]]
+# app_id = "^org\\.pulseaudio\\.pavucontrol$"
+# floating = true
+# size = ["65%", "70%"]
+
 # Show a window in every set: tiled, in a band of the stage the sets leave free; floating if it
 # floats (picture-in-picture windows are pinned like that by default; `pin = false` stops it).
 # [[window_rule]]

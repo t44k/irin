@@ -890,13 +890,57 @@ pub struct WindowRuleConfig {
     pub workspace: Option<String>,
     pub silent: bool,
     pub floating: Option<bool>,
-    pub size: Option<[i32; 2]>,
+    /// A floating window's size: logical pixels (`[900, 600]`) or shares of the output
+    /// (`["65%", "70%"]`).
+    pub size: Option<[RuleLength; 2]>,
     pub fullscreen: Option<bool>,
     /// Open in a set of its own instead of joining the current one.
     pub new_set: bool,
     /// Show it in every set and workspace of its output: floating above them if it floats
     /// (picture-in-picture windows do by default), else tiled in a band the sets leave free.
     pub pin: Option<bool>,
+}
+
+/// A window rule's width or height: logical pixels (`900`) or a share of the output (`"65%"`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "RawLength")]
+pub enum RuleLength {
+    Px(i32),
+    Percent(f64),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawLength {
+    Px(i32),
+    Text(String),
+}
+
+impl TryFrom<RawLength> for RuleLength {
+    type Error = String;
+
+    fn try_from(raw: RawLength) -> Result<Self, String> {
+        match raw {
+            RawLength::Px(px) => Ok(RuleLength::Px(px)),
+            RawLength::Text(text) => text
+                .trim()
+                .strip_suffix('%')
+                .and_then(|n| n.trim().parse::<f64>().ok())
+                .filter(|p| *p > 0.0 && *p <= 100.0)
+                .map(RuleLength::Percent)
+                .ok_or_else(|| format!("`{text}`: a size is pixels, or a percentage like \"65%\"")),
+        }
+    }
+}
+
+impl RuleLength {
+    /// In logical pixels; a percentage is of `full`.
+    pub fn resolve(self, full: i32) -> i32 {
+        match self {
+            RuleLength::Px(px) => px,
+            RuleLength::Percent(p) => (f64::from(full) * p / 100.0).round() as i32,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -912,7 +956,7 @@ pub struct WindowRule {
     pub workspace: Option<RuleWorkspace>,
     pub silent: bool,
     pub floating: Option<bool>,
-    pub size: Option<[i32; 2]>,
+    pub size: Option<[RuleLength; 2]>,
     pub fullscreen: Option<bool>,
     pub new_set: bool,
     pub pin: Option<bool>,
@@ -1191,6 +1235,10 @@ mod tests {
             [[window_rule]]
             title = "^Picture in picture$"
             pin = false
+            [[window_rule]]
+            app_id = "^tui\\."
+            floating = true
+            size = ["65%", 700]
             "##,
             None,
         )
@@ -1202,6 +1250,11 @@ mod tests {
         assert!(!rule.matches("slacker", ""));
         assert_eq!(rule.workspace, Some(RuleWorkspace::Special("special".into())));
         assert_eq!((rule.pin, config.compiled.rules[1].pin), (None, Some(false)));
+        let [w, h] = config.compiled.rules[2].size.unwrap();
+        assert_eq!((w, h), (RuleLength::Percent(65.0), RuleLength::Px(700)));
+        assert_eq!((w.resolve(1728), h.resolve(1080)), (1123, 700));
+        assert!(Config::parse("[[window_rule]]\nsize = [\"wide\", 700]\n", None).is_err());
+        assert!(Config::parse("[[window_rule]]\nsize = [\"150%\", 700]\n", None).is_err());
     }
 
     #[test]
