@@ -59,12 +59,17 @@ pub struct StripLayout {
 /// their projected height is `natural·cos(θ)`, with `θ = min(k·d, max_tilt)` for distance `d`.
 /// A binary search picks the smallest common growth rate `k` for which the whole stack fits; the
 /// stack is then centred vertically in the column.
+///
+/// The first `pinned` slots (boards pinned to every workspace) sit upright at the top in their
+/// natural height (shrunk together when they would take more than 60% of the column); the rest
+/// fit below them as above.
 pub fn strip_layout(
     work: Rectangle<f64, Logical>,
     n: usize,
     current: usize,
     p: &StageParams,
     top_reserved: f64,
+    pinned: usize,
 ) -> StripLayout {
     let n = n.max(1);
     let strip_w = p.column.unwrap_or_else(|| (work.size.w * p.strip_width).round()).min(work.size.w);
@@ -80,6 +85,31 @@ pub fn strip_layout(
 
     let slot_w = (strip_w - 2.0 * p.strip_margin).max(1.0);
     let natural_ideal = if p.square { slot_w } else { slot_w * stage.size.h / stage.size.w };
+    let x = column.loc.x + p.strip_margin;
+    let pinned = pinned.min(n);
+    let mut slots = Vec::with_capacity(n);
+    let mut rest = column;
+    if pinned > 0 {
+        let share = (column.size.h - 2.0 * p.strip_margin).max(1.0) * 0.6;
+        let h = natural_ideal.min((share - p.thumb_spacing * (pinned - 1) as f64) / pinned as f64).max(10.0);
+        let mut y = column.loc.y + p.strip_margin;
+        for _ in 0..pinned {
+            slots.push(Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: 0.0 });
+            y += h + p.thumb_spacing;
+        }
+        // The rest of the column: its first slot a gap below the last pinned one.
+        let top = y - p.strip_margin;
+        rest = Rectangle::new((column.loc.x, top).into(), (column.size.w, (column.loc.y + column.size.h - top).max(1.0)).into());
+    }
+    if n > pinned {
+        slots.extend(stack(rest, n - pinned, current.saturating_sub(pinned), p, x, slot_w, natural_ideal));
+    }
+    StripLayout { stage, column, slots }
+}
+
+/// `n` slots anchored on `current`, fitted into `column` with the cover-flow tilt and centred in
+/// it.
+fn stack(column: Rectangle<f64, Logical>, n: usize, current: usize, p: &StageParams, x: f64, slot_w: f64, natural_ideal: f64) -> Vec<Slot> {
     let budget = (column.size.h - 2.0 * p.strip_margin).max(1.0);
 
     // Cap the anchor height so the stack still fits with every other slot at max tilt.
@@ -118,7 +148,6 @@ pub fn strip_layout(
         k = hi;
     }
 
-    let x = column.loc.x + p.strip_margin;
     let mut slots = vec![
         Slot { rect: Rectangle::new((x, 0.0).into(), (slot_w, natural).into()), tilt: 0.0 };
         n
@@ -152,8 +181,7 @@ pub fn strip_layout(
     for slot in &mut slots {
         slot.rect.loc.y += shift;
     }
-
-    StripLayout { stage, column, slots }
+    slots
 }
 
 /// Largest box with the aspect ratio of `size` centred in `slot` (`fitInto()` in main.cpp).
@@ -199,8 +227,26 @@ mod tests {
     }
 
     #[test]
+    fn pinned_boards_stay_upright_on_top() {
+        let p = params();
+        let layout = strip_layout(work(), 12, 6, &p, 72.0, 2);
+        assert_eq!(layout.slots.len(), 12);
+        assert_eq!((layout.slots[0].tilt, layout.slots[1].tilt), (0.0, 0.0));
+        assert_eq!(layout.slots[0].rect.loc.y, 72.0 + p.strip_margin);
+        assert_eq!(layout.slots[1].rect.loc.y, layout.slots[0].rect.loc.y + layout.slots[0].rect.size.h + p.thumb_spacing);
+        // The others fit below them, tilting as they must.
+        let below = layout.slots[1].rect.loc.y + layout.slots[1].rect.size.h;
+        for slot in &layout.slots[2..] {
+            assert!(slot.rect.loc.y >= below + p.thumb_spacing - 1e-6);
+            assert!(slot.rect.loc.y + slot.rect.size.h <= 1080.0 - p.strip_margin + 1e-6);
+        }
+        assert_eq!(layout.slots[6].tilt, 0.0, "the current board is upright");
+        assert!(layout.slots[11].tilt > 0.0 || layout.slots[11].tilt < 0.0);
+    }
+
+    #[test]
     fn one_set_still_gets_a_strip() {
-        let layout = strip_layout(work(), 1, 0, &params(), 0.0);
+        let layout = strip_layout(work(), 1, 0, &params(), 0.0, 0);
         assert_eq!(layout.slots.len(), 1);
         assert_eq!(layout.stage.loc.x, (1728.0f64 * 0.18).round());
         assert_eq!(layout.slots[0].tilt, 0.0);
@@ -209,7 +255,7 @@ mod tests {
     #[test]
     fn the_reserved_band_stays_free() {
         let p = params();
-        let layout = strip_layout(work(), 12, 3, &p, 90.0);
+        let layout = strip_layout(work(), 12, 3, &p, 90.0, 0);
         assert_eq!(layout.column.loc.y, 90.0);
         assert_eq!(layout.stage.loc.y, 0.0, "the stage keeps the full height");
         for slot in &layout.slots {
@@ -223,7 +269,7 @@ mod tests {
         let w = work();
         for n in 1..=40 {
             for current in [0, n / 2, n - 1] {
-                let layout = strip_layout(w, n, current, &p, 72.0);
+                let layout = strip_layout(w, n, current, &p, 72.0, 0);
                 let col = layout.column;
                 assert_eq!(layout.slots.len(), n);
                 let top = layout.slots.iter().map(|s| s.rect.loc.y).fold(f64::MAX, f64::min);
@@ -241,7 +287,7 @@ mod tests {
     #[test]
     fn anchor_is_upright_and_tilt_grows_with_distance() {
         let p = params();
-        let layout = strip_layout(work(), 12, 5, &p, 0.0);
+        let layout = strip_layout(work(), 12, 5, &p, 0.0, 0);
         assert_eq!(layout.slots[5].tilt, 0.0);
         for d in 1..=5 {
             let above = layout.slots[5 - d].tilt;
@@ -258,7 +304,7 @@ mod tests {
 
     #[test]
     fn few_sets_stay_upright_with_the_stage_aspect() {
-        let layout = strip_layout(work(), 3, 1, &params(), 0.0);
+        let layout = strip_layout(work(), 3, 1, &params(), 0.0, 0);
         assert!(layout.slots.iter().all(|s| s.tilt == 0.0));
         let s = layout.slots[1].rect;
         let stage_ratio = layout.stage.size.w / layout.stage.size.h;

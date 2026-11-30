@@ -57,8 +57,8 @@ on first start. Changes apply on save; `lebedia validate` checks a file. Binds t
 string or `{ action, repeat, locked }`, and `Mod` stands for `general.mod`.
 
 Actions:
-- **Boards:** `board <next|prev|toggle-last|select N>` (N past the end picks the empty
-  board), `move-to-board <N|next|prev|new> [silent]`, `board-move <up|down>`. The old names
+- **Boards:** `board <next|prev|toggle-last|select N|pin|unpin|toggle-pin>` (N past the end
+  picks the empty board; N counts pinned boards first), `move-to-board <N|next|prev|new> [silent]`, `board-move <up|down>`. The old names
   (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
 - **Tiles of the current board:** `focus <dir|next|prev>` (past the edge, focus moves to the next
   output), `focus-or-board <up|down>` (past the edge, the board above or below, entered at the
@@ -125,6 +125,13 @@ the band; `move` takes it across to the other side, or along the band to its end
 onto that edge. Maximized windows stop at the band; fullscreen ones cover it. A floating window
 floats where it is, above every board. `pin` again, `toggle-floating`, or moving the window to a
 board or workspace puts it back onto the current board.
+
+`board toggle-pin` (Mod+Shift+P) pins a whole board: it leads every workspace's rail, upright,
+with the other boards fitting (and tilting) below it. It lives in one workspace at a time;
+bringing it up from another workspace's rail brings it, and its windows, over there. A pinned
+board that empties is unpinned. Pinned windows and the windows of pinned boards have borders of
+their own (`[decoration] pinned_active_border` / `pinned_inactive_border`, the theme's tertiary
+colours by default).
 
 Picture-in-picture windows (Chromium's and Firefox's) are pinned floating in the bottom right
 corner, without taking the focus. A window rule's `pin = true` pins a window as it opens (in a

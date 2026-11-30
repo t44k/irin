@@ -72,8 +72,10 @@ pub enum StageCmd {
     CycleNext,
     CyclePrev,
     ToggleLast,
-    /// 1-based position in the strip.
+    /// 1-based position in the rail (pinned boards first).
     Select(usize),
+    /// Pins the board up to every workspace's rail, unpins it, or (`None`) toggles.
+    Pin(Option<bool>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,7 +431,10 @@ impl Action {
                     }
                     StageCmd::Select(n)
                 }
-                other => bail!("unknown `{verb}` command `{other}` (next, prev, toggle-last, select N)"),
+                "pin" => StageCmd::Pin(Some(true)),
+                "unpin" => StageCmd::Pin(Some(false)),
+                "toggle-pin" => StageCmd::Pin(None),
+                other => bail!("unknown `{verb}` command `{other}` (next, prev, toggle-last, select N, pin, unpin, toggle-pin)"),
             }),
             "fullscreen" => {
                 no_args()?;
@@ -681,6 +686,7 @@ mod tests {
         assert_eq!(Action::parse("focus-or-set down").unwrap(), Action::FocusOrSet(Direction::Down));
         assert_eq!(Action::parse("clipboard pick").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Toggle)));
         assert_eq!(Action::parse("rail cycle").unwrap(), Action::Rail(None));
+        assert_eq!(Action::parse("board toggle-pin").unwrap(), Action::Stage(StageCmd::Pin(None)));
         assert_eq!(Action::parse("island compact").unwrap(), Action::Rail(Some(crate::config::RailMode::Compact)));
         assert!(Action::parse("rail sideways").is_err());
         // The board vocabulary, with the old names still understood.

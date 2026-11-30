@@ -1,6 +1,7 @@
 //! The window-management model: windows, workspaces and per-output state.
 
 pub mod ops;
+pub mod boards;
 pub mod placing;
 pub mod rail;
 mod sets;
@@ -104,6 +105,8 @@ pub struct Workspace {
     /// Results of the last arrange, in global logical coordinates.
     pub placements: Vec<Placement>,
     pub slots: Vec<SlotView>,
+    /// Pinned boards living in other workspaces, as this rail shows them.
+    pub ghosts: Vec<boards::GhostView>,
     pub titlebars: Vec<TitlebarView>,
     pub stage: Rect,
     /// The part of the stage the sets tile: all of it but the pinned tiles' bands.

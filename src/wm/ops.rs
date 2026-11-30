@@ -249,6 +249,7 @@ impl Lebedia {
             has_strip,
             placements: Vec::new(),
             slots: Vec::new(),
+            ghosts: Vec::new(),
             titlebars: Vec::new(),
             stage: Rectangle::default(),
             tiling_area: Rectangle::default(),
@@ -1026,20 +1027,22 @@ impl Lebedia {
     /// copy under its menubar, slots that would be under it move down out of its way.
     pub fn strip_geometry(&self, ws: WorkspaceId, output: &Output) -> StripLayout {
         let area = self.workspace_area(ws, output);
-        let Some(workspace) = self.workspace(ws).filter(|w| w.has_strip) else {
+        if !self.workspace(ws).is_some_and(|w| w.has_strip) {
             return StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() };
-        };
+        }
         // A hidden rail leaves the whole area to the canvas (it peeks out as an overlay).
         let Some(params) = self.rail_params(output) else {
             return StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() };
         };
-        let (sets, current) = (workspace.strip.sets.len(), workspace.strip.current);
+        let entries = self.rail_entries(ws);
+        let (boards, current) = (entries.len(), self.rail_current(ws, &entries));
+        let pinned = entries.iter().filter(|e| e.pinned).count();
         let reserved = self.strip_top_reserved(output);
-        let layout = strip_layout(area, sets, current, &params, reserved);
+        let layout = strip_layout(area, boards, current, &params, reserved, pinned);
         let band = if self.config.menu.enabled { self.clip_band(output) } else { 0.0 };
         let top = layout.slots.iter().map(|s| s.rect.loc.y).fold(f64::INFINITY, f64::min);
         if band > 0.0 && top < area.loc.y + reserved + band + params.strip_margin {
-            return strip_layout(area, sets, current, &params, reserved + band);
+            return strip_layout(area, boards, current, &params, reserved + band, pinned);
         }
         layout
     }
@@ -1087,23 +1090,33 @@ impl Lebedia {
 
         let mut tiled = Vec::new();
         let mut floating = Vec::new();
-        let mut slots = Vec::new();
         let mut titlebars = Vec::new();
+        // The rail: pinned boards first (some of them maybe living in other workspaces), then
+        // this workspace's others.
+        let entries = self.rail_entries(ws);
+        let ghosts = self.ghost_views(ws, tiling_area, stage);
+        let mut slots = Vec::new();
+        for (position, entry) in entries.iter().enumerate() {
+            let Some(slot) = geometry.slots.get(position) else { continue };
+            let ghost = (entry.owner != ws).then_some(entry.owner);
+            let Some(set) = self.workspace(entry.owner).and_then(|w| w.strip.sets.get(entry.index)) else { continue };
+            slots.push(SlotView {
+                set: entry.set,
+                index: position,
+                slot: slot.rect,
+                tilt: slot.tilt,
+                current: ghost.is_none() && entry.index == workspace.strip.current,
+                empty: set.is_empty(),
+                pinned: entry.pinned,
+                ghost,
+            });
+        }
         for (index, set) in workspace.strip.sets.iter().enumerate() {
             let current = index == workspace.strip.current;
-            if let Some(slot) = geometry.slots.get(index).copied() {
-                slots.push(SlotView {
-                    set: set.id,
-                    index,
-                    slot: slot.rect,
-                    tilt: slot.tilt,
-                    current,
-                    empty: set.is_empty(),
-                });
-            }
             // Where a window of this set shows up: live on the stage for the current set, and
             // mirrored into the set's slot.
-            let slot = view_slots.get(index).copied();
+            let position = entries.iter().position(|e| e.owner == ws && e.index == index);
+            let slot = position.and_then(|p| view_slots.get(p)).copied();
             let visual = |rect: Rect, full: bool| {
                 let strip = slot.map(|s| {
                     let plane = thumbnail_box(s.rect, s.tilt, stage.size);
@@ -1211,6 +1224,7 @@ impl Lebedia {
         if let Some(w) = self.workspace_mut(ws) {
             w.placements = placements;
             w.slots = slots;
+            w.ghosts = ghosts;
             w.titlebars = titlebars;
             w.stage = stage;
             w.tiling_area = tiling_area;

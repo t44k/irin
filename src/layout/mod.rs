@@ -77,11 +77,16 @@ impl Placement {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlotView {
     pub set: SetId,
+    /// Its place in the rail (pinned boards first).
     pub index: usize,
     pub slot: Rect,
     pub tilt: f64,
     pub current: bool,
     pub empty: bool,
+    /// Pinned to every workspace.
+    pub pinned: bool,
+    /// A pinned board living in this other workspace.
+    pub ghost: Option<crate::wm::WorkspaceId>,
 }
 
 /// The tab bar of a grouped tile on the stage.

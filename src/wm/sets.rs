@@ -16,7 +16,7 @@ impl Lebedia {
     }
 
     /// Re-arranges `ws` and focuses what its staged set remembers.
-    fn after_set_change(&mut self, ws: WorkspaceId) {
+    pub(super) fn after_set_change(&mut self, ws: WorkspaceId) {
         self.arrange_workspace(ws);
         match self.workspace(ws).and_then(remembered_focus) {
             Some(id) => self.focus_window(id),
@@ -34,12 +34,20 @@ impl Lebedia {
 
     pub fn stage_cmd(&mut self, cmd: StageCmd) {
         let Some(ws) = self.action_workspace() else { return };
+        match cmd {
+            StageCmd::Select(n) => {
+                self.select_rail_entry(ws, n - 1);
+                return;
+            }
+            StageCmd::Pin(pin) => return self.pin_board(pin),
+            _ => {}
+        }
         let Some(workspace) = self.workspace_mut(ws) else { return };
         let changed = match cmd {
             StageCmd::CycleNext => workspace.strip.cycle(true),
             StageCmd::CyclePrev => workspace.strip.cycle(false),
             StageCmd::ToggleLast => workspace.strip.toggle_last(),
-            StageCmd::Select(n) => workspace.strip.select(n - 1),
+            StageCmd::Select(_) | StageCmd::Pin(_) => false,
         };
         if changed {
             self.after_set_change(ws);
@@ -47,12 +55,15 @@ impl Lebedia {
     }
 
     /// Stages the set at `index` of a workspace's strip (a click on its slot).
-    pub fn select_set(&mut self, ws: WorkspaceId, index: usize) {
+    /// A click on the board at `position` in `ws`'s rail (on its window `window`, if any): brings
+    /// it up, bringing a pinned board over first.
+    pub fn select_set(&mut self, ws: WorkspaceId, position: usize, window: Option<WindowId>) {
         if let Some(output) = self.showing_output(ws) {
             self.focused_output = Some(output);
         }
-        if self.workspace_mut(ws).is_some_and(|w| w.strip.select(index)) {
-            self.after_set_change(ws);
+        self.select_rail_entry(ws, position);
+        if let Some(id) = window.filter(|id| self.window(*id).is_some_and(|w| w.workspace == ws)) {
+            self.focus_window(id);
         }
     }
 
@@ -357,13 +368,21 @@ impl Lebedia {
         self.unpin(id);
         let Some(mapped) = self.window(id) else { return };
         let (ws, floating) = (mapped.workspace, mapped.floating);
+        // By its place in the rail; a pinned board elsewhere comes over first.
+        let chosen = match target {
+            SetTarget::Index(n) => match self.rail_entry_index(ws, n - 1) {
+                Some(index) => Some(index),
+                None => return,
+            },
+            _ => None,
+        };
         let Some(workspace) = self.workspace_mut(ws) else { return };
         let stage = workspace.tiling_area;
         let strip = &mut workspace.strip;
         let Some(from) = strip.set_of_window(id) else { return };
         let last = strip.sets.len() - 1;
         let to = match target {
-            SetTarget::Index(n) => (n - 1).min(last),
+            SetTarget::Index(_) => chosen.unwrap_or(last),
             SetTarget::Next => (from + 1).min(last),
             SetTarget::Prev if from > 0 => from - 1,
             SetTarget::Prev => return,

@@ -493,9 +493,11 @@ impl State {
 
             match hit {
                 PointerHit::Slot { workspace, index, window } => {
+                    // A board's window (a ghost's comes over with its board), or the board.
+                    let ghost = self.lebedia.workspace(workspace).and_then(|w| w.slots.iter().find(|s| s.index == index)).is_some_and(|s| s.ghost.is_some());
                     match window {
-                        Some(id) => self.lebedia.focus_window(id),
-                        None => self.lebedia.select_set(workspace, index),
+                        Some(id) if !ghost => self.lebedia.focus_window(id),
+                        _ => self.lebedia.select_set(workspace, index, window),
                     }
                     self.lebedia.swallowed_button = Some(button);
                     self.apply_pending_focus();

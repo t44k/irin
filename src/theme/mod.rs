@@ -262,6 +262,9 @@ pub struct Colors {
     pub warning: Color,
     /// Special workspaces ("S").
     pub special: Color,
+    /// Borders of pinned windows and boards, focused and not.
+    pub pinned: Color,
+    pub pinned_inactive: Color,
 }
 
 /// The palette plus the resolved colors; `generation` changes whenever either does, for cache keys.
@@ -307,6 +310,8 @@ pub fn resolve(palette: &Palette, config: &Config) -> Colors {
         titlebar: pick(ui.titlebar, palette.get(Role::SurfaceContainerHigh)),
         warning: pick(ui.warning, palette.get(Role::Error)),
         special: pick(ui.special, palette.get(Role::Tertiary)),
+        pinned: pick(deco.pinned_active_border, palette.get(Role::Tertiary)),
+        pinned_inactive: pick(deco.pinned_inactive_border, palette.get(Role::TertiaryContainer)),
     }
 }
 

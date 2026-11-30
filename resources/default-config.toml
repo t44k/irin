@@ -94,6 +94,9 @@ titlebar_height = 28
 border_width = 2
 # active_border = "primary"
 # inactive_border = "outline_variant"
+# Pinned windows, and the windows (and rail slots) of pinned boards:
+# pinned_active_border = "tertiary"
+# pinned_inactive_border = "tertiary_container"
 corner_radius = 10
 dim_special = 0.3
 special_blur = 5              # blur behind special workspaces: passes, 0 = none
@@ -254,6 +257,8 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+T" = "toggle-floating"
 # Show the window on every board (tiled in a band, or floating above them); again to put it back.
 "Mod+P" = "pin"
+# Pin the board itself: it leads every workspace's rail, and comes along to where you open it.
+"Mod+Shift+P" = "board toggle-pin"
 
 # Copy/cut/paste on Mod, macOS style.
 "Mod+C" = "send-shortcut copy"

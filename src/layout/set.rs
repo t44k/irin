@@ -53,6 +53,15 @@ pub struct Set {
     pub maximized: Option<WindowId>,
     /// The window that had focus last in this set.
     pub focus: Option<WindowId>,
+    /// Pinned to every workspace's rail (at the top, in the order they were pinned): when it was
+    /// pinned (`next_pin`).
+    pub pinned: Option<u64>,
+}
+
+/// The next pin's place in the order pinned boards show in.
+pub fn next_pin() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 impl Set {
@@ -65,6 +74,7 @@ impl Set {
             fullscreen: None,
             maximized: None,
             focus: None,
+            pinned: None,
         }
     }
 
@@ -310,10 +320,17 @@ impl Strip {
         self.sets.iter().flat_map(|s| s.windows())
     }
 
-    /// Restores the invariants: one trailing empty set, and no empty sets elsewhere except the
-    /// current one (which disappears once it's left).
+    /// Restores the invariants: pinned sets first (in pin order), one trailing empty set, and no
+    /// empty sets elsewhere except the current one (which disappears once it's left). A pinned
+    /// set that empties is unpinned.
     pub fn normalize(&mut self) {
         let current_id = self.sets[self.current].id;
+        for set in &mut self.sets {
+            if set.is_empty() {
+                set.pinned = None;
+            }
+        }
+        self.sets.sort_by_key(|s| s.pinned.map_or((1, 0), |order| (0, order)));
         let last = self.sets.len() - 1;
         let mut i = 0;
         self.sets.retain(|s| {
@@ -366,10 +383,15 @@ impl Strip {
         }
     }
 
-    /// Moves the current set one place up or down in the strip (the empty tail stays last).
+    /// Moves the current set one place up or down in the strip (the empty tail stays last, and
+    /// pinned sets stay above the others).
     pub fn move_current(&mut self, up: bool) -> bool {
         let n = self.sets.len();
         let i = self.current;
+        let pinned = self.sets.iter().filter(|s| s.pinned.is_some()).count();
+        if self.sets[i].pinned.is_some() || (up && i == pinned) {
+            return false;
+        }
         let j = if up {
             if i == 0 {
                 return false;
@@ -399,6 +421,33 @@ mod tests {
 
     fn area() -> Rect {
         Rectangle::new((0.0, 0.0).into(), (1600.0, 1000.0).into())
+    }
+
+    #[test]
+    fn pinned_sets_lead_and_unpin_when_empty() {
+        let mut strip = Strip::new("dwindle");
+        for w in 1..=3 {
+            strip.current_mut().add_tiled(WindowId(w), area(), false);
+            strip.normalize();
+            strip.current = strip.sets.len() - 1;
+        }
+        let ids: Vec<SetId> = strip.sets.iter().map(|s| s.id).collect();
+        // Pin the third, then the first: they lead in that order.
+        strip.sets[2].pinned = Some(next_pin());
+        strip.sets[0].pinned = Some(next_pin());
+        strip.normalize();
+        assert_eq!(strip.sets.iter().map(|s| s.id).collect::<Vec<_>>()[..3], [ids[2], ids[0], ids[1]]);
+        assert!(strip.sets.last().unwrap().is_empty(), "the empty tail stays last");
+        // The current set keeps being current through the reorder.
+        strip.select(1);
+        assert_eq!(strip.current().id, ids[0]);
+        // Pinned sets don't move among the others.
+        assert!(!strip.move_current(false));
+        // Emptied, it's unpinned (and dropped once left).
+        strip.current_mut().remove(WindowId(1));
+        strip.select(2);
+        assert!(strip.sets.iter().all(|s| s.pinned.is_none() || !s.is_empty()));
+        assert!(strip.sets.iter().all(|s| s.id != ids[0]));
     }
 
     #[test]

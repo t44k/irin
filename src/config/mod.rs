@@ -429,6 +429,10 @@ pub struct Decoration {
     pub active_border: Option<ColorRef>,
     /// Overrides the theme's `outline_variant`.
     pub inactive_border: Option<ColorRef>,
+    /// Pinned windows and the windows of pinned boards, focused and not: the theme's `tertiary`
+    /// and `tertiary_container` by default.
+    pub pinned_active_border: Option<ColorRef>,
+    pub pinned_inactive_border: Option<ColorRef>,
     pub corner_radius: f64,
     pub dim_special: f32,
     /// How strongly what's behind a shown special workspace is blurred: passes, 0 (off) to 8.
@@ -445,6 +449,8 @@ impl Default for Decoration {
             border_width: 2.0,
             active_border: None,
             inactive_border: None,
+            pinned_active_border: None,
+            pinned_inactive_border: None,
             corner_radius: 10.0,
             dim_special: 0.3,
             special_blur: 5,

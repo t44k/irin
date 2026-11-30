@@ -99,6 +99,8 @@ enum PlaneKey {
     Preview(WindowId),
     /// A pinned tile in one set's preview (it shows in all of them).
     PinnedPreview(WindowId, SetId),
+    /// A window of a pinned board shown in another workspace's rail.
+    Ghost(WindowId),
     Plate(SetId),
     Outline(SetId),
     Bar(TileId),
@@ -574,6 +576,7 @@ impl Lebedia {
             .iter()
             .filter_map(|pin| workspace.placement(pin.id).map(|p| (pin.id, p.rect)))
             .collect();
+        let ghosts = workspace.ghosts.clone();
         let output_loc = output_geometry(output).loc.to_f64();
         let deco = &self.config.decoration;
         let stage_cfg = &self.config.layout.stage;
@@ -592,13 +595,15 @@ impl Lebedia {
                 border_color: [0.0; 4],
                 alpha: 1.0,
             };
-            // The staged set's outline goes over its preview.
-            if slot.current && !slot.empty {
-                let outline = PlaneParams {
-                    border_width: deco.border_width.max(1.5),
-                    border_color: self.theme.colors.accent.premultiplied(),
-                    ..plate
+            // The current board's outline goes over its preview; pinned boards have theirs too.
+            if (slot.current || slot.pinned) && !slot.empty {
+                let colors = &self.theme.colors;
+                let (width, color) = match (slot.current, slot.pinned) {
+                    (true, true) => (deco.border_width.max(1.5), colors.pinned),
+                    (true, false) => (deco.border_width.max(1.5), colors.accent),
+                    _ => (1.5, colors.pinned_inactive),
                 };
+                let outline = PlaneParams { border_width: width, border_color: color.premultiplied(), ..plate };
                 out.push(OutputElements::Thumbnail(plane_element(
                     &mut self.renderables,
                     shaders,
@@ -609,27 +614,34 @@ impl Lebedia {
                     scale,
                 )));
             }
-            for p in placements.iter().rev() {
-                let Some(view) = p.strip() else { continue };
-                if view.set != slot.set || morphing.contains(&p.id) {
-                    continue;
-                }
-                let Some(mapped) = self.windows.iter().find(|w| w.id == p.id) else { continue };
+            // Its windows: from this workspace's placements, or a ghost's from where it lives.
+            let previews: Vec<(WindowId, Rect)> = match slot.ghost {
+                Some(_) => ghosts.iter().find(|g| g.set == slot.set).map(|g| g.previews.iter().rev().copied().collect()).unwrap_or_default(),
+                None => placements
+                    .iter()
+                    .rev()
+                    .filter_map(|p| p.strip().filter(|view| view.set == slot.set && !morphing.contains(&p.id)).map(|view| (p.id, view.sub)))
+                    .collect(),
+            };
+            for (id, sub) in previews {
+                let Some(mapped) = self.windows.iter().find(|w| w.id == id) else { continue };
                 let Some(thumbnail) = &mapped.thumbnail else { continue };
                 let params = PlaneParams {
                     plane,
                     tilt: frame.tilt,
                     focal,
-                    sub: view.sub,
+                    sub,
                     radius: preview_radius,
                     border_width: 0.0,
                     border_color: [0.0; 4],
-                    alpha: self.animations.open_progress(p.id) as f32,
+                    alpha: self.animations.open_progress(id) as f32,
                 };
+                // A ghost's previews have their own keys: the window may show on another output.
+                let key = if slot.ghost.is_some() { PlaneKey::Ghost(id) } else { PlaneKey::Preview(id) };
                 out.push(OutputElements::Thumbnail(plane_element(
                     &mut self.renderables,
                     shaders,
-                    PlaneKey::Preview(p.id),
+                    key,
                     Fill::Texture(thumbnail),
                     &params,
                     output_loc,
@@ -905,7 +917,14 @@ impl Lebedia {
         let border = mapped.border && !fullscreen && self.config.decoration.border_width > 0.0;
         if border && let Some(shaders) = shaders {
             let active = self.focused_window() == Some(id);
-            let color = if active { self.theme.colors.accent } else { self.theme.colors.inactive };
+            let colors = &self.theme.colors;
+            // Pinned windows (and those of pinned boards) have borders of their own.
+            let color = match (active, self.window_pinned(id)) {
+                (true, true) => colors.pinned,
+                (false, true) => colors.pinned_inactive,
+                (true, false) => colors.accent,
+                (false, false) => colors.inactive,
+            };
             let width = self.config.decoration.border_width;
             // A tab bar above the window is part of it.
             let bar = self
@@ -1086,6 +1105,8 @@ impl Lebedia {
             }
             if strip_shown {
                 wanted.extend(workspace.pinned_tiles.iter().map(|p| (p.id, scale * preview, true)));
+                // Pinned boards living elsewhere show here too.
+                wanted.extend(workspace.ghosts.iter().flat_map(|g| g.previews.iter().map(|(id, _)| (*id, scale * preview, false))));
             }
         }
 
@@ -1169,7 +1190,7 @@ impl Lebedia {
             .collect();
         self.renderables.borders.retain(|id, _| alive.contains(id));
         self.renderables.planes.retain(|key, _| match key {
-            PlaneKey::Morph(id) | PlaneKey::Preview(id) => alive.contains(id),
+            PlaneKey::Morph(id) | PlaneKey::Preview(id) | PlaneKey::Ghost(id) => alive.contains(id),
             PlaneKey::PinnedPreview(id, set) => alive.contains(id) && sets.contains(set),
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
             PlaneKey::Bar(tile) => tiles.contains(tile),

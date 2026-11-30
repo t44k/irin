@@ -30,6 +30,7 @@ struct Tile {
     count: usize,
     current: bool,
     empty: bool,
+    pinned: bool,
 }
 
 impl Lebedia {
@@ -54,7 +55,8 @@ impl Lebedia {
         let origin = bounds.loc + offset;
         let mut tiles = Vec::new();
         for slot in &workspace.slots {
-            let Some(set) = workspace.strip.sets.get(slot.index) else { continue };
+            let owner = slot.ghost.unwrap_or(ws);
+            let Some(set) = self.workspace(owner).and_then(|w| w.strip.index_of(slot.set).map(|i| &w.strip.sets[i])) else { continue };
             let window = set.focus.filter(|id| set.contains(*id)).or_else(|| set.windows().next());
             let app_id = window.and_then(|id| self.window(id)).map(|w| w.app_id.clone()).filter(|a| !a.is_empty());
             let icon = app_id.as_deref().and_then(|a| self.launcher.index.find(a).and_then(|app| app.icon.clone()).or_else(|| Some(a.to_lowercase())));
@@ -66,6 +68,7 @@ impl Lebedia {
                 count: set.windows().count(),
                 current: slot.current,
                 empty: slot.empty,
+                pinned: slot.pinned,
             });
         }
         let side = first.slot.size.w.min(first.slot.size.h);
@@ -131,10 +134,16 @@ impl Lebedia {
                     set_color(cr, colors.on_accent);
                     pangocairo::functions::show_layout(cr, &layout);
                 }
-                if tile.current {
+                let ring = match (tile.current, tile.pinned) {
+                    (true, true) => Some((colors.pinned, 2.0)),
+                    (true, false) => Some((colors.accent, 2.0)),
+                    (false, true) => Some((colors.pinned_inactive, 1.5)),
+                    (false, false) => None,
+                };
+                if let Some((color, width)) = ring {
                     rounded_rect(cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, [r; 4]);
-                    set_color(cr, colors.accent);
-                    cr.set_line_width(2.0);
+                    set_color(cr, color);
+                    cr.set_line_width(width);
                     let _ = cr.stroke();
                 }
             }
@@ -162,24 +171,27 @@ impl Lebedia {
         let geo = output_geometry(output).to_f64();
         let away = full.column.loc.x + full.column.size.w - geo.loc.x;
         let current = workspace.strip.current;
-        let frames: Vec<(SlotView, VisualFrame)> = workspace
-            .strip
-            .sets
-            .iter()
+        let frames: Vec<(SlotView, VisualFrame)> = self
+            .rail_entries(ws)
+            .into_iter()
             .enumerate()
-            .filter_map(|(index, set)| {
-                let target = full.slots.get(index)?;
+            .filter_map(|(position, entry)| {
+                let target = full.slots.get(position)?;
                 let start = match mode {
-                    RailMode::Compact => workspace.slots.get(index).map_or(target.rect, |s| s.slot),
+                    RailMode::Compact => workspace.slots.get(position).map_or(target.rect, |s| s.slot),
                     _ => Rectangle::new((target.rect.loc.x - away, target.rect.loc.y).into(), target.rect.size),
                 };
+                let ghost = (entry.owner != ws).then_some(entry.owner);
+                let set = self.workspace(entry.owner)?.strip.sets.get(entry.index)?;
                 let view = SlotView {
-                    set: set.id,
-                    index,
+                    set: entry.set,
+                    index: position,
                     slot: target.rect,
                     tilt: target.tilt,
-                    current: index == current,
+                    current: ghost.is_none() && entry.index == current,
                     empty: set.is_empty(),
+                    pinned: entry.pinned,
+                    ghost,
                 };
                 Some((view, VisualFrame { rect: lerp_rect(start, target.rect, p), tilt: target.tilt * p, thumbnail: true }))
             })
