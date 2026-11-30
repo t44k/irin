@@ -70,7 +70,7 @@ pub async fn run(
     let (proxy, iface, mut all) = found.context("no power profiles daemon")?;
     let mut changes = proxy.receive_properties_changed().await?;
     loop {
-        events.send(ServiceEvent::Profiles(parse(&all))).context("lebedia is gone")?;
+        events.send(ServiceEvent::Profiles(parse(&all))).context("oppas is gone")?;
         enum Next {
             Changed(bool),
             Request(Option<String>),

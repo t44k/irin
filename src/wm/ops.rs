@@ -25,7 +25,7 @@ use crate::layout::set::Tile;
 use crate::layout::stage::{StripLayout, strip_layout, thumbnail_box};
 use crate::layout::tiling::Rect;
 use crate::layout::{Placement, SlotView, StripView, TitlebarView, Visual};
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FocusTarget {
@@ -35,7 +35,7 @@ pub enum FocusTarget {
     Layer(WlrLayerSurface),
 }
 
-impl Lebedia {
+impl Oppas {
     // ---------------------------------------------------------------- lookups
 
     pub fn window(&self, id: WindowId) -> Option<&Mapped> {
@@ -1006,7 +1006,7 @@ impl Lebedia {
             ((work.size.w - 2.0 * gaps).max(1.0), (work.size.h * height - 2.0 * gaps).max(1.0)).into(),
         );
         // A special workspace without its own strip covers the stage only, so the strip column
-        // with lebmenu (and the workspace indicator in it) stays in sight beside it.
+        // with oppmenu (and the workspace indicator in it) stays in sight beside it.
         if let Some(workspace) = self.workspace(ws)
             && workspace.is_special()
             && !workspace.has_strip
@@ -1023,7 +1023,7 @@ impl Lebedia {
         area
     }
 
-    /// Height kept free above the strip column: lebmenu's card, level with the windows' tops (the
+    /// Height kept free above the strip column: oppmenu's card, level with the windows' tops (the
     /// slots keep `strip_margin` from it).
     pub fn strip_top_reserved(&self, _output: &Output) -> f64 {
         let menu = &self.config.menu;
@@ -1410,7 +1410,7 @@ impl Lebedia {
     }
 }
 
-impl Lebedia {
+impl Oppas {
     /// `general.mouse_follows_focus`: when another window gets the focus by keys, by opening or
     /// by closing, the pointer moves to its middle (unless it's on it already).
     pub(crate) fn follow_focus_with_pointer(&mut self) {
@@ -1436,7 +1436,7 @@ impl Lebedia {
 impl State {
     /// Applies a keyboard focus change computed by `refresh_focus` (needs `&mut State`).
     pub fn apply_pending_focus(&mut self) {
-        if let Some((seat, surface, serial)) = self.lebedia.pending_focus.take() {
+        if let Some((seat, surface, serial)) = self.oppas.pending_focus.take() {
             apply_focus(self, &seat, surface, serial);
         }
     }

@@ -1,0 +1,1017 @@
+//! The control center: a panel under the menubar card with a sidebar of tabs (one per plugin
+//! page) and the selected page, drawn from the plugin's node tree.
+//!
+//! Plugins name their nodes with their own ids; the panel prefixes them with the plugin id
+//! (`wifi/connect`) so an event finds its way back, and strips the prefix again on delivery.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::output::Output;
+use smithay::utils::{Logical, Physical, Point, Rectangle};
+
+use super::plugin::Cx;
+use super::{Oppmenu, guarded};
+use crate::secret::Secret;
+use crate::state::Oppas;
+use crate::ui::node::draw::{InputView, Interaction, Look};
+use crate::ui::node::hit::{Regions, Target};
+use crate::ui::node::layout::{Bounds, LayoutCx, layout};
+use crate::ui::node::text::{Fonts, PangoMeasure, layout_on};
+use crate::ui::node::{Node, Num, UiEvent};
+use crate::ui::{UiBuffer, UiElement, layout_size, rounded_rect, set_color};
+use crate::wm::output_geometry;
+
+const SIDEBAR: f64 = 56.0;
+const TAB: f64 = 40.0;
+const PAD: f64 = 16.0;
+const HEADER: f64 = 48.0;
+const FADE: Duration = Duration::from_millis(140);
+/// How far a wheel step moves a slider.
+const SLIDER_STEP: f32 = 0.05;
+const PAGE_SCROLL: &str = "panel/page";
+
+/// Keys the panel acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelKey {
+    Escape,
+    Enter,
+    Space,
+    Backspace,
+    DeleteWord,
+    Clear,
+    Up,
+    Down,
+    Left,
+    Right,
+    Tab,
+    BackTab,
+    Digit(u8),
+}
+
+impl PanelKey {
+    pub fn repeats(self) -> bool {
+        !matches!(self, PanelKey::Escape | PanelKey::Enter | PanelKey::Space | PanelKey::Digit(_))
+    }
+}
+
+/// `menu …`: the control center.
+#[derive(Clone, PartialEq)]
+pub enum MenuCmd {
+    Toggle(Option<String>),
+    Open(Option<String>),
+    Close,
+    Key(PanelKey),
+    /// Clicks the region with this key (`button:home/lock`), for scripts and tests.
+    Press(String),
+    /// Types into the focused input, for scripts and tests.
+    Type(String),
+}
+
+// Typed text stays out of the (debug) action log.
+impl std::fmt::Debug for MenuCmd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MenuCmd::Toggle(page) => f.debug_tuple("Toggle").field(page).finish(),
+            MenuCmd::Open(page) => f.debug_tuple("Open").field(page).finish(),
+            MenuCmd::Close => f.write_str("Close"),
+            MenuCmd::Key(key) => f.debug_tuple("Key").field(key).finish(),
+            MenuCmd::Press(key) => f.debug_tuple("Press").field(key).finish(),
+            MenuCmd::Type(_) => f.write_str("Type(<redacted>)"),
+        }
+    }
+}
+
+struct Drag {
+    /// The slider's namespaced id and its track (panel-local).
+    id: String,
+    track: Bounds,
+    value: f32,
+}
+
+pub struct Panel {
+    pub output: Option<Output>,
+    /// The plugin whose page is shown.
+    pub page: String,
+    hover: Option<String>,
+    pressed: Option<String>,
+    focus: Option<String>,
+    drafts: HashMap<String, Secret>,
+    scroll: HashMap<String, f64>,
+    drag: Option<Drag>,
+    error: Option<(String, Instant)>,
+    opened: Instant,
+    buffer: UiBuffer,
+    measure: Option<PangoMeasure>,
+    /// From the last render, panel-local: page regions and sidebar tabs.
+    regions: Regions,
+    tabs: Vec<(Bounds, String)>,
+    /// Panel rect (global logical) of the last render.
+    rect: Option<Rectangle<f64, Logical>>,
+}
+
+impl Default for Panel {
+    fn default() -> Panel {
+        Panel {
+            output: None,
+            page: "home".into(),
+            hover: None,
+            pressed: None,
+            focus: None,
+            drafts: HashMap::new(),
+            scroll: HashMap::new(),
+            drag: None,
+            error: None,
+            opened: Instant::now(),
+            buffer: UiBuffer::default(),
+            measure: None,
+            regions: Regions::default(),
+            tabs: Vec::new(),
+            rect: None,
+        }
+    }
+}
+
+impl Panel {
+    pub fn is_open(&self) -> bool {
+        self.output.is_some()
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn has_focus(&self) -> bool {
+        self.focus.is_some()
+    }
+
+    /// Puts the keyboard in the input `id` (namespaced, `plugin/input`).
+    pub fn focus_input(&mut self, id: &str) {
+        self.focus = Some(format!("input:{id}"));
+    }
+
+    /// Takes what was typed into an input (it's gone from the panel afterwards).
+    fn take_draft(&mut self, input: &str) -> Secret {
+        if self.focus.as_deref().is_some_and(|f| f.strip_prefix("input:") == Some(input)) {
+            self.focus = None;
+        }
+        self.drafts.remove(input).unwrap_or_default()
+    }
+
+    /// Forgets everything typed and any interaction in progress.
+    fn reset(&mut self) {
+        self.hover = None;
+        self.pressed = None;
+        self.focus = None;
+        self.drafts.clear();
+        self.drag = None;
+        self.error = None;
+    }
+}
+
+/// Splits `wifi/connect` into the plugin and its own id.
+fn split_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+}
+
+/// Prefixes every id in `node` with `plugin/`.
+fn namespace(node: &mut Node, plugin: &str) {
+    let prefix = |id: &mut String| *id = format!("{plugin}/{id}");
+    match node {
+        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } => {
+            children.iter_mut().for_each(|c| namespace(c, plugin));
+        }
+        Node::Card { child, .. } => namespace(child, plugin),
+        Node::Scroll { id, child, .. } => {
+            prefix(id);
+            namespace(child, plugin);
+        }
+        Node::Strip { id, children, .. } => {
+            prefix(id);
+            children.iter_mut().for_each(|c| namespace(c, plugin));
+        }
+        Node::Button { id, submit, .. } => {
+            prefix(id);
+            if let Some(input) = submit {
+                prefix(input);
+            }
+        }
+        Node::Tile { id, .. }
+        | Node::Toggle { id, .. }
+        | Node::Segmented { id, .. }
+        | Node::Slider { id, .. }
+        | Node::Stepper { id, .. }
+        | Node::Input { id, .. } => prefix(id),
+        Node::List { id, items } => {
+            prefix(id);
+            for item in items {
+                if let Some(expanded) = &mut item.expanded {
+                    namespace(expanded, plugin);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Shows a slider at `value` while it is being dragged.
+fn override_slider(node: &mut Node, slider: &str, value: f32) {
+    match node {
+        Node::Slider { id, value: v, .. } if id == slider => *v = Num::from(value),
+        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } | Node::Strip { children, .. } => {
+            children.iter_mut().for_each(|c| override_slider(c, slider, value));
+        }
+        Node::Card { child, .. } | Node::Scroll { child, .. } => override_slider(child, slider, value),
+        Node::List { items, .. } => {
+            for item in items {
+                if let Some(expanded) = &mut item.expanded {
+                    override_slider(expanded, slider, value);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn slider_value(track: &Bounds, x: f64) -> f32 {
+    // The knob travels 8 px inside the track ends (see the drawing).
+    (((x - track.x - 8.0) / (track.w - 16.0).max(1.0)).clamp(0.0, 1.0)) as f32
+}
+
+macro_rules! cx {
+    ($lb:expr, $output:expr) => {
+        Cx {
+            now: chrono::Local::now(),
+            config: &$lb.config,
+            sysinfo: &$lb.sysinfo,
+            levels: &$lb.oppmenu.levels,
+            services: &$lb.services_state,
+            keep_awake: $lb.keep_awake,
+            output: $output,
+            widgets: &$lb.oppmenu.widgets,
+            tools: &$lb.oppmenu.tools,
+            notification_images: &$lb.notify_popups.images,
+            clipboard: &$lb.clipboard,
+            monitors: &$lb.monitors_cx,
+            night: &$lb.night,
+        }
+    };
+}
+pub(super) use cx;
+
+impl Oppmenu {
+    /// Tabs: plugins with a page, in registry order.
+    fn page_ids(&self) -> Vec<(String, String)> {
+        self.plugins
+            .iter()
+            .filter(|slot| slot.crashed.is_none() && slot.plugin.info().page)
+            .map(|slot| (slot.plugin.info().id.clone(), slot.plugin.info().glyph.clone()))
+            .collect()
+    }
+
+    fn index_of(&self, plugin: &str) -> Option<usize> {
+        self.plugins.iter().position(|slot| slot.plugin.info().id == plugin)
+    }
+}
+
+impl Oppas {
+    /// Where the panel goes on `output`: under the menubar card, as tall as fits.
+    pub fn panel_rect(&self, output: &Output) -> Rectangle<f64, Logical> {
+        let geo = output_geometry(output).to_f64();
+        let margin = self.config.layout.stage.strip_margin;
+        let panel = &self.config.panel;
+        let (x, top) = match self.menu_rect_full(output) {
+            Some(menu) => (menu.loc.x, menu.loc.y + menu.size.h + 8.0),
+            None => (geo.loc.x + margin, geo.loc.y + margin),
+        };
+        let menu_w = self.menu_rect_full(output).map_or(0.0, |m| m.size.w);
+        let w = panel.width.max(menu_w).min(geo.size.w - 2.0 * margin).max(200.0);
+        let h = (geo.loc.y + geo.size.h - margin - top).min(panel.max_height).max(160.0);
+        Rectangle::new((x, top).into(), (w, h).into())
+    }
+
+    /// Opens the panel on `output` (or the focused one) at `page` (or the last one).
+    pub fn open_panel(&mut self, output: Option<Output>, page: Option<String>) {
+        if self.is_locked() {
+            return;
+        }
+        let Some(output) = output.or_else(|| self.focused_output.clone()).or_else(|| self.outputs.first().map(|o| o.output.clone()))
+        else {
+            return;
+        };
+        self.launcher.output = None;
+        self.close_picker();
+        self.fold_menus();
+        let pages = self.oppmenu.page_ids();
+        let page = page.filter(|p| pages.iter().any(|(id, _)| id == p)).unwrap_or_else(|| {
+            if self.oppmenu.panel.is_open() { self.oppmenu.panel.page.clone() } else { "home".into() }
+        });
+        let was_open = self.oppmenu.panel.is_open();
+        let old_page = self.oppmenu.panel.page.clone();
+        if let Some(old) = self.oppmenu.panel.output.replace(output.clone())
+            && old != output
+        {
+            self.queue_redraw(&old);
+        }
+        if !was_open {
+            self.oppmenu.panel.opened = Instant::now();
+            self.oppmenu.panel.reset();
+            // Fresh levels for the sliders.
+            self.media_action(crate::config::action::MediaAction::Read);
+        }
+        if !was_open || old_page != page {
+            if was_open {
+                self.page_visible(&old_page, false);
+            }
+            self.oppmenu.panel.page = page.clone();
+            self.oppmenu.panel.focus = None;
+            self.oppmenu.panel.scroll.remove(PAGE_SCROLL);
+            self.page_visible(&page, true);
+        }
+        self.queue_redraw(&output);
+    }
+
+    pub fn close_panel(&mut self) {
+        let Some(output) = self.oppmenu.panel.output.take() else { return };
+        let page = self.oppmenu.panel.page.clone();
+        self.oppmenu.panel.reset();
+        self.page_visible(&page, false);
+        self.queue_redraw(&output);
+    }
+
+    pub fn toggle_panel(&mut self, page: Option<String>) {
+        let same_page = page.as_ref().is_none_or(|p| *p == self.oppmenu.panel.page);
+        if self.oppmenu.panel.is_open() && same_page {
+            self.close_panel();
+        } else {
+            self.open_panel(None, page);
+        }
+    }
+
+    /// Redraws the panel (its content may have changed).
+    pub fn refresh_panel(&mut self) {
+        if let Some(output) = self.oppmenu.panel.output.clone() {
+            self.queue_redraw(&output);
+        }
+    }
+
+    pub fn panel_error(&mut self, message: String) {
+        tracing::warn!("oppmenu: {message}");
+        self.oppmenu.panel.error = Some((message, Instant::now() + Duration::from_secs(5)));
+        self.refresh_panel();
+    }
+
+    fn page_visible(&mut self, page: &str, visible: bool) {
+        // Home shows parts of every plugin.
+        let plugins: Vec<usize> = if page == "home" {
+            (0..self.oppmenu.plugins.len()).collect()
+        } else {
+            self.oppmenu.index_of(page).into_iter().collect()
+        };
+        for index in plugins {
+            let mut effects = Vec::new();
+            let cx = cx!(self, None);
+            guarded(&mut self.oppmenu.plugins[index], |p| p.page_visible(visible, &cx, &mut effects));
+            self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
+        }
+    }
+
+    /// Hands an event to the plugin owning the (namespaced) node id.
+    fn panel_event(&mut self, plugin: &str, event: UiEvent) {
+        let Some(index) = self.oppmenu.index_of(plugin) else { return };
+        let mut effects = Vec::new();
+        let cx = cx!(self, None);
+        guarded(&mut self.oppmenu.plugins[index], |p| p.event(event, &cx, &mut effects));
+        self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
+        self.refresh_panel();
+    }
+
+    /// The page being shown, built from the plugins and namespaced.
+    fn page_tree(&mut self) -> Node {
+        let page = self.oppmenu.panel.page.clone();
+        let cx = cx!(self, None);
+        let part = |index: usize, which: fn(&dyn super::plugin::Plugin, &Cx<'_>) -> Option<Node>, slots: &mut Vec<super::Slot>| {
+            let slot = &mut slots[index];
+            let id = slot.plugin.info().id.clone();
+            guarded(slot, |p| which(p, &cx)).flatten().map(|mut node| {
+                namespace(&mut node, &id);
+                node
+            })
+        };
+        let plugins = &mut self.oppmenu.plugins;
+        let mut tree = if page == "home" {
+            let n = plugins.len();
+            let mut children = Vec::new();
+            if let Some(index) = plugins.iter().position(|s| s.plugin.info().id == "home") {
+                children.extend(part(index, |p, cx| p.page(cx), plugins));
+            }
+            let tiles: Vec<Node> = (0..n)
+                .filter_map(|i| part(i, |p, cx| Some(Node::column(p.tiles(cx))), plugins))
+                .flat_map(|column| match column {
+                    Node::Column { children, .. } => children,
+                    other => vec![other],
+                })
+                .collect();
+            if !tiles.is_empty() {
+                children.push(Node::Grid { columns: 2, gap: None, children: tiles });
+            }
+            let controls: Vec<Node> = (0..n).filter_map(|i| part(i, |p, cx| p.control(cx), plugins)).collect();
+            if !controls.is_empty() {
+                children.push(Node::card(Node::Column { gap: Some(Num(4.0)), align: Default::default(), children: controls }));
+            }
+            children.extend((0..n).filter_map(|i| part(i, |p, cx| p.card(cx), plugins)));
+            Node::Column { gap: Some(Num(12.0)), align: Default::default(), children }
+        } else {
+            match plugins.iter().position(|s| s.plugin.info().id == page) {
+                Some(index) => part(index, |p, cx| p.page(cx), plugins).unwrap_or_else(|| Node::label("")),
+                None => Node::label(""),
+            }
+        };
+        if let Some(drag) = &self.oppmenu.panel.drag {
+            override_slider(&mut tree, &drag.id, drag.value);
+        }
+        tree
+    }
+
+    /// The panel, drawn for `output` if it's open there.
+    pub fn panel_element(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64) -> Option<UiElement> {
+        if self.oppmenu.panel.output.as_ref() != Some(output) {
+            return None;
+        }
+        let rect = self.panel_rect(output);
+        let (w, h) = (rect.size.w, rect.size.h);
+        let tree = self.page_tree();
+        let pages = self.oppmenu.page_ids();
+        let title = self
+            .oppmenu
+            .index_of(&self.oppmenu.panel.page)
+            .map(|i| self.oppmenu.plugins[i].plugin.info().title.clone())
+            .unwrap_or_default();
+        let output_loc = output_geometry(output).loc.to_f64();
+        let geometry: Rectangle<i32, Physical> = Rectangle::new(rect.loc - output_loc, rect.size).to_physical_precise_round(scale);
+
+        let error = self.oppmenu.panel.error.as_ref().filter(|(_, until)| *until > Instant::now()).map(|(m, _)| m.clone());
+        let fonts = Fonts::new(&self.config.ui);
+        let panel = &mut self.oppmenu.panel;
+        let content_x = SIDEBAR + PAD;
+        let content_w = (w - content_x - PAD).max(40.0);
+        let viewport_h = (h - HEADER - PAD).max(40.0);
+        let page = Node::Scroll { id: PAGE_SCROLL.into(), max_height: Num(viewport_h as f32), child: Box::new(tree) };
+        let measure = panel.measure.get_or_insert_with(PangoMeasure::new);
+        let laid = layout(&page, content_x, HEADER, content_w, &mut LayoutCx { measure, fonts: &fonts, scroll: &panel.scroll });
+        panel.regions = crate::ui::node::hit::regions(&laid);
+        // The tabs stack from the top, closer together where they'd reach settings at the bottom.
+        let stacked = pages.iter().filter(|(id, _)| id != "settings").count();
+        let room = h - 2.0 * PAD - 2.0 * TAB - 8.0;
+        let step = if stacked > 1 { (room / (stacked - 1) as f64).clamp(TAB + 2.0, TAB + 8.0) } else { TAB + 8.0 };
+        panel.tabs = pages
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| {
+                let y = if id == "settings" { h - PAD - TAB } else { PAD + i as f64 * step };
+                (Bounds::new((SIDEBAR - TAB) / 2.0, y, TAB, TAB), id.clone())
+            })
+            .collect();
+        panel.rect = Some(rect);
+
+        // Secret inputs show (and key on) only their length.
+        let secret: std::collections::HashSet<String> = panel
+            .regions
+            .regions
+            .iter()
+            .filter_map(|r| match &r.target {
+                Target::Input { id, secret: true } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut drafts: Vec<(String, usize, String)> = panel
+            .drafts
+            .iter()
+            .map(|(k, v)| {
+                let plain = if secret.contains(k) { String::new() } else { v.expose().to_string() };
+                (k.clone(), v.expose().chars().count(), plain)
+            })
+            .collect();
+        drafts.sort();
+        let mut scroll: Vec<(String, u64)> = panel.scroll.iter().map(|(k, v)| (k.clone(), v.to_bits())).collect();
+        scroll.sort();
+        let key = crate::ui::key_of((
+            (&page, &panel.page, &pages, &error),
+            (&panel.hover, &panel.pressed, &panel.focus, &drafts, &scroll),
+            (geometry.size.w, geometry.size.h, scale.to_bits(), self.theme.generation, crate::ui::style_key(&self.config.ui)),
+        ));
+        let look = Look {
+            palette: &self.theme.palette,
+            colors: &self.theme.colors,
+            fonts: &fonts,
+            radius: self.config.ui.radius,
+        };
+        let icons = &mut self.icons;
+        let art = &mut self.art;
+        let icon_theme = self.config.ui.icon_theme.clone();
+        // Images are loaded asynchronously: ask for them now, draw what's ready.
+        let mut ready: HashMap<String, cairo::ImageSurface> = HashMap::new();
+        let sent = &self.notify_popups.images;
+        let clips = &self.clipboard.thumbs;
+        let accent = self.theme.colors.accent;
+        collect_images(&page, &mut |src, size| {
+            // The oppas logo, in the theme's accent.
+            if src == crate::ui::node::LOGO_IMAGE {
+                if let Some(image) = crate::ui::logo::square((size * scale).round() as u32, accent) {
+                    ready.insert(src.to_string(), image);
+                }
+                return;
+            }
+            if let Some(image) = src.strip_prefix("notif:").and_then(|id| id.parse::<u32>().ok()).and_then(|id| sent.get(&id)) {
+                ready.insert(src.to_string(), image.clone());
+                return;
+            }
+            if let Some(image) = src.strip_prefix("clip:").and_then(|id| id.parse::<u64>().ok()).and_then(|id| clips.get(&id)) {
+                ready.insert(src.to_string(), image.clone());
+                return;
+            }
+            let px = (size * scale).round() as u32;
+            let name = src
+                .strip_prefix("file:")
+                .map(|p| crate::paths::expand_home(p).display().to_string())
+                .or_else(|| src.strip_prefix("icon:").map(str::to_string))
+                .or_else(|| src.strip_prefix("url:").and_then(|url| art.get(url)).map(|p| p.display().to_string()));
+            if let Some(name) = name
+                && let Some(surface) = icons.get(&name, px.max(1), &icon_theme)
+            {
+                ready.insert(src.to_string(), surface.clone());
+            }
+        });
+        let ready_key: Vec<&String> = { let mut k: Vec<_> = ready.keys().collect(); k.sort(); k };
+        let key = crate::ui::key_of((key, ready_key));
+        let panel = &mut self.oppmenu.panel;
+        let input_view = |id: &str| -> Option<InputView<'_>> {
+            let (_, len, plain) = drafts.iter().find(|(k, _, _)| k == id)?;
+            Some(if secret.contains(id) { InputView::Hidden(*len) } else { InputView::Text(plain) })
+        };
+        let image = |src: &str, _size: f64| ready.get(src).cloned();
+        let ia = Interaction {
+            hover: panel.hover.as_deref(),
+            pressed: panel.pressed.as_deref(),
+            focus: panel.focus.as_deref().and_then(|f| f.strip_prefix("input:")),
+            input: Some(&input_view),
+            image: Some(&image),
+        };
+        let tabs = panel.tabs.clone();
+        let current = panel.page.clone();
+        let tab_hover = panel.hover.clone();
+        panel.buffer.update(renderer, key, geometry.size, |cr| {
+            cr.scale(scale, scale);
+            let colors = look.colors;
+            let mut bg = colors.bg;
+            bg.0[3] = bg.0[3].max(0.97);
+            rounded_rect(cr, 0.0, 0.0, w, h, [look.radius; 4]);
+            set_color(cr, bg);
+            let _ = cr.fill_preserve();
+            set_color(cr, colors.highlight);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            // Sidebar.
+            cr.rectangle(SIDEBAR - 0.5, PAD, 1.0, h - 2.0 * PAD);
+            set_color(cr, colors.highlight);
+            let _ = cr.fill();
+            for (bounds, id) in &tabs {
+                let glyph = pages.iter().find(|(p, _)| p == id).map(|(_, g)| g.as_str()).unwrap_or("?");
+                let selected = *id == current;
+                let hovered = tab_hover.as_deref() == Some(&format!("tab:{id}"));
+                if selected || hovered {
+                    rounded_rect(cr, bounds.x, bounds.y, bounds.w, bounds.h, [12.0; 4]);
+                    let fill = if selected { look.palette.get(crate::theme::Role::SecondaryContainer) } else { colors.fg.with_alpha(0.08) };
+                    set_color(cr, fill);
+                    let _ = cr.fill();
+                }
+                let layout = layout_on(cr, &look.fonts.icon(Some(f64::from(look.fonts.icon_size()) * 1.25)), glyph, None, false);
+                let (gw, gh) = layout_size(&layout);
+                cr.move_to(bounds.x + (bounds.w - gw) / 2.0, bounds.y + (bounds.h - gh) / 2.0);
+                let ink = if selected { look.palette.get(crate::theme::Role::OnSecondaryContainer) } else { colors.dim };
+                set_color(cr, ink);
+                pangocairo::functions::show_layout(cr, &layout);
+            }
+            // Header.
+            let header = layout_on(cr, &look.fonts.scaled(1.35, true), &title, Some(content_w), false);
+            let (_, th) = layout_size(&header);
+            cr.move_to(content_x, (HEADER - th) / 2.0);
+            set_color(cr, colors.fg);
+            pangocairo::functions::show_layout(cr, &header);
+            crate::ui::node::draw::draw(cr, &laid, &look, &ia);
+            if let Some(message) = &error {
+                let layout = layout_on(cr, &look.fonts.small, message, Some(content_w - 24.0), true);
+                let (_, mh) = layout_size(&layout);
+                let box_h = mh + 16.0;
+                let y = h - PAD - box_h;
+                rounded_rect(cr, content_x, y, content_w, box_h, [10.0; 4]);
+                set_color(cr, look.palette.get(crate::theme::Role::ErrorContainer));
+                let _ = cr.fill();
+                cr.move_to(content_x + 12.0, y + 8.0);
+                set_color(cr, look.palette.get(crate::theme::Role::OnErrorContainer));
+                pangocairo::functions::show_layout(cr, &layout);
+            }
+        });
+        // Fade in after opening.
+        let t = (panel.opened.elapsed().as_secs_f64() / FADE.as_secs_f64()).min(1.0);
+        let slide = ((1.0 - t) * 8.0 * scale).round() as i32;
+        if t < 1.0 {
+            self.queue_redraw(output);
+        }
+        let panel = &mut self.oppmenu.panel;
+        let loc = Point::<i32, Physical>::from((geometry.loc.x, geometry.loc.y - slide));
+        panel.buffer.element(loc, t as f32)
+    }
+
+    /// Whether `pos` (global) is over the open panel.
+    pub fn panel_hit(&self, pos: Point<f64, Logical>) -> bool {
+        self.oppmenu.panel.is_open() && self.oppmenu.panel.rect.is_some_and(|r| r.contains(pos))
+    }
+
+    fn panel_local(&self, pos: Point<f64, Logical>) -> Option<(f64, f64)> {
+        let rect = self.oppmenu.panel.rect?;
+        Some((pos.x - rect.loc.x, pos.y - rect.loc.y))
+    }
+
+    /// The tab or region key under `pos`.
+    fn panel_key_at(&self, pos: Point<f64, Logical>) -> Option<String> {
+        let (x, y) = self.panel_local(pos)?;
+        let panel = &self.oppmenu.panel;
+        if let Some((_, id)) = panel.tabs.iter().find(|(b, _)| b.contains(x, y)) {
+            return Some(format!("tab:{id}"));
+        }
+        panel.regions.at(x, y).filter(|r| r.enabled).map(|r| r.target.key())
+    }
+
+    pub fn panel_motion(&mut self, pos: Point<f64, Logical>) {
+        if let Some(drag) = &self.oppmenu.panel.drag {
+            let Some((x, _)) = self.panel_local(pos) else { return };
+            let value = slider_value(&drag.track, x);
+            if (value - drag.value).abs() > f32::EPSILON {
+                let id = drag.id.clone();
+                self.oppmenu.panel.drag.as_mut().unwrap().value = value;
+                if let Some((plugin, local)) = split_id(&id) {
+                    let (plugin, local) = (plugin.to_string(), local.to_string());
+                    self.panel_event(&plugin, UiEvent::Slide { id: local, value, done: false });
+                }
+            }
+            return;
+        }
+        let hover = self.panel_key_at(pos);
+        if hover != self.oppmenu.panel.hover {
+            self.oppmenu.panel.hover = hover;
+            self.refresh_panel();
+        }
+    }
+
+    pub fn panel_press(&mut self, pos: Point<f64, Logical>) {
+        if !self.panel_hit(pos) {
+            self.close_panel();
+            return;
+        }
+        let Some((x, y)) = self.panel_local(pos) else { return };
+        if let Some((_, id)) = self.oppmenu.panel.tabs.iter().find(|(b, _)| b.contains(x, y)).cloned() {
+            self.open_panel(None, Some(id));
+            return;
+        }
+        let Some(region) = self.oppmenu.panel.regions.at(x, y).filter(|r| r.enabled).cloned() else {
+            self.oppmenu.panel.focus = None;
+            self.refresh_panel();
+            return;
+        };
+        let key = region.target.key();
+        match region.target {
+            Target::Slider { id, track, .. } => {
+                let value = slider_value(&track, x);
+                self.oppmenu.panel.drag = Some(Drag { id: id.clone(), track, value });
+                self.oppmenu.panel.pressed = Some(key);
+                if let Some((plugin, local)) = split_id(&id) {
+                    let (plugin, local) = (plugin.to_string(), local.to_string());
+                    self.panel_event(&plugin, UiEvent::Slide { id: local, value, done: false });
+                }
+            }
+            Target::Input { .. } => {
+                self.oppmenu.panel.focus = Some(key);
+                self.refresh_panel();
+            }
+            _ => {
+                self.oppmenu.panel.pressed = Some(key);
+                self.refresh_panel();
+            }
+        }
+    }
+
+    pub fn panel_release(&mut self, pos: Point<f64, Logical>) {
+        if let Some(drag) = self.oppmenu.panel.drag.take() {
+            self.oppmenu.panel.pressed = None;
+            if let Some((plugin, local)) = split_id(&drag.id) {
+                let (plugin, local) = (plugin.to_string(), local.to_string());
+                self.panel_event(&plugin, UiEvent::Slide { id: local, value: drag.value, done: true });
+            }
+            return;
+        }
+        let Some(pressed) = self.oppmenu.panel.pressed.take() else { return };
+        if self.panel_key_at(pos).as_ref() == Some(&pressed) {
+            self.activate(&pressed);
+        }
+        self.refresh_panel();
+    }
+
+    /// Acts on the region with `key` as a click would.
+    fn activate(&mut self, key: &str) {
+        let Some(region) = self.oppmenu.panel.regions.by_key(key).filter(|r| r.enabled).cloned() else {
+            return;
+        };
+        let (id, event) = match region.target {
+            Target::Button { id } | Target::Tile { id } => (id.clone(), UiEvent::Click { id }),
+            Target::Submit { input, .. } => {
+                let text = self.oppmenu.panel.take_draft(&input);
+                (input.clone(), UiEvent::Submit { id: input, text })
+            }
+            Target::Toggle { id, value } => (id.clone(), UiEvent::Toggle { id, value: !value }),
+            Target::Segment { id, index } => (id.clone(), UiEvent::Select { id, index }),
+            Target::Step { id, delta } => (id.clone(), UiEvent::Step { id, delta }),
+            Target::Item { list, key } => (list.clone(), UiEvent::Item { list, key }),
+            Target::Slider { id, value, .. } => (id.clone(), UiEvent::Slide { id, value, done: true }),
+            Target::Input { .. } => {
+                self.oppmenu.panel.focus = Some(key.to_string());
+                return;
+            }
+        };
+        let Some((plugin, _)) = split_id(&id) else { return };
+        let plugin = plugin.to_string();
+        self.panel_event(&plugin, strip_event(event, &plugin));
+    }
+
+    /// The wheel or a swipe over the hub (`wheel`: a mouse wheel's clicks, not a touchpad).
+    pub fn panel_axis(&mut self, pos: Point<f64, Logical>, dx: f64, dy: f64, wheel: bool) {
+        let Some((x, y)) = self.panel_local(pos) else { return };
+        let panel = &self.oppmenu.panel;
+        let sideways = dx.abs() > dy.abs();
+        if !sideways
+            && let Some(region) = panel.regions.at(x, y)
+            && let Target::Slider { id, value, .. } = &region.target
+        {
+            let value = (value - SLIDER_STEP * dy.signum() as f32).clamp(0.0, 1.0);
+            if let Some((plugin, local)) = split_id(id) {
+                let (plugin, local) = (plugin.to_string(), local.to_string());
+                self.panel_event(&plugin, UiEvent::Slide { id: local, value, done: true });
+            }
+            return;
+        }
+        // A swipe sideways scrolls the strip under the pointer; so does a mouse wheel over it.
+        let strip = panel.regions.scrollable_at(x, y, true).filter(|s| s.range() > 0.0).cloned();
+        let (area, delta) = match strip {
+            Some(strip) if sideways => (Some(strip), dx),
+            Some(strip) if wheel => (Some(strip), dy),
+            _ if sideways => (None, 0.0),
+            _ => (panel.regions.scrollable_at(x, y, false).cloned(), dy),
+        };
+        if let Some(area) = area {
+            let max = area.range();
+            let offset = self.oppmenu.panel.scroll.entry(area.id).or_insert(0.0);
+            *offset = (*offset + delta * 3.0).clamp(0.0, max);
+            self.refresh_panel();
+        }
+    }
+
+    /// Whether a finger dragged from `pos` scrolls something there (sideways: a strip).
+    pub fn panel_can_drag_scroll(&self, pos: Point<f64, Logical>, sideways: bool) -> bool {
+        let Some((x, y)) = self.panel_local(pos) else { return false };
+        self.oppmenu.panel.regions.scrollable_at(x, y, sideways).is_some_and(|s| s.range() > 0.0)
+    }
+
+    /// A finger that started at `start` moved by `delta` over the hub: the area it started on
+    /// goes along with it (a strip sideways, the rest up and down).
+    pub fn panel_drag_scroll(&mut self, start: Point<f64, Logical>, delta: f64, sideways: bool) {
+        let Some((x, y)) = self.panel_local(start) else { return };
+        let Some(area) = self.oppmenu.panel.regions.scrollable_at(x, y, sideways).cloned() else { return };
+        let max = area.range();
+        let offset = self.oppmenu.panel.scroll.entry(area.id).or_insert(0.0);
+        let moved = (*offset - delta).clamp(0.0, max);
+        if moved != *offset {
+            *offset = moved;
+            self.refresh_panel();
+        }
+    }
+
+    /// Lets go of a press without acting on it (a touch that turned into a scroll).
+    pub fn panel_cancel_press(&mut self) {
+        if self.oppmenu.panel.pressed.take().is_some() {
+            self.refresh_panel();
+        }
+    }
+
+    /// Text typed while an input has focus; never an action, so it stays out of the logs.
+    pub fn panel_type(&mut self, text: &str) {
+        let Some(focus) = self.oppmenu.panel.focus.clone() else { return };
+        let id = focus.trim_start_matches("input:").to_string();
+        let draft = self.oppmenu.panel.drafts.entry(id).or_default();
+        let mut value = draft.expose().to_string();
+        value.push_str(text);
+        *draft = Secret::new(value);
+        self.refresh_panel();
+    }
+
+    pub fn panel_key(&mut self, key: PanelKey) {
+        let panel = &mut self.oppmenu.panel;
+        if let Some(focus) = panel.focus.clone() {
+            let id = focus.trim_start_matches("input:").to_string();
+            let edit = |draft: &mut Secret, f: &dyn Fn(&mut String)| {
+                let mut value = draft.expose().to_string();
+                f(&mut value);
+                *draft = Secret::new(value);
+            };
+            match key {
+                PanelKey::Escape => panel.focus = None,
+                PanelKey::Backspace => edit(panel.drafts.entry(id).or_default(), &|v| {
+                    v.pop();
+                }),
+                PanelKey::DeleteWord => edit(panel.drafts.entry(id).or_default(), &|v| {
+                    let trimmed = v.trim_end().len();
+                    v.truncate(trimmed);
+                    let cut = v.rfind(' ').map_or(0, |i| i + 1);
+                    v.truncate(cut);
+                }),
+                PanelKey::Clear => edit(panel.drafts.entry(id).or_default(), &|v| v.clear()),
+                PanelKey::Enter => {
+                    let text = panel.drafts.remove(&id).unwrap_or_default();
+                    panel.focus = None;
+                    if let Some((plugin, local)) = split_id(&id) {
+                        let (plugin, local) = (plugin.to_string(), local.to_string());
+                        self.panel_event(&plugin, UiEvent::Submit { id: local, text });
+                    }
+                }
+                PanelKey::Tab | PanelKey::BackTab => panel.focus = None,
+                _ => {}
+            }
+            self.refresh_panel();
+            return;
+        }
+        match key {
+            PanelKey::Escape => self.close_panel(),
+            PanelKey::Enter | PanelKey::Space => {
+                if let Some(hover) = self.oppmenu.panel.hover.clone() {
+                    match hover.strip_prefix("tab:") {
+                        Some(tab) => self.open_panel(None, Some(tab.to_string())),
+                        None => self.activate(&hover),
+                    }
+                }
+            }
+            PanelKey::Up | PanelKey::BackTab => self.move_hover(-1),
+            PanelKey::Down | PanelKey::Tab => self.move_hover(1),
+            PanelKey::Left | PanelKey::Right => {
+                let step = if key == PanelKey::Left { -1.0 } else { 1.0 };
+                let slider = self.oppmenu.panel.hover.as_ref().and_then(|h| self.oppmenu.panel.regions.by_key(h)).and_then(|r| match &r.target {
+                    Target::Slider { id, value, .. } => Some((id.clone(), *value)),
+                    _ => None,
+                });
+                match slider {
+                    Some((id, value)) => {
+                        if let Some((plugin, local)) = split_id(&id) {
+                            let (plugin, local) = (plugin.to_string(), local.to_string());
+                            let value = (value + SLIDER_STEP * step as f32).clamp(0.0, 1.0);
+                            self.panel_event(&plugin, UiEvent::Slide { id: local, value, done: true });
+                        }
+                    }
+                    None => self.move_hover(step as i32),
+                }
+            }
+            PanelKey::Digit(n) => {
+                // The home page's session buttons, in order (as in noctalia).
+                if self.oppmenu.panel.page == "home"
+                    && let Some(region) = self
+                        .oppmenu
+                        .panel
+                        .regions
+                        .all
+                        .iter()
+                        .filter(|r| r.enabled && r.target.key().starts_with("button:home/session:"))
+                        .nth(usize::from(n.saturating_sub(1)))
+                {
+                    let key = region.target.key();
+                    self.activate(&key);
+                }
+            }
+            PanelKey::Backspace | PanelKey::DeleteWord | PanelKey::Clear => {}
+        }
+    }
+
+    /// Moves the keyboard highlight through the page's regions, scrolling it into sight.
+    fn move_hover(&mut self, step: i32) {
+        let panel = &mut self.oppmenu.panel;
+        let enabled: Vec<&crate::ui::node::hit::Region> = panel.regions.all.iter().filter(|r| r.enabled).collect();
+        if enabled.is_empty() {
+            return;
+        }
+        let current = panel.hover.as_ref().and_then(|h| enabled.iter().position(|r| r.target.key() == *h));
+        let next = match current {
+            Some(i) => (i as i32 + step).rem_euclid(enabled.len() as i32) as usize,
+            None if step > 0 => 0,
+            None => enabled.len() - 1,
+        };
+        let (key, bounds) = (enabled[next].target.key(), enabled[next].bounds);
+        if let Some(page) = panel.regions.scrollables.iter().find(|s| s.id == PAGE_SCROLL) {
+            let (top, bottom) = (page.viewport.y, page.viewport.y + page.viewport.h);
+            let offset = panel.scroll.entry(PAGE_SCROLL.into()).or_insert(0.0);
+            if bounds.y < top {
+                *offset -= top - bounds.y + 8.0;
+            } else if bounds.y + bounds.h > bottom {
+                *offset += bounds.y + bounds.h - bottom + 8.0;
+            }
+            *offset = offset.clamp(0.0, page.range());
+        }
+        panel.hover = Some(key);
+        self.refresh_panel();
+    }
+
+    /// `menu …` commands.
+    pub fn menu_cmd(&mut self, cmd: MenuCmd) {
+        match cmd {
+            MenuCmd::Toggle(page) => self.toggle_panel(page),
+            MenuCmd::Open(page) => self.open_panel(None, page),
+            MenuCmd::Close => self.close_panel(),
+            MenuCmd::Key(key) => self.panel_key(key),
+            MenuCmd::Press(key) => {
+                match key.strip_prefix("tab:") {
+                    Some(tab) => self.open_panel(None, Some(tab.to_string())),
+                    None => self.activate(&key),
+                }
+            }
+            MenuCmd::Type(text) => self.panel_type(&text),
+        }
+    }
+
+    /// What the panel shows, for `oppas msg panel`.
+    pub fn panel_snapshot(&self) -> serde_json::Value {
+        let panel = &self.oppmenu.panel;
+        serde_json::json!({
+            "open": panel.is_open(),
+            "page": panel.page,
+            "focus": panel.focus,
+            "tabs": panel.tabs.iter().map(|(_, id)| id).collect::<Vec<_>>(),
+            "regions": panel.regions.all.iter().filter(|r| r.enabled).map(|r| r.target.key()).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// The event with the plugin's own ids.
+fn strip_event(event: UiEvent, plugin: &str) -> UiEvent {
+    let strip = |id: String| id.strip_prefix(&format!("{plugin}/")).map(str::to_string).unwrap_or(id);
+    match event {
+        UiEvent::Click { id } => UiEvent::Click { id: strip(id) },
+        UiEvent::Toggle { id, value } => UiEvent::Toggle { id: strip(id), value },
+        UiEvent::Select { id, index } => UiEvent::Select { id: strip(id), index },
+        UiEvent::Slide { id, value, done } => UiEvent::Slide { id: strip(id), value, done },
+        UiEvent::Step { id, delta } => UiEvent::Step { id: strip(id), delta },
+        UiEvent::Item { list, key } => UiEvent::Item { list: strip(list), key },
+        UiEvent::Submit { id, text } => UiEvent::Submit { id: strip(id), text },
+    }
+}
+
+fn collect_images(node: &Node, f: &mut impl FnMut(&str, f64)) {
+    match node {
+        Node::Image { src, size, .. } => f(src, size.get()),
+        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } | Node::Strip { children, .. } => {
+            children.iter().for_each(|c| collect_images(c, f));
+        }
+        Node::Card { child, .. } | Node::Scroll { child, .. } => collect_images(child, f),
+        Node::List { items, .. } => items.iter().filter_map(|i| i.expanded.as_deref()).for_each(|c| collect_images(c, f)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_get_namespaced_and_stripped() {
+        let mut node = Node::column(vec![
+            Node::button("connect", "Connect"),
+            Node::List { id: "nets".into(), items: vec![crate::ui::node::Item { key: "a".into(), expanded: Some(Box::new(Node::Input { id: "pw".into(), placeholder: String::new(), secret: true })), ..Default::default() }] },
+        ]);
+        namespace(&mut node, "wifi");
+        let Node::Column { children, .. } = &node else { panic!() };
+        assert!(matches!(&children[0], Node::Button { id, .. } if id == "wifi/connect"));
+        let Node::List { id, items } = &children[1] else { panic!() };
+        assert_eq!(id, "wifi/nets");
+        assert!(matches!(items[0].expanded.as_deref(), Some(Node::Input { id, .. }) if id == "wifi/pw"));
+        assert_eq!(strip_event(UiEvent::Click { id: "wifi/connect".into() }, "wifi"), UiEvent::Click { id: "connect".into() });
+        assert_eq!(split_id("wifi/connect"), Some(("wifi", "connect")));
+    }
+
+    #[test]
+    fn slider_values_follow_the_track() {
+        let track = Bounds::new(100.0, 0.0, 216.0, 28.0);
+        assert_eq!(slider_value(&track, 108.0), 0.0);
+        assert_eq!(slider_value(&track, 208.0), 0.5);
+        assert_eq!(slider_value(&track, 400.0), 1.0);
+    }
+
+    #[test]
+    fn typed_text_is_not_debug_printed() {
+        assert_eq!(format!("{:?}", MenuCmd::Type("hunter2".into())), "Type(<redacted>)");
+    }
+}

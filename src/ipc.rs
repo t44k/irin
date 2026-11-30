@@ -1,4 +1,4 @@
-//! `lebedia msg`: a small JSON-lines socket for scripts and tests.
+//! `oppas msg`: a small JSON-lines socket for scripts and tests.
 //!
 //! Request: `{"action": "workspace 3"}` or `{"query": "windows"}`. Response: one JSON line.
 
@@ -24,16 +24,16 @@ pub fn socket_path_for(wayland_display: &OsStr) -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
     let name = PathBuf::from(wayland_display);
     let name = name.file_name()?.to_string_lossy().into_owned();
-    Some(PathBuf::from(runtime).join(format!("lebedia.{name}.sock")))
+    Some(PathBuf::from(runtime).join(format!("oppas.{name}.sock")))
 }
 
 pub fn start(state: &mut State) -> anyhow::Result<PathBuf> {
-    let path = socket_path_for(&state.lebedia.socket_name).context("XDG_RUNTIME_DIR is not set")?;
+    let path = socket_path_for(&state.oppas.socket_name).context("XDG_RUNTIME_DIR is not set")?;
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
     listener.set_nonblocking(true)?;
     state
-        .lebedia
+        .oppas
         .loop_handle
         .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, listener, state| {
             loop {
@@ -67,7 +67,7 @@ impl State {
         }
         let mut pending = Vec::new();
         let source = Generic::new(stream, Interest::READ, Mode::Level);
-        let inserted = self.lebedia.loop_handle.insert_source(source, move |_, stream, state| {
+        let inserted = self.oppas.loop_handle.insert_source(source, move |_, stream, state| {
             let stream: &UnixStream = stream;
             let mut chunk = [0u8; 4096];
             loop {
@@ -92,8 +92,8 @@ impl State {
         });
         match inserted {
             Ok(token) => {
-                let handle = self.lebedia.loop_handle.clone();
-                let _ = self.lebedia.loop_handle.insert_source(Timer::from_duration(REQUEST_TIMEOUT), move |_, _, _| {
+                let handle = self.oppas.loop_handle.clone();
+                let _ = self.oppas.loop_handle.insert_source(Timer::from_duration(REQUEST_TIMEOUT), move |_, _, _| {
                     // Answered clients removed themselves already; their token is stale then.
                     handle.remove(token);
                     TimeoutAction::Drop
@@ -114,11 +114,11 @@ impl State {
         if request.get("query").and_then(Value::as_str) == Some("event-stream") {
             // Keep the connection: it gets a line whenever the state changes. The source owns
             // this handle, so the subscriber list keeps a duplicate.
-            let snapshot = self.lebedia.ipc_snapshot();
+            let snapshot = self.oppas.ipc_snapshot();
             if send_line(stream, &snapshot.to_string())
                 && let Ok(subscriber) = stream.try_clone()
             {
-                self.lebedia.ipc_subscribers.push(subscriber);
+                self.oppas.ipc_subscribers.push(subscriber);
             }
             return;
         }
@@ -136,7 +136,7 @@ impl State {
                 Err(err) => json!({ "ok": false, "error": format!("{err:#}") }),
             };
         }
-        let lb = &self.lebedia;
+        let lb = &self.oppas;
         match request.get("query").and_then(Value::as_str) {
             Some("version") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
             Some("pointer") => {
@@ -331,7 +331,7 @@ fn night_json(night: crate::night::OutputNight) -> Value {
     }
 }
 
-impl crate::state::Lebedia {
+impl crate::state::Oppas {
     /// Compact state for event-stream subscribers.
     pub fn ipc_snapshot(&self) -> Value {
         let workspaces: Vec<Value> = self
@@ -386,13 +386,13 @@ impl crate::state::Lebedia {
     }
 }
 
-/// `lebedia msg [--json] <action…|query>`
+/// `oppas msg [--json] <action…|query>`
 pub fn client(args: &[String]) -> anyhow::Result<()> {
     let json_out = args.first().is_some_and(|a| a == "--json" || a == "-j");
     let words: Vec<&str> = args.iter().skip(usize::from(json_out)).map(String::as_str).collect();
     if words.is_empty() || words[0] == "--help" {
-        println!("usage: lebedia msg [--json] <action>|{}", QUERIES.join("|"));
-        println!("example: lebedia msg workspace 2; lebedia msg board next; lebedia msg windows");
+        println!("usage: oppas msg [--json] <action>|{}", QUERIES.join("|"));
+        println!("example: oppas msg workspace 2; oppas msg board next; oppas msg windows");
         return Ok(());
     }
     let joined = words.join(" ");
@@ -402,10 +402,10 @@ pub fn client(args: &[String]) -> anyhow::Result<()> {
         Action::parse(&joined)?;
         json!({ "action": joined })
     };
-    let path = match std::env::var_os("LEBEDIA_SOCKET") {
+    let path = match std::env::var_os("OPPAS_SOCKET") {
         Some(path) => PathBuf::from(path),
         None => {
-            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither LEBEDIA_SOCKET nor WAYLAND_DISPLAY is set")?;
+            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither OPPAS_SOCKET nor WAYLAND_DISPLAY is set")?;
             socket_path_for(&display).context("XDG_RUNTIME_DIR is not set")?
         }
     };

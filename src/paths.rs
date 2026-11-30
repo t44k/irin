@@ -26,12 +26,12 @@ pub fn config_home() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config")
 }
 
-/// `$XDG_STATE_HOME/lebedia` (`~/.local/state/lebedia`).
+/// `$XDG_STATE_HOME/oppas` (`~/.local/state/oppas`).
 pub fn state_dir() -> PathBuf {
-    xdg("XDG_STATE_HOME", ".local/state").join("lebedia")
+    xdg("XDG_STATE_HOME", ".local/state").join("oppas")
 }
 
-/// `$XDG_CACHE_HOME/lebedia` (`~/.cache/lebedia`).
+/// `$XDG_CACHE_HOME/oppas` (`~/.cache/oppas`).
 pub fn cache_dir() -> PathBuf {
-    xdg("XDG_CACHE_HOME", ".cache").join("lebedia")
+    xdg("XDG_CACHE_HOME", ".cache").join("oppas")
 }

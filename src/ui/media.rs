@@ -1,7 +1,7 @@
 //! Volume, microphone and brightness, and the mixer's devices. The actions run `wpctl`,
 //! `pw-dump` and `brightnessctl` on a worker thread, so a slow audio server never stalls the
 //! compositor; commands that pile up while one runs (a held key) are merged into one call. The
-//! new value then shows in lebmenu for a moment.
+//! new value then shows in oppmenu for a moment.
 
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +11,7 @@ use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::calloop::channel;
 
 use crate::config::action::MediaAction;
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OsdKind {
@@ -28,7 +28,7 @@ pub struct Osd {
     pub muted: bool,
 }
 
-/// What a batch read back: the values, and which one to flash in lebmenu (keys only; a slider
+/// What a batch read back: the values, and which one to flash in oppmenu (keys only; a slider
 /// or a plain read shows nothing); the devices when they were asked for.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Readback {
@@ -112,16 +112,16 @@ impl Media {
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(readback) = event {
                 if let Some(devices) = readback.devices {
-                    state.lebedia.lebmenu.levels.devices = devices;
-                    state.lebedia.refresh_panel();
+                    state.oppas.oppmenu.levels.devices = devices;
+                    state.oppas.refresh_panel();
                 }
                 if !readback.values.is_empty() {
-                    state.lebedia.levels_read(readback.values, readback.flash);
+                    state.oppas.levels_read(readback.values, readback.flash);
                 }
             }
         });
         let (commands, queue) = mpsc::channel::<MediaAction>();
-        let spawned = std::thread::Builder::new().name("lebedia-media".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("oppas-media".into()).spawn(move || {
             crate::priority::background();
             while let Ok(first) = queue.recv() {
                 let mut batch = vec![first];
@@ -308,17 +308,17 @@ fn read_backlight(root: &Path) -> Option<u8> {
     })
 }
 
-impl Lebedia {
+impl Oppas {
     pub fn media_action(&mut self, action: MediaAction) {
         if let Some(commands) = &self.media.commands {
             let _ = commands.send(action);
         }
     }
 
-    /// Remembers read-back levels; a key's change also flashes its widget in lebmenu, even
+    /// Remembers read-back levels; a key's change also flashes its widget in oppmenu, even
     /// when the value stayed the same (turning the volume up at 100% still shows it).
     fn levels_read(&mut self, values: Vec<Osd>, flash: Option<OsdKind>) {
-        let levels = &mut self.lebmenu.levels;
+        let levels = &mut self.oppmenu.levels;
         for osd in values {
             match osd.kind {
                 OsdKind::Volume => levels.volume = Some((osd.percent, osd.muted)),
@@ -410,7 +410,7 @@ mod tests {
         assert_eq!(parse_wpctl_volume("Volume: 0.15\n"), Some((15, false)));
         assert_eq!(parse_wpctl_volume("Volume: 0.45 [MUTED]\n"), Some((45, true)));
         assert_eq!(parse_wpctl_volume("garbage"), None);
-        let root = std::env::temp_dir().join(format!("lebedia-bl-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("oppas-bl-{}", std::process::id()));
         let dev = root.join("intel_backlight");
         std::fs::create_dir_all(&dev).unwrap();
         std::fs::write(dev.join("brightness"), "124\n").unwrap();

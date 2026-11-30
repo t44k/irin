@@ -28,7 +28,7 @@ use smithay::wayland::shm::with_buffer_contents_mut;
 use tracing::debug;
 
 use crate::render::OutputElements;
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 use crate::wm::WindowId;
 
 pub struct PendingFrame {
@@ -54,7 +54,7 @@ enum Target {
     Window(WindowId),
 }
 
-fn target_of(lb: &Lebedia, source: &ImageCaptureSource) -> Option<Target> {
+fn target_of(lb: &Oppas, source: &ImageCaptureSource) -> Option<Target> {
     if let Some(output) = source.user_data().get::<WeakOutput>().and_then(|o| o.upgrade()) {
         return Some(Target::Output(output));
     }
@@ -62,7 +62,7 @@ fn target_of(lb: &Lebedia, source: &ImageCaptureSource) -> Option<Target> {
     lb.window_for_foreign_handle(handle).map(Target::Window)
 }
 
-impl Lebedia {
+impl Oppas {
     /// Pixel size of a capture of `target`.
     fn capture_size(&self, target: &Target) -> Option<Size<i32, Physical>> {
         match target {
@@ -106,7 +106,8 @@ impl Lebedia {
                 p.frame.fail(CaptureFailureReason::Stopped);
                 continue;
             };
-            if self.capture_output(&target).as_ref() != Some(output) {
+            // A screen held still for a screenshot is taken once its picture is.
+            if self.capture_output(&target).as_ref() != Some(output) || self.freeze_pending(output) {
                 self.capture.pending.push(p);
                 continue;
             }
@@ -162,7 +163,7 @@ impl Lebedia {
 /// Draws `elements` (front to back) over `area`, bottom first, letting framebuffer effects (the
 /// blur behind windows) copy what's under them before they draw, which smithay's
 /// `draw_render_elements` doesn't; `effects` keeps what they made for the next capture.
-fn draw_elements(
+pub(crate) fn draw_elements(
     frame: &mut GlesFrame<'_, '_>,
     scale: f64,
     elements: &[&OutputElements],
@@ -249,7 +250,7 @@ impl ImageCaptureSourceHandler for State {
 
 impl OutputCaptureSourceHandler for State {
     fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
-        &mut self.lebedia.output_capture_source_state
+        &mut self.oppas.output_capture_source_state
     }
 
     fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
@@ -259,7 +260,7 @@ impl OutputCaptureSourceHandler for State {
 
 impl ToplevelCaptureSourceHandler for State {
     fn toplevel_capture_source_state(&mut self) -> &mut ToplevelCaptureSourceState {
-        &mut self.lebedia.toplevel_capture_source_state
+        &mut self.oppas.toplevel_capture_source_state
     }
 
     fn toplevel_source_created(&mut self, source: ImageCaptureSource, toplevel: ForeignToplevelHandle) {
@@ -269,11 +270,11 @@ impl ToplevelCaptureSourceHandler for State {
 
 impl ImageCopyCaptureHandler for State {
     fn image_copy_capture_state(&mut self) -> &mut ImageCopyCaptureState {
-        &mut self.lebedia.image_copy_capture_state
+        &mut self.oppas.image_copy_capture_state
     }
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
-        let lb = &self.lebedia;
+        let lb = &self.oppas;
         let target = target_of(lb, source)?;
         let size = lb.capture_size(&target)?;
         Some(BufferConstraints {
@@ -284,11 +285,11 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn new_session(&mut self, session: Session) {
-        self.lebedia.capture.sessions.push(session);
+        self.oppas.capture.sessions.push(session);
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let Some(target) = target_of(lb, &session.source()) else {
             frame.fail(CaptureFailureReason::Stopped);
             return;
@@ -302,12 +303,12 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn frame_aborted(&mut self, frame: FrameRef) {
-        self.lebedia.capture.pending.retain(|p| p.frame != frame);
+        self.oppas.capture.pending.retain(|p| p.frame != frame);
     }
 
     fn session_destroyed(&mut self, session: SessionRef) {
-        self.lebedia.capture.sessions.retain(|s| s.as_ref() != session);
-        self.lebedia.capture.pending.retain(|p| p.session != session);
+        self.oppas.capture.sessions.retain(|s| s.as_ref() != session);
+        self.oppas.capture.pending.retain(|p| p.session != session);
     }
 }
 

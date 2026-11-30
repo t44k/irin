@@ -1,4 +1,4 @@
-//! The action grammar shared by binds, gestures and `lebedia msg`.
+//! The action grammar shared by binds, gestures and `oppas msg`.
 
 use anyhow::{Context, bail};
 
@@ -246,7 +246,10 @@ pub enum Action {
     /// `screenshot [screen|region|all] [edit]`: saved and copied, or with `edit` handed to
     /// `[screenshot] editor`.
     Screenshot { target: ShotTarget, edit: bool },
-    /// The focused window, or the one with this id (as `lebedia msg windows` lists them).
+    /// `screenshot thaw`: the screens held still for a screenshot move again (the screenshot
+    /// command sends it once grim is done).
+    ScreenshotThaw,
+    /// The focused window, or the one with this id (as `oppas msg windows` lists them).
     Close(Option<u64>),
     Quit,
     Reload,
@@ -288,10 +291,10 @@ pub enum Action {
     /// Locks the session with the built-in lock screen.
     Lock,
     Media(MediaAction),
-    /// leblaunch: `launcher [toggle|open|close|type <text>]`.
+    /// opplaunch: `launcher [toggle|open|close|type <text>]`.
     Launcher(crate::ui::launcher::LauncherCmd),
     /// The control center: `menu [toggle|open|close] [page]`, `menu press <region>`, `menu type <text>`.
-    Menu(crate::lebmenu::panel::MenuCmd),
+    Menu(crate::oppmenu::panel::MenuCmd),
     /// `keep-awake off|monitors|machine|lid|cycle` (`None` cycles).
     KeepAwake(Option<crate::power::KeepAwake>),
     /// `session lock|logout|suspend|reboot|poweroff`.
@@ -368,6 +371,7 @@ impl Action {
                 no_args()?;
                 Action::Quit
             }
+            "screenshot" if args.first() == Some(&"thaw") => Action::ScreenshotThaw,
             "screenshot" => {
                 let (mut target, mut edit) = (ShotTarget::Screen, false);
                 for arg in &args {
@@ -567,14 +571,14 @@ impl Action {
             }
             // The hub (`menu` is the old name).
             "hub" | "menu" => {
-                use crate::lebmenu::panel::MenuCmd;
+                use crate::oppmenu::panel::MenuCmd;
                 let page = || arg(1).map(str::to_string);
                 Action::Menu(match arg(0) {
                     None => MenuCmd::Toggle(None),
                     Some("toggle") => MenuCmd::Toggle(page()),
                     Some("open") => MenuCmd::Open(page()),
                     Some("close") => MenuCmd::Close,
-                    Some("press") => MenuCmd::Press(arg(1).with_context(|| format!("`{verb} press` needs a region, see `lebedia msg panel`"))?.to_string()),
+                    Some("press") => MenuCmd::Press(arg(1).with_context(|| format!("`{verb} press` needs a region, see `oppas msg panel`"))?.to_string()),
                     Some("type") => MenuCmd::Type(rest["type".len()..].trim_start().to_string()),
                     // `menu wifi` opens that page.
                     Some(page) => MenuCmd::Toggle(Some(page.to_string())),
@@ -779,6 +783,7 @@ mod tests {
         assert_eq!(Action::parse("move-or-board down").unwrap(), Action::MoveOrBoard(Direction::Down));
         assert_eq!(Action::parse("screenshot").unwrap(), Action::Screenshot { target: ShotTarget::Screen, edit: false });
         assert_eq!(Action::parse("screenshot region edit").unwrap(), Action::Screenshot { target: ShotTarget::Region, edit: true });
+        assert_eq!(Action::parse("screenshot thaw").unwrap(), Action::ScreenshotThaw);
         assert!(Action::parse("screenshot window").is_err());
         assert!(Action::parse("move-or-board left").is_err());
         assert_eq!(Action::parse("island compact").unwrap(), Action::Rail(Some(crate::config::RailMode::Compact)));
@@ -826,7 +831,7 @@ mod tests {
     fn parses_night_and_touch() {
         assert_eq!(Action::parse("night on").unwrap(), Action::Night(NightCmd::Set(Some(true))));
         assert_eq!(Action::parse("night toggle").unwrap(), Action::Night(NightCmd::Set(None)));
-        // Alone it's the `lebedia msg night` query.
+        // Alone it's the `oppas msg night` query.
         assert!(Action::parse("night").is_err());
         assert_eq!(Action::parse("night auto").unwrap(), Action::Night(NightCmd::Auto));
         assert_eq!(Action::parse("night preview 3200K").unwrap(), Action::Night(NightCmd::Preview(Some(3200))));
@@ -842,7 +847,7 @@ mod tests {
 
     #[test]
     fn parses_menu_actions() {
-        use crate::lebmenu::panel::MenuCmd;
+        use crate::oppmenu::panel::MenuCmd;
         assert_eq!(Action::parse("menu").unwrap(), Action::Menu(MenuCmd::Toggle(None)));
         assert_eq!(Action::parse("menu open settings").unwrap(), Action::Menu(MenuCmd::Open(Some("settings".into()))));
         assert_eq!(Action::parse("menu wifi").unwrap(), Action::Menu(MenuCmd::Toggle(Some("wifi".into()))));

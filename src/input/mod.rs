@@ -41,10 +41,15 @@ struct Swipe {
     dy: f64,
     /// Swipes with a compositor gesture for this finger count are not sent to clients.
     captured: bool,
+    /// Once it's clear which way it goes: whether it moves the workspaces or boards under the
+    /// fingers (sideways: along x), or runs its gesture when it ends.
+    moving: Option<(bool, bool)>,
 }
 
 /// Distance (logical px) a captured swipe needs to trigger its action.
 const SWIPE_THRESHOLD: f64 = 60.0;
+/// How far a swipe goes before it's clear which way.
+const SWIPE_DECIDE: f64 = 12.0;
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
@@ -57,10 +62,10 @@ impl State {
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } | InputEvent::SwitchToggle { .. }
         );
-        let screens_were_off = !self.lebedia.monitors_active;
+        let screens_were_off = !self.oppas.monitors_active;
         if is_activity {
-            self.lebedia.idle_notifier_state.notify_activity(&self.lebedia.seat);
-            self.lebedia.last_activity = std::time::Instant::now();
+            self.oppas.idle_notifier_state.notify_activity(&self.oppas.seat);
+            self.oppas.last_activity = std::time::Instant::now();
             self.wake_monitors();
         }
 
@@ -74,7 +79,7 @@ impl State {
             InputEvent::GestureSwipeUpdate { event } => self.on_swipe_update::<B>(event),
             InputEvent::GestureSwipeEnd { event } => self.on_swipe_end::<B>(event),
             InputEvent::GesturePinchBegin { event } => {
-                let pointer = self.lebedia.seat.get_pointer().unwrap();
+                let pointer = self.oppas.seat.get_pointer().unwrap();
                 let ev = GesturePinchBeginEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -83,7 +88,7 @@ impl State {
                 pointer.gesture_pinch_begin(self, &ev);
             }
             InputEvent::GesturePinchUpdate { event } => {
-                let pointer = self.lebedia.seat.get_pointer().unwrap();
+                let pointer = self.oppas.seat.get_pointer().unwrap();
                 let ev = PointerPinchUpdate {
                     time: event.time(),
                     delta: event.delta(),
@@ -93,7 +98,7 @@ impl State {
                 pointer.gesture_pinch_update(self, &ev);
             }
             InputEvent::GesturePinchEnd { event } => {
-                let pointer = self.lebedia.seat.get_pointer().unwrap();
+                let pointer = self.oppas.seat.get_pointer().unwrap();
                 let ev = GesturePinchEndEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -102,7 +107,7 @@ impl State {
                 pointer.gesture_pinch_end(self, &ev);
             }
             InputEvent::GestureHoldBegin { event } => {
-                let pointer = self.lebedia.seat.get_pointer().unwrap();
+                let pointer = self.oppas.seat.get_pointer().unwrap();
                 let ev = GestureHoldBeginEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -111,7 +116,7 @@ impl State {
                 pointer.gesture_hold_begin(self, &ev);
             }
             InputEvent::GestureHoldEnd { event } => {
-                let pointer = self.lebedia.seat.get_pointer().unwrap();
+                let pointer = self.oppas.seat.get_pointer().unwrap();
                 let ev = GestureHoldEndEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -141,10 +146,10 @@ impl State {
 
     fn on_swipe_begin<B: InputBackend>(&mut self, event: B::GestureSwipeBeginEvent) {
         let fingers = event.fingers();
-        let captured = self.lebedia.config.compiled.gestures.iter().any(|g| g.fingers == fingers);
-        self.lebedia.gesture.swipe = Some(Swipe { fingers, dx: 0.0, dy: 0.0, captured });
+        let captured = self.oppas.config.compiled.gestures.iter().any(|g| g.fingers == fingers);
+        self.oppas.gesture.swipe = Some(Swipe { fingers, dx: 0.0, dy: 0.0, captured, moving: None });
         if !captured {
-            let pointer = self.lebedia.seat.get_pointer().unwrap();
+            let pointer = self.oppas.seat.get_pointer().unwrap();
             let ev = GestureSwipeBeginEvent {
                 serial: SERIAL_COUNTER.next_serial(),
                 time: event.time(),
@@ -156,7 +161,7 @@ impl State {
 
     fn on_swipe_update<B: InputBackend>(&mut self, event: B::GestureSwipeUpdateEvent) {
         let delta = event.delta();
-        let captured = match &mut self.lebedia.gesture.swipe {
+        let captured = match &mut self.oppas.gesture.swipe {
             Some(swipe) => {
                 swipe.dx += delta.x;
                 swipe.dy += delta.y;
@@ -164,17 +169,51 @@ impl State {
             }
             None => false,
         };
+        if captured {
+            self.swipe_moved(delta.x, delta.y);
+            return;
+        }
         if !captured {
-            let pointer = self.lebedia.seat.get_pointer().unwrap();
+            let pointer = self.oppas.seat.get_pointer().unwrap();
             let ev = PointerSwipeUpdate { time: event.time(), delta };
             pointer.gesture_swipe_update(self, &ev);
         }
     }
 
+    /// A captured swipe moved: once it's clear which way, the workspaces or boards follow it
+    /// (when that's what its gesture does).
+    fn swipe_moved(&mut self, dx: f64, dy: f64) {
+        let lb = &mut self.oppas;
+        let Some(swipe) = &mut lb.gesture.swipe else { return };
+        match swipe.moving {
+            Some((true, sideways)) => lb.swipe_update(if sideways { dx } else { dy }),
+            Some((false, _)) => {}
+            None if swipe.dx.hypot(swipe.dy) >= SWIPE_DECIDE => {
+                let sideways = swipe.dx.abs() >= swipe.dy.abs();
+                let (fingers, so_far) = (swipe.fingers, if sideways { swipe.dx } else { swipe.dy });
+                let started = match (crate::wm::swipe::swipe_axis(&lb.config, fingers, sideways), lb.active_output()) {
+                    (Some((axis, sign)), Some(output)) => lb.swipe_begin(output, axis, sign, crate::wm::swipe::TOUCHPAD_DISTANCE),
+                    _ => false,
+                };
+                if let Some(swipe) = &mut lb.gesture.swipe {
+                    swipe.moving = Some((started, sideways));
+                }
+                if started {
+                    lb.swipe_update(so_far);
+                }
+            }
+            None => {}
+        }
+    }
+
     fn on_swipe_end<B: InputBackend>(&mut self, event: B::GestureSwipeEndEvent) {
-        let Some(swipe) = self.lebedia.gesture.swipe.take() else { return };
+        let Some(swipe) = self.oppas.gesture.swipe.take() else { return };
+        if matches!(swipe.moving, Some((true, _))) {
+            self.oppas.swipe_end(event.cancelled());
+            return;
+        }
         if !swipe.captured {
-            let pointer = self.lebedia.seat.get_pointer().unwrap();
+            let pointer = self.oppas.seat.get_pointer().unwrap();
             let ev = GestureSwipeEndEvent {
                 serial: SERIAL_COUNTER.next_serial(),
                 time: event.time(),
@@ -194,7 +233,7 @@ impl State {
             Direction::Down
         };
         let action = self
-            .lebedia
+            .oppas
             .config
             .compiled
             .gestures

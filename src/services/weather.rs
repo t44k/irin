@@ -12,7 +12,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{LoopHandle, RegistrationToken, channel};
 
 use crate::config::{WeatherConfig, WeatherUnits};
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -258,11 +258,11 @@ impl Weather {
         let (results, receiver) = channel::channel::<Done>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(done) = event {
-                state.lebedia.weather_done(done);
+                state.oppas.weather_done(done);
             }
         });
         let (jobs, queue) = mpsc::channel::<Job>();
-        let spawned = std::thread::Builder::new().name("lebedia-weather".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("oppas-weather".into()).spawn(move || {
             crate::priority::background();
             while let Ok(job) = queue.recv() {
                 let done = match job {
@@ -298,7 +298,7 @@ impl Weather {
     }
 }
 
-impl Lebedia {
+impl Oppas {
     /// Fetches the forecast now and every `refresh_minutes` after (or looks the place up first).
     pub fn refresh_weather(&mut self) {
         let config = self.config.weather();
@@ -320,8 +320,8 @@ impl Lebedia {
         self.weather.timer = self
             .loop_handle
             .insert_source(Timer::from_duration(every), |_, _, state| {
-                state.lebedia.weather.timer = None;
-                state.lebedia.refresh_weather();
+                state.oppas.weather.timer = None;
+                state.oppas.refresh_weather();
                 TimeoutAction::Drop
             })
             .ok();
@@ -340,7 +340,7 @@ impl Lebedia {
             Done::Forecast(Ok(state)) => self.services_state.weather = Some(state),
             Done::Forecast(Err(err)) => {
                 tracing::warn!("weather: {err}");
-                if self.lebmenu.panel.is_open() && self.lebmenu.panel.page == "weather" {
+                if self.oppmenu.panel.is_open() && self.oppmenu.panel.page == "weather" {
                     self.panel_error(format!("Weather: {err}"));
                 }
             }

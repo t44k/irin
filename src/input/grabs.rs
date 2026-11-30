@@ -49,7 +49,7 @@ pub struct WindowGrab {
 
 /// Makes a tiled window float where it currently is, so it can be dragged.
 fn ensure_floating(state: &mut State, id: WindowId) -> Option<Rectangle<i32, Logical>> {
-    let lb = &mut state.lebedia;
+    let lb = &mut state.oppas;
     let mapped = lb.window(id)?;
     if mapped.fullscreen {
         return None;
@@ -81,24 +81,24 @@ pub fn start_resize(state: &mut State, seat: &Seat<State>, id: WindowId, serial:
         return;
     }
     let Some(start_data) = pointer.grab_start_data() else { return };
-    if !state.lebedia.window(id).is_some_and(|w| w.floating) {
+    if !state.oppas.window(id).is_some_and(|w| w.floating) {
         return;
     }
-    let Some(rect) = state.lebedia.window(id).and_then(|w| w.float_rect) else { return };
+    let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
     begin_resize(state, id);
     let grab = WindowGrab { start_data, id, kind: Kind::Resize { edges, initial: rect } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
 
 fn compositor_start_data(state: &State, button: u32) -> GrabStartData<State> {
-    let pointer = state.lebedia.seat.get_pointer().unwrap();
+    let pointer = state.oppas.seat.get_pointer().unwrap();
     GrabStartData { focus: None, button, location: pointer.current_location() }
 }
 
 pub fn start_move_with_button(state: &mut State, id: WindowId, button: u32, serial: Serial) {
     let Some(rect) = ensure_floating(state, id) else { return };
     let start_data = compositor_start_data(state, button);
-    let pointer = state.lebedia.seat.get_pointer().unwrap();
+    let pointer = state.oppas.seat.get_pointer().unwrap();
     let grab = WindowGrab { start_data, id, kind: Kind::Move { initial: rect.loc } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
@@ -110,10 +110,10 @@ pub fn start_resize_with_button(
     serial: Serial,
     pos: Point<f64, Logical>,
 ) {
-    if !state.lebedia.window(id).is_some_and(|w| w.floating) {
+    if !state.oppas.window(id).is_some_and(|w| w.floating) {
         return;
     }
-    let Some(rect) = state.lebedia.window(id).and_then(|w| w.float_rect) else { return };
+    let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
     // Resize from the corner nearest to the pointer.
     let center = rect.to_f64().loc + rect.to_f64().size.downscale(2.0).to_point();
     let edges = Edges {
@@ -124,13 +124,13 @@ pub fn start_resize_with_button(
     };
     begin_resize(state, id);
     let start_data = compositor_start_data(state, button);
-    let pointer = state.lebedia.seat.get_pointer().unwrap();
+    let pointer = state.oppas.seat.get_pointer().unwrap();
     let grab = WindowGrab { start_data, id, kind: Kind::Resize { edges, initial: rect } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
 
 fn begin_resize(state: &mut State, id: WindowId) {
-    if let Some(mapped) = state.lebedia.window(id) {
+    if let Some(mapped) = state.oppas.window(id) {
         mapped.toplevel().with_pending_state(|s| s.states.set(xdg_toplevel::State::Resizing));
     }
 }
@@ -138,7 +138,7 @@ fn begin_resize(state: &mut State, id: WindowId) {
 impl WindowGrab {
     fn update(&self, state: &mut State, location: Point<f64, Logical>) {
         let delta = (location - self.start_data.location).to_i32_round::<i32>();
-        let lb = &mut state.lebedia;
+        let lb = &mut state.oppas;
         let Some(mapped) = lb.window(self.id) else { return };
         let ws = mapped.workspace;
         let new_rect = match &self.kind {
@@ -187,7 +187,7 @@ impl WindowGrab {
     }
 
     fn finish(&self, state: &mut State) {
-        let lb = &mut state.lebedia;
+        let lb = &mut state.oppas;
         if let Kind::Resize { .. } = self.kind
             && let Some(mapped) = lb.window(self.id)
         {

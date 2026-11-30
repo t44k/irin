@@ -14,10 +14,12 @@ use super::output_geometry;
 use crate::config::RailMode;
 use crate::layout::stage::{StageParams, StripLayout, strip_layout};
 use crate::layout::tiling::Rect;
-use crate::state::Lebedia;
+use crate::state::Oppas;
 
-/// The compact rail's width, its margin, and the space between its tiles (logical px).
-pub const COMPACT_W: f64 = 64.0;
+/// The compact rail's width, the space between its tiles and the canvas, and between the tiles
+/// (logical px). The screen edge's side has the outer gap only, so the island and the tiles are
+/// as far from the edge as from the windows (with `gaps_out` 8).
+pub const COMPACT_W: f64 = 56.0;
 pub const COMPACT_MARGIN: f64 = 8.0;
 const COMPACT_SPACING: f64 = 8.0;
 /// A hidden rail peeks out when the pointer touches the screen's left edge, this wide.
@@ -59,7 +61,7 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-impl Lebedia {
+impl Oppas {
     /// How the island and rail show on `output`: as chosen at runtime, else its `[[output]]
     /// rail`, else `[layout.rail] mode`.
     pub fn rail_mode(&self, output: &Output) -> RailMode {
@@ -101,6 +103,7 @@ impl Lebedia {
                 strip_margin: COMPACT_MARGIN,
                 thumb_spacing: COMPACT_SPACING,
                 square: true,
+                edge_margin: Some(0.0),
                 ..full
             }),
             RailMode::Hidden => None,
@@ -178,7 +181,7 @@ impl Lebedia {
             RailMode::Compact => {
                 let ws = self.output_state(output)?.workspace;
                 let area = self.workspace_area(ws, output);
-                let (x, w) = (area.loc.x + COMPACT_MARGIN, COMPACT_W - 2.0 * COMPACT_MARGIN);
+                let (x, w) = (area.loc.x, COMPACT_W - COMPACT_MARGIN);
                 Some(Rectangle::new((lerp(x, full.loc.x, e), full.loc.y).into(), (lerp(w, full.size.w, e), full.size.h).into()))
             }
             RailMode::Hidden if e <= 0.0 => None,
@@ -232,7 +235,7 @@ impl Lebedia {
         }
         if let Some(name) = before.filter(|b| hover.as_ref() != Some(b)) {
             let _ = self.loop_handle.insert_source(Timer::from_duration(LEAVE), move |_, _, state| {
-                let lb = &mut state.lebedia;
+                let lb = &mut state.oppas;
                 if lb.rail.hover.as_deref() != Some(&name) {
                     lb.peek(&name, false);
                 }
@@ -277,14 +280,23 @@ mod tests {
     #[test]
     fn compact_tiles_are_square_and_leave_the_canvas_the_rest() {
         let full = StageParams::from(&StageConfig::default());
-        let compact = StageParams { column: Some(COMPACT_W), strip_margin: COMPACT_MARGIN, thumb_spacing: COMPACT_SPACING, square: true, ..full };
+        let compact = StageParams {
+            column: Some(COMPACT_W),
+            strip_margin: COMPACT_MARGIN,
+            thumb_spacing: COMPACT_SPACING,
+            square: true,
+            edge_margin: Some(0.0),
+            ..full
+        };
         let layout = strip_layout(work(), 3, 0, &compact, 64.0, 0, false);
         assert_eq!(layout.stage.loc.x, 8.0 + COMPACT_W);
         assert_eq!(layout.stage.size.w, 1712.0 - COMPACT_W);
         let first = layout.slots[0].rect;
-        assert_eq!(first.size.w, COMPACT_W - 2.0 * COMPACT_MARGIN);
+        assert_eq!(first.size.w, 48.0, "the island's width");
         assert_eq!(first.size.w, first.size.h, "square");
-        assert_eq!(first.loc.x, 8.0 + COMPACT_MARGIN);
+        // As far from the screen's edge (the work area's 8) as from the canvas.
+        assert_eq!(first.loc.x, 8.0);
+        assert_eq!(layout.stage.loc.x - (first.loc.x + first.size.w), 8.0);
         // The full rail keeps today's share.
         let layout = strip_layout(work(), 3, 0, &full, 64.0, 0, false);
         assert_eq!(layout.stage.loc.x, 8.0 + (1712.0f64 * 0.18).round());

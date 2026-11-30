@@ -8,7 +8,7 @@ mod handlers;
 mod input;
 mod ipc;
 mod layout;
-mod lebmenu;
+mod oppmenu;
 mod night;
 mod paths;
 mod power;
@@ -42,17 +42,17 @@ use crate::config::keys::ModKey;
 use crate::state::State;
 
 const USAGE: &str = "\
-lebedia: a Wayland compositor built around a Stage Manager-style layout
+oppas: a Wayland compositor built around a Stage Manager-style layout
 
 usage:
-  lebedia [--backend udev|winit|headless] [--config PATH] [--autostart|--no-autostart]
+  oppas [--backend udev|winit|headless] [--config PATH] [--autostart|--no-autostart]
           [--no-export-env]
-  lebedia msg [--json] <action>|version|windows|workspaces|outputs|focused|pointer|theme|panel|widgets|services
-  lebedia validate [PATH]
+  oppas msg [--json] <action>|version|windows|workspaces|outputs|focused|pointer|theme|panel|widgets|services
+  oppas validate [PATH]
 
 The backend defaults to winit (nested, Mod = Alt) inside another Wayland or X11 session and to
 udev (DRM/KMS) on a TTY. Nested sessions skip `autostart` unless --autostart is given.
---no-export-env keeps the systemd/D-Bus environment untouched (for trying lebedia on another
+--no-export-env keeps the systemd/D-Bus environment untouched (for trying oppas on another
 TTY while a different session keeps running).
 ";
 
@@ -66,13 +66,13 @@ fn main() {
             Ok(())
         }
         Some("-V" | "--version") => {
-            println!("lebedia {}", env!("CARGO_PKG_VERSION"));
+            println!("oppas {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => run(&args),
     };
     if let Err(err) = result {
-        eprintln!("lebedia: {err:#}");
+        eprintln!("oppas: {err:#}");
         std::process::exit(1);
     }
 }
@@ -80,7 +80,7 @@ fn main() {
 fn validate(path: Option<&String>) -> anyhow::Result<()> {
     let path = path.map(PathBuf::from).unwrap_or_else(config::default_path);
     let config = Config::load(&path, None)?;
-    // lebedia runs with these left out; here they're errors.
+    // oppas runs with these left out; here they're errors.
     if !config.compiled.problems.is_empty() {
         anyhow::bail!("{}:\n  {}", path.display(), config.compiled.problems.join("\n  "));
     }
@@ -119,7 +119,7 @@ fn parse_options(args: &[String]) -> anyhow::Result<Options> {
 
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_env("LEBEDIA_LOG")
+    let filter = EnvFilter::try_from_env("OPPAS_LOG")
         .or_else(|_| EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| EnvFilter::new("info"));
     use std::io::IsTerminal;
@@ -148,13 +148,13 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let config = match Config::load(&config_path, mod_override) {
         Ok(config) => {
             if !config.compiled.problems.is_empty() {
-                spawn::notify("lebedia: left out of the config", &config.compiled.problems.join("\n"));
+                spawn::notify("oppas: left out of the config", &config.compiled.problems.join("\n"));
             }
             config
         }
         Err(err) => {
             warn!("{err:#}; using the built-in default config");
-            spawn::notify("lebedia: config error", &format!("{err:#}"));
+            spawn::notify("oppas: config error", &format!("{err:#}"));
             Config::parse(config::DEFAULT_CONFIG, mod_override).expect("default config is valid")
         }
     };
@@ -172,7 +172,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let socket_name = socket.socket_name().to_os_string();
     event_loop
         .handle()
-        .insert_source(socket, |stream, _, state| state.lebedia.insert_client(stream))
+        .insert_source(socket, |stream, _, state| state.oppas.insert_client(stream))
         .map_err(|err| anyhow::anyhow!("inserting the socket source: {err}"))?;
     event_loop
         .handle()
@@ -184,7 +184,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             Ok(PostAction::Continue)
         })
         .map_err(|err| anyhow::anyhow!("inserting the display source: {err}"))?;
-    info!(socket = %socket_name.to_string_lossy(), nested, "starting lebedia {}", env!("CARGO_PKG_VERSION"));
+    info!(socket = %socket_name.to_string_lossy(), nested, "starting oppas {}", env!("CARGO_PKG_VERSION"));
 
     let mut state = if headless {
         let backend = backend::headless::HeadlessBackend::new()?;
@@ -223,8 +223,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         state.on_lid(true);
     }
 
-    let animations = state.lebedia.config.animations.clone();
-    state.lebedia.animations.configure(&animations);
+    let animations = state.oppas.config.animations.clone();
+    state.oppas.animations.configure(&animations);
 
     let ipc_path = match ipc::start(&mut state) {
         Ok(path) => Some(path),
@@ -241,19 +241,19 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         export_session_env(&state);
     }
     if !headless {
-        xwayland::start(&mut state.lebedia);
+        xwayland::start(&mut state.oppas);
     }
     let autostart = options.autostart.unwrap_or(!nested);
     if autostart {
-        for cmd in state.lebedia.config.autostart.clone() {
-            spawn::spawn_shell(&state.lebedia, &cmd);
+        for cmd in state.oppas.config.autostart.clone() {
+            spawn::spawn_shell(&state.oppas, &cmd);
         }
         // Started into a special workspace (the scratchboard), without showing it.
         let now = std::time::Instant::now();
-        for special in state.lebedia.config.special.clone() {
+        for special in state.oppas.config.special.clone() {
             for cmd in &special.autostart {
-                if let Some(session) = spawn::spawn_shell(&state.lebedia, cmd) {
-                    state.lebedia.pending_autostart.push((session, special.name.clone(), now));
+                if let Some(session) = spawn::spawn_shell(&state.oppas, cmd) {
+                    state.oppas.pending_autostart.push((session, special.name.clone(), now));
                 }
             }
         }
@@ -261,8 +261,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
     // Whatever the reason for leaving, the notification and clipboard histories get written.
-    state.lebedia.save_history();
-    state.lebedia.save_clipboard();
+    state.oppas.save_history();
+    state.oppas.save_clipboard();
 
     if let Some(path) = ipc_path {
         let _ = std::fs::remove_file(path);
@@ -274,22 +274,22 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 /// Lets D-Bus activated services and systemd user units (portals!) find this session.
 fn export_session_env(state: &State) {
     let mut args = vec!["--systemd".to_string()];
-    for (key, value) in spawn::session_env(&state.lebedia) {
+    for (key, value) in spawn::session_env(&state.oppas) {
         if matches!(
             key.as_str(),
-            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_TYPE" | "XDG_SESSION_DESKTOP" | "DISPLAY" | "LEBEDIA_SOCKET"
+            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_TYPE" | "XDG_SESSION_DESKTOP" | "DISPLAY" | "OPPAS_SOCKET"
         ) {
             args.push(format!("{key}={value}"));
         }
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    spawn::spawn(&state.lebedia, "dbus-update-activation-environment", &args);
+    spawn::spawn(&state.oppas, "dbus-update-activation-environment", &args);
 }
 
 /// Reloads the config shortly after it changes on disk (editors save in several steps).
 fn watch_config(state: &mut State) -> anyhow::Result<()> {
     use inotify::{Inotify, WatchMask};
-    let path = state.lebedia.config_path.clone();
+    let path = state.oppas.config_path.clone();
     let dir = path.parent().context("config path has no directory")?.to_path_buf();
     let file_name = path.file_name().context("config path has no file name")?.to_os_string();
     let inotify = Inotify::init()?;
@@ -300,7 +300,7 @@ fn watch_config(state: &mut State) -> anyhow::Result<()> {
 
     let pending = std::rc::Rc::new(std::cell::Cell::new(false));
     state
-        .lebedia
+        .oppas
         .loop_handle
         .clone()
         .insert_source(Generic::new(inotify, Interest::READ, Mode::Level), move |_, inotify, state| {
@@ -321,7 +321,7 @@ fn watch_config(state: &mut State) -> anyhow::Result<()> {
             if relevant && !pending.get() {
                 pending.set(true);
                 let pending = pending.clone();
-                let _ = state.lebedia.loop_handle.insert_source(
+                let _ = state.oppas.loop_handle.insert_source(
                     Timer::from_duration(Duration::from_millis(150)),
                     move |_, _, state| {
                         pending.set(false);

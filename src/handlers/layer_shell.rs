@@ -10,7 +10,7 @@ use crate::wm::FocusTarget;
 
 impl WlrLayerShellHandler for State {
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
-        &mut self.lebedia.layer_shell_state
+        &mut self.oppas.layer_shell_state
     }
 
     fn new_layer_surface(
@@ -20,7 +20,7 @@ impl WlrLayerShellHandler for State {
         _layer: Layer,
         namespace: String,
     ) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let output = wl_output.as_ref().and_then(Output::from_resource).or_else(|| lb.active_output());
         let Some(output) = output else {
             surface.send_close();
@@ -33,7 +33,7 @@ impl WlrLayerShellHandler for State {
     }
 
     fn layer_destroyed(&mut self, surface: WlrLayerSurface) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let mut affected = None;
         for os in &lb.outputs {
             let mut map = layer_map_for_output(&os.output);

@@ -1,19 +1,19 @@
-# lebedia plugins
+# oppas plugins
 
-Every hub page and menu island widget (lebmenu) comes from a plugin. The built-in ones (home,
-power, Wi-Fi, Bluetooth, media, weather, settings, …) are part of lebedia; external ones are
-programs you write in any language. They talk to lebedia with **JSON lines**: one JSON object
-per line, on the plugin's stdin and stdout. stderr goes to lebedia's log.
+Every hub page and menu island widget (oppmenu) comes from a plugin. The built-in ones (home,
+power, Wi-Fi, Bluetooth, media, weather, settings, …) are part of oppas; external ones are
+programs you write in any language. They talk to oppas with **JSON lines**: one JSON object
+per line, on the plugin's stdin and stdout. stderr goes to oppas's log.
 
 A plugin runs as its own process, started with the session and stopped with it. If it exits,
-lebedia starts it again after 1 s, 2 s, 4 s… (up to a minute). It can't freeze or crash the
+oppas starts it again after 1 s, 2 s, 4 s… (up to a minute). It can't freeze or crash the
 compositor.
 
 ## Enabling one
 
 ```toml
 [plugins.fans]
-exec = "~/code/lebedia/examples/plugins/fan-speed"
+exec = "~/code/oppas/examples/plugins/fan-speed"
 # enabled = false        # keep it configured but stopped
 units = "krpm"           # anything else is passed to the plugin as its settings
 ```
@@ -22,8 +22,8 @@ The table name (`fans`) is the plugin's id. Its widgets are named `<id>:<widget>
 `[menu]` lanes, e.g. `top = ["workspace", "fans:rpm"]`, or pick them in Settings.
 
 The program runs through `/bin/sh -c "exec …"` with the session environment
-(`WAYLAND_DISPLAY`, `LEBEDIA_SOCKET`, so it can call `lebedia msg …` itself) and
-`LEBEDIA_PLUGIN=<id>`.
+(`WAYLAND_DISPLAY`, `OPPAS_SOCKET`, so it can call `oppas msg …` itself) and
+`OPPAS_PLUGIN=<id>`.
 
 ## From the plugin
 
@@ -35,7 +35,7 @@ The program runs through `/bin/sh -c "exec …"` with the session environment
 | `{"type":"flash","id":"rpm"}` | Shows the widget across the row under the clock for a moment. |
 | `{"type":"page","node":{…}}` | Its page, as a node tree (below); `null` clears it. |
 | `{"type":"tile","node":{…}}` | A tile for the home page (usually a `tile` node). |
-| `{"type":"log","level":"info","message":"…"}` | Into lebedia's log (`info`, `warn`, `error`). |
+| `{"type":"log","level":"info","message":"…"}` | Into oppas's log (`info`, `warn`, `error`). |
 
 Colors are theme role names (`primary`, `on_surface`, `tertiary`, `error`, …), optionally with
 an alpha (`on_surface/0.5`), or `#rrggbb`.
@@ -49,7 +49,7 @@ an alpha (`on_surface/0.5`), or `#rrggbb`.
 | `{"type":"theme","theme":{…}}` | The palette changed (a new wallpaper). |
 | `{"type":"visible","page":true}` | Its page was shown (or hidden): a good time to start or stop work. |
 | `{"type":"event","id":"units","event":{"kind":"select","index":1}}` | Something happened on its page. |
-| `{"type":"ipc","args":["…"]}` | `lebedia msg plugin <id> …` was run. |
+| `{"type":"ipc","args":["…"]}` | `oppas msg plugin <id> …` was run. |
 | `{"type":"event","id":"tool:boost","event":{"kind":"click","button":272}}` | One of its toolbar buttons was clicked (272 left, 273 right, 274 middle). |
 | `{"type":"shutdown"}` | It's about to be stopped. |
 

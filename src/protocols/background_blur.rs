@@ -115,8 +115,8 @@ impl GlobalDispatch2<ExtBackgroundEffectManagerV1, State> for EffectGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(resource, EffectManagerData);
-        manager.capabilities(capabilities(state.lebedia.config.decoration.window_blur > 0));
-        let managers = &mut state.lebedia.background_blur.managers;
+        manager.capabilities(capabilities(state.oppas.config.decoration.window_blur > 0));
+        let managers = &mut state.oppas.background_blur.managers;
         managers.retain(|m| m.upgrade().is_ok());
         managers.push(manager.downgrade());
     }

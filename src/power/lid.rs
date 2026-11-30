@@ -4,7 +4,7 @@
 
 use smithay::output::Output;
 
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LidEffect {
@@ -48,7 +48,7 @@ pub fn acpi_lid_closed() -> Option<bool> {
 
 impl State {
     pub fn on_lid(&mut self, closed: bool) {
-        let lb = &self.lebedia;
+        let lb = &self.oppas;
         let configured = lb.config.idle.lid_output.clone();
         let panels: Vec<Output> =
             lb.outputs.iter().map(|o| o.output.clone()).filter(|o| is_panel(&o.name(), configured.as_deref())).collect();
@@ -59,7 +59,7 @@ impl State {
             match effect {
                 LidEffect::PanelsOff(_) => {
                     for output in &panels {
-                        if let Some(os) = self.lebedia.output_state_mut(output) {
+                        if let Some(os) = self.oppas.output_state_mut(output) {
                             os.lid_off = true;
                         }
                         self.backend.set_output_power(output, false);
@@ -67,28 +67,28 @@ impl State {
                 }
                 LidEffect::PanelsOn(_) => {
                     for output in &panels {
-                        if let Some(os) = self.lebedia.output_state_mut(output) {
+                        if let Some(os) = self.oppas.output_state_mut(output) {
                             os.lid_off = false;
                         }
                         self.backend.set_output_power(output, true);
                     }
-                    self.lebedia.queue_redraw_all();
+                    self.oppas.queue_redraw_all();
                 }
-                LidEffect::Lock => self.lebedia.lock_now(),
+                LidEffect::Lock => self.oppas.lock_now(),
                 LidEffect::Activity => {
-                    self.lebedia.idle_notifier_state.notify_activity(&self.lebedia.seat);
-                    self.lebedia.last_activity = std::time::Instant::now();
-                    self.lebedia.wake_grace_until = None;
+                    self.oppas.idle_notifier_state.notify_activity(&self.oppas.seat);
+                    self.oppas.last_activity = std::time::Instant::now();
+                    self.oppas.wake_grace_until = None;
                     self.wake_monitors();
                 }
             }
         }
-        self.lebedia.check_sleep_wait();
-        self.lebedia.maybe_confirm_lock();
+        self.oppas.check_sleep_wait();
+        self.oppas.maybe_confirm_lock();
     }
 }
 
-impl Lebedia {
+impl Oppas {
     /// Whether `output` shows anything (not turned off by DPMS or the lid).
     pub fn output_lit(&self, output: &Output) -> bool {
         self.monitors_active && self.output_state(output).is_some_and(|o| !o.lid_off)

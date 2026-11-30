@@ -4,6 +4,7 @@ pub mod ops;
 pub mod boards;
 pub mod placing;
 pub mod rail;
+pub mod swipe;
 mod sets;
 
 use std::time::Duration;
@@ -54,7 +55,7 @@ pub struct Mapped {
 
 impl Mapped {
     pub fn toplevel(&self) -> &smithay::wayland::shell::xdg::ToplevelSurface {
-        self.window.toplevel().expect("lebedia only maps xdg toplevels")
+        self.window.toplevel().expect("oppas only maps xdg toplevels")
     }
 }
 

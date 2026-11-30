@@ -5,6 +5,7 @@ pub mod backdrop;
 pub mod blur;
 pub mod blur_gl;
 pub mod clipped;
+pub mod freeze;
 mod rail;
 pub mod shaders;
 pub mod thumbnail;
@@ -16,10 +17,11 @@ use std::time::{Duration, Instant};
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
+use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::{AsRenderElements, Id, Kind};
 use smithay::backend::renderer::gles::element::PixelShaderElement;
-use smithay::backend::renderer::gles::{GlesRenderer, Uniform, UniformValue};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, Uniform, UniformValue};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::desktop::layer_map_for_output;
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus};
@@ -41,7 +43,7 @@ use crate::layout::tilt::Tilt;
 use crate::layout::tiling::{Rect, TileId};
 use crate::layout::{Placement, SlotView, TitlebarView, Visual};
 use crate::config::Color;
-use crate::state::Lebedia;
+use crate::state::Oppas;
 use crate::ui::{UiBuffer, UiElement};
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -57,6 +59,8 @@ render_elements! {
     Ui = UiElement,
     Blur = blur::BlurElement,
     Backdrop = backdrop::BackdropElement,
+    /// A screen held still for a screenshot.
+    Frozen = TextureRenderElement<GlesTexture>,
 }
 
 /// How much more detailed than a strip slot a preview's offscreen copy is (its mipmaps filter
@@ -89,6 +93,9 @@ pub struct Renderables {
     blurs: HashMap<String, blur::Blur>,
     /// For the blur behind translucent windows, this frame (none when it's off).
     blurring: Option<backdrop::Blurring>,
+    /// Where this frame's elements below the overlay layer start (past the end when there's no
+    /// such thing: the lock screen), for a screenshot's still picture.
+    below_overlay: usize,
 }
 
 /// Plane-shader elements keep a stable id per key and a commit counter that moves whenever
@@ -132,8 +139,25 @@ struct CachedBorder {
     params: [f32; 3],
 }
 
-impl Lebedia {
+impl Oppas {
+    /// What `output` shows now: the live scene, or the picture it's held still at for a
+    /// screenshot.
     pub fn output_elements(&mut self, renderer: &mut GlesRenderer, output: &Output) -> Vec<OutputElements> {
+        if let Some(frozen) = self.frozen_elements(renderer, output) {
+            return frozen;
+        }
+        let elements = self.live_output_elements(renderer, output);
+        if self.freeze_pending(output) {
+            self.take_freeze_frame(renderer, output, &elements);
+            if let Some(frozen) = self.frozen_elements(renderer, output) {
+                return frozen;
+            }
+        }
+        elements
+    }
+
+    fn live_output_elements(&mut self, renderer: &mut GlesRenderer, output: &Output) -> Vec<OutputElements> {
+        self.renderables.below_overlay = usize::MAX;
         let scale = output.current_scale().fractional_scale();
         let output_geo = output_geometry(output).to_f64();
         let shaders = Shaders::get(renderer);
@@ -175,6 +199,7 @@ impl Lebedia {
 
         // The overlay layer (slurp picking a region) goes over the launcher and the hub too.
         layer_elements(renderer, output, Layer::Overlay, scale, blurring.as_ref(), &mut elements);
+        self.renderables.below_overlay = elements.len();
 
         if let Some(launcher) = self.launcher_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(launcher));
@@ -203,7 +228,7 @@ impl Lebedia {
             }
         }
 
-        // A fullscreen window covers the top layer and everything below (lebmenu shows over it
+        // A fullscreen window covers the top layer and everything below (oppmenu shows over it
         // only for a critical notification).
         let top_ws = special.unwrap_or(regular);
         if let Some(id) = self.workspace(top_ws).and_then(|w| w.set().fullscreen)
@@ -268,7 +293,9 @@ impl Lebedia {
                 let width = output_geo.size.w;
                 let dir = f64::from(slide.direction);
                 let p = slide.progress;
-                self.workspace_elements(renderer, shaders.as_deref(), slide.to, output, Point::from((dir * width * (1.0 - p), 0.0)), scale, &mut behind);
+                if let Some(to) = slide.to {
+                    self.workspace_elements(renderer, shaders.as_deref(), to, output, Point::from((dir * width * (1.0 - p), 0.0)), scale, &mut behind);
+                }
                 self.workspace_elements(renderer, shaders.as_deref(), slide.from, output, Point::from((-dir * width * p, 0.0)), scale, &mut behind);
             }
             None => {
@@ -352,7 +379,7 @@ impl Lebedia {
         let content = self.bar_content(output);
         // Pop-up pictures: sent along, or icons (which load in the background).
         let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
-        let px = (crate::lebmenu::popups::ICON * scale).round() as u32;
+        let px = (crate::oppmenu::popups::ICON * scale).round() as u32;
         let tray_srcs: Vec<String> = content.tray.iter().filter_map(|t| t.image.clone()).collect();
         for src in content
             .popups
@@ -399,12 +426,22 @@ impl Lebedia {
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         let mut drawn = None;
         let lookup = |src: &str| images.get(src).cloned();
-        let card = crate::lebmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, clips, images: &lookup };
+        let card = crate::oppmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, clips, images: &lookup };
         buffer.update(renderer, key, geometry.size, |cr| {
             drawn = Some(if compact {
-                crate::lebmenu::menubar::draw_compact(cr, scale, rect.size.w, rect.size.h, content.clock.as_deref(), ui, colors)
+                crate::oppmenu::menubar::draw_compact(
+                    cr,
+                    scale,
+                    rect.size.w,
+                    rect.size.h,
+                    content.clock.as_deref(),
+                    content.workspace.as_ref(),
+                    ui,
+                    colors,
+                    palette,
+                )
             } else {
-                crate::lebmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
+                crate::oppmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
             });
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
@@ -412,7 +449,7 @@ impl Lebedia {
         }
         // Clicks go by the widget boxes of what's on screen.
         if let Some(layout) = drawn {
-            self.lebmenu.set_layout(&output.name(), rect.loc, layout);
+            self.oppmenu.set_layout(&output.name(), rect.loc, layout);
         }
     }
 
@@ -516,6 +553,23 @@ impl Lebedia {
         let titlebars = workspace.titlebars.clone();
         let current_set = set.id;
 
+        // A swipe between boards: both scroll on the canvas, the bands of pinned tiles and the
+        // rail stay put.
+        if let Some(slide) = self.animations.board_slide(output).filter(|s| s.workspace == ws) {
+            let height = output_geometry(output).size.h as f64;
+            let (dir, p) = (f64::from(slide.direction), slide.progress);
+            if let Some(to) = slide.to {
+                self.board_elements(renderer, shaders, ws, to, output, offset + Point::from((0.0, dir * height * (1.0 - p))), scale, out);
+            }
+            self.board_elements(renderer, shaders, ws, slide.from, output, offset + Point::from((0.0, -dir * height * p)), scale, out);
+            let pinned: Vec<WindowId> = self.workspace(ws).map(|w| w.pinned_tiles.iter().map(|p| p.id).collect()).unwrap_or_default();
+            for id in pinned {
+                self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
+            }
+            self.rail(renderer, shaders, ws, output, offset, scale, &slots, &HashSet::new(), out);
+            return;
+        }
+
         for &id in &floating {
             if cover != Some(id) {
                 self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
@@ -554,8 +608,61 @@ impl Lebedia {
         for p in tiled.iter().filter(|p| p.is_live() && !morphing.contains(&p.id)) {
             self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out);
         }
+        self.rail(renderer, shaders, ws, output, offset, scale, &slots, &morphing, out);
+    }
 
-        // The rail: full, it shows each board's windows over a plate; compact, an icon per board.
+    /// A board's windows where its tiling (and floating) puts them on the canvas, moved by
+    /// `offset`, drawn live whether it's the one up or not (a swipe between boards).
+    #[allow(clippy::too_many_arguments)]
+    fn board_elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: Option<&Shaders>,
+        ws: WorkspaceId,
+        board: SetId,
+        output: &Output,
+        offset: Point<f64, Logical>,
+        scale: f64,
+        out: &mut Vec<OutputElements>,
+    ) {
+        let Some(workspace) = self.workspace(ws) else { return };
+        let Some(set) = workspace.strip.sets.iter().find(|s| s.id == board) else { return };
+        let area = workspace.tiling_area;
+        let mut windows: Vec<(WindowId, Rect)> = set
+            .floating
+            .iter()
+            .rev()
+            .filter_map(|id| Some((*id, self.window(*id)?.float_rect?.to_f64())))
+            .collect();
+        match (set.fullscreen, set.maximized) {
+            (Some(id), _) => windows.push((id, output_geometry(output).to_f64())),
+            (None, Some(id)) => windows.push((id, area)),
+            (None, None) => windows.extend(
+                set.tiling
+                    .arrange(area, self.config.layout.gaps_in)
+                    .into_iter()
+                    .filter_map(|(tile, rect)| Some((set.tile(tile)?.active_window()?, rect))),
+            ),
+        }
+        for (id, rect) in windows {
+            self.window_elements_in(renderer, shaders, id, output, Rectangle::new(rect.loc + offset, rect.size), scale, out);
+        }
+    }
+
+    /// The rail: full, it shows each board's windows over a plate; compact, an icon per board.
+    #[allow(clippy::too_many_arguments)]
+    fn rail(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: Option<&Shaders>,
+        ws: WorkspaceId,
+        output: &Output,
+        offset: Point<f64, Logical>,
+        scale: f64,
+        slots: &[SlotView],
+        morphing: &HashSet<WindowId>,
+        out: &mut Vec<OutputElements>,
+    ) {
         let Some(shaders) = shaders else { return };
         match self.rail_mode(output) {
             crate::config::RailMode::Full => {
@@ -567,7 +674,7 @@ impl Lebedia {
                         (slot.clone(), VisualFrame { rect: Rectangle::new(frame.rect.loc + offset, frame.rect.size), ..frame })
                     })
                     .collect();
-                self.rail_elements(shaders, ws, output, scale, &frames, &morphing, out);
+                self.rail_elements(shaders, ws, output, scale, &frames, morphing, out);
             }
             crate::config::RailMode::Compact => self.compact_rail_elements(renderer, ws, output, offset, scale, out),
             crate::config::RailMode::Hidden => (),
@@ -875,13 +982,28 @@ impl Lebedia {
                 return;
             }
         }
+        // Position animates; size jumps to whatever the client draws.
+        let rect = Rectangle::new(frame.rect.loc + offset, placement.rect.size);
+        self.window_elements_in(renderer, shaders, id, output, rect, scale, out);
+    }
+
+    /// A window drawn live in `rect` (global logical), with its border.
+    #[allow(clippy::too_many_arguments)]
+    fn window_elements_in(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: Option<&Shaders>,
+        id: WindowId,
+        output: &Output,
+        rect: Rectangle<f64, Logical>,
+        scale: f64,
+        out: &mut Vec<OutputElements>,
+    ) {
         let output_loc = output_geometry(output).loc.to_f64();
         let Some(mapped) = self.window(id) else { return };
         let fullscreen = mapped.fullscreen;
         let open = self.animations.open_progress(id);
         let alpha = open as f32;
-        // Position animates; size jumps to whatever the client draws.
-        let rect = Rectangle::new(frame.rect.loc + offset, placement.rect.size);
         let window_geo = mapped.window.geometry();
         let geo_loc = window_geo.loc.to_f64();
         let loc: Point<i32, Physical> = (rect.loc - output_loc - geo_loc).to_physical_precise_round(scale);
@@ -1097,7 +1219,7 @@ impl Lebedia {
         let mut slides = self.visible_workspaces_on(output);
         if let Some(slide) = self.animations.workspace_slide(output) {
             slides.push(slide.from);
-            slides.push(slide.to);
+            slides.extend(slide.to);
         }
         if let Some(slide) = self.animations.special_slide(output) {
             slides.push(slide.workspace);
@@ -1189,8 +1311,8 @@ impl Lebedia {
         {
             let output = output.clone();
             let _ = self.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, state| {
-                state.lebedia.renderables.thumbnail_timers.remove(&output.name());
-                state.lebedia.queue_redraw(&output);
+                state.oppas.renderables.thumbnail_timers.remove(&output.name());
+                state.oppas.queue_redraw(&output);
                 TimeoutAction::Drop
             });
         }
@@ -1307,7 +1429,7 @@ fn plane_signature(fill: &Fill<'_>, params: &PlaneParams, output_loc: Point<f64,
     ]
 }
 
-fn layer_elements(
+pub(super) fn layer_elements(
     renderer: &mut GlesRenderer,
     output: &Output,
     layer: Layer,

@@ -61,13 +61,13 @@ impl BufferHandler for State {
 
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
-        &self.lebedia.shm_state
+        &self.oppas.shm_state
     }
 }
 
 impl DmabufHandler for State {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.lebedia.dmabuf_state
+        &mut self.oppas.dmabuf_state
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
@@ -85,11 +85,11 @@ impl SeatHandler for State {
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<State> {
-        &mut self.lebedia.seat_state
+        &mut self.oppas.seat_state
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        let dh = &self.lebedia.display_handle;
+        let dh = &self.oppas.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
@@ -98,8 +98,8 @@ impl SeatHandler for State {
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         // Called with the pointer's lock held (from inside `PointerHandle::motion`): asking the
         // pointer anything here, like its location, would deadlock.
-        self.lebedia.cursor_status = image;
-        self.lebedia.queue_redraw_all();
+        self.oppas.cursor_status = image;
+        self.oppas.queue_redraw_all();
     }
 
     fn led_state_changed(&mut self, _seat: &Seat<Self>, led_state: LedState) {
@@ -113,7 +113,7 @@ impl TabletSeatHandler for State {
 
 impl DataDeviceHandler for State {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
-        &mut self.lebedia.data_device_state
+        &mut self.oppas.data_device_state
     }
 }
 
@@ -126,18 +126,18 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         type_: GrabType,
     ) {
-        self.lebedia.dnd_icon = icon;
+        self.oppas.dnd_icon = icon;
         match type_ {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().unwrap();
                 let Some(start_data) = pointer.grab_start_data() else { return };
-                let grab = DnDGrab::new_pointer(&self.lebedia.display_handle, start_data, source, seat);
+                let grab = DnDGrab::new_pointer(&self.oppas.display_handle, start_data, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
             }
             GrabType::Touch => {
                 let Some(touch) = seat.get_touch() else { return };
                 let Some(start_data) = touch.grab_start_data() else { return };
-                let grab = DnDGrab::new_touch(&self.lebedia.display_handle, start_data, source, seat);
+                let grab = DnDGrab::new_touch(&self.oppas.display_handle, start_data, source, seat);
                 touch.set_grab(self, grab, serial);
             }
         }
@@ -152,20 +152,20 @@ impl DndGrabHandler for State {
         _seat: Seat<Self>,
         _location: Point<f64, Logical>,
     ) {
-        self.lebedia.dnd_icon = None;
-        self.lebedia.queue_redraw_all();
+        self.oppas.dnd_icon = None;
+        self.oppas.queue_redraw_all();
     }
 }
 
 impl SelectionHandler for State {
-    /// The copy lebedia holds as the clipboard.
+    /// The copy oppas holds as the clipboard.
     type SelectionUserData = std::sync::Arc<crate::clipboard::Payload>;
 
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
         if ty == SelectionTarget::Clipboard {
             match source {
-                Some(source) => self.lebedia.clipboard_copied(source.mime_types()),
-                None => self.lebedia.clipboard_cleared(),
+                Some(source) => self.oppas.clipboard_copied(source.mime_types()),
+                None => self.oppas.clipboard_cleared(),
             }
         }
     }
@@ -179,26 +179,26 @@ impl SelectionHandler for State {
         payload: &Self::SelectionUserData,
     ) {
         if ty == SelectionTarget::Clipboard {
-            self.lebedia.clipboard_send(&mime_type, fd, payload);
+            self.oppas.clipboard_send(&mime_type, fd, payload);
         }
     }
 }
 
 impl PrimarySelectionHandler for State {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
-        &mut self.lebedia.primary_selection_state
+        &mut self.oppas.primary_selection_state
     }
 }
 
 impl wlr_data_control::DataControlHandler for State {
     fn data_control_state(&mut self) -> &mut wlr_data_control::DataControlState {
-        &mut self.lebedia.wlr_data_control_state
+        &mut self.oppas.wlr_data_control_state
     }
 }
 
 impl ext_data_control::DataControlHandler for State {
     fn data_control_state(&mut self) -> &mut ext_data_control::DataControlState {
-        &mut self.lebedia.ext_data_control_state
+        &mut self.oppas.ext_data_control_state
     }
 }
 
@@ -234,11 +234,11 @@ impl FractionalScaleHandler for State {
             root = parent;
         }
         let output = self
-            .lebedia
+            .oppas
             .window_for_surface(&root)
-            .and_then(|id| self.lebedia.window(id))
-            .and_then(|w| self.lebedia.workspace_output(w.workspace))
-            .or_else(|| self.lebedia.active_output());
+            .and_then(|id| self.oppas.window(id))
+            .and_then(|w| self.oppas.workspace_output(w.workspace))
+            .or_else(|| self.oppas.active_output());
         if let Some(output) = output {
             with_states(&surface, |states| {
                 with_fractional_scale(states, |fs| {
@@ -251,7 +251,7 @@ impl FractionalScaleHandler for State {
 
 impl XdgActivationHandler for State {
     fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.lebedia.xdg_activation_state
+        &mut self.oppas.xdg_activation_state
     }
 
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
@@ -260,11 +260,11 @@ impl XdgActivationHandler for State {
         let Some((serial, seat)) = data.serial else {
             return true;
         };
-        if Seat::from_resource(&seat).as_ref() != Some(&self.lebedia.seat) {
+        if Seat::from_resource(&seat).as_ref() != Some(&self.oppas.seat) {
             return false;
         }
-        let keyboard = self.lebedia.seat.get_keyboard().and_then(|k| k.last_enter());
-        let pointer = self.lebedia.seat.get_pointer().and_then(|p| p.last_enter());
+        let keyboard = self.oppas.seat.get_keyboard().and_then(|k| k.last_enter());
+        let pointer = self.oppas.seat.get_pointer().and_then(|p| p.last_enter());
         let _ = [keyboard, pointer].into_iter().flatten().any(|last| serial.is_no_older_than(&last));
         true
     }
@@ -275,14 +275,14 @@ impl XdgActivationHandler for State {
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        let Some(id) = self.lebedia.window_for_surface(&surface) else { return };
+        let Some(id) = self.oppas.window_for_surface(&surface) else { return };
         let recent = token_data.timestamp.elapsed().as_secs() < 10;
         // Tokens handed out with a notification's action count as the click they came from.
-        let ours = self.lebedia.notify_popups.tokens.iter().any(|t| *t == *token);
+        let ours = self.oppas.notify_popups.tokens.iter().any(|t| *t == *token);
         let from_user = token_data.serial.is_some() || ours;
         if recent && from_user {
-            self.lebedia.focus_window(id);
-        } else if let Some(w) = self.lebedia.window_mut(id) {
+            self.oppas.focus_window(id);
+        } else if let Some(w) = self.oppas.window_mut(id) {
             w.urgent = true;
         }
     }
@@ -290,7 +290,7 @@ impl XdgActivationHandler for State {
 
 impl KeyboardShortcutsInhibitHandler for State {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
-        &mut self.lebedia.keyboard_shortcuts_inhibit_state
+        &mut self.oppas.keyboard_shortcuts_inhibit_state
     }
 
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
@@ -319,9 +319,9 @@ impl PointerConstraintsHandler for State {
         if !active {
             return;
         }
-        let Some(id) = self.lebedia.window_for_surface(surface) else { return };
-        let Some(placement) = self.lebedia.placement(id) else { return };
-        let Some(mapped) = self.lebedia.window(id) else { return };
+        let Some(id) = self.oppas.window_for_surface(surface) else { return };
+        let Some(placement) = self.oppas.placement(id) else { return };
+        let Some(mapped) = self.oppas.window(id) else { return };
         let origin = placement.rect.loc - mapped.window.geometry().loc.to_f64();
         pointer.set_location(origin + location);
     }
@@ -329,19 +329,19 @@ impl PointerConstraintsHandler for State {
 
 impl IdleNotifierHandler for State {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
-        &mut self.lebedia.idle_notifier_state
+        &mut self.oppas.idle_notifier_state
     }
 }
 
 impl IdleInhibitHandler for State {
     fn inhibit(&mut self, surface: WlSurface) {
-        self.lebedia.idle_inhibitors.insert(surface);
-        self.lebedia.rearm_idle_timer();
+        self.oppas.idle_inhibitors.insert(surface);
+        self.oppas.rearm_idle_timer();
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        self.lebedia.idle_inhibitors.remove(&surface);
-        self.lebedia.rearm_idle_timer();
+        self.oppas.idle_inhibitors.remove(&surface);
+        self.oppas.rearm_idle_timer();
     }
 }
 
@@ -349,7 +349,7 @@ impl TextInputActivation for State {}
 
 impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: ImPopupSurface) {
-        if let Err(err) = self.lebedia.popups.track_popup(PopupKind::from(surface)) {
+        if let Err(err) = self.oppas.popups.track_popup(PopupKind::from(surface)) {
             warn!("failed to track input method popup: {err}");
         }
     }
@@ -363,9 +363,9 @@ impl InputMethodHandler for State {
     fn popup_repositioned(&mut self, _surface: ImPopupSurface) {}
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        self.lebedia
+        self.oppas
             .window_for_surface(parent)
-            .and_then(|id| self.lebedia.window(id))
+            .and_then(|id| self.oppas.window(id))
             .map(|w| w.window.geometry())
             .unwrap_or_default()
     }
@@ -373,13 +373,13 @@ impl InputMethodHandler for State {
 
 impl VirtualKeyboardHandler for State {
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
-        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
         match event {
             InputEvent::DeviceAdded { device }
             | InputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { device }) => {
                 if let Some(keymap) = device.keymap() {
                     match keyboard.set_keymap_from_keymap_file(self, keymap) {
-                        Ok(()) => self.lebedia.virtual_keymap_active = true,
+                        Ok(()) => self.oppas.virtual_keymap_active = true,
                         Err(err) => warn!("failed to apply virtual keyboard keymap: {err:?}"),
                     }
                 }
@@ -405,18 +405,18 @@ impl VirtualKeyboardHandler for State {
             }
             _ => (),
         }
-        self.lebedia.idle_notifier_state.notify_activity(&self.lebedia.seat);
-        self.lebedia.last_activity = std::time::Instant::now();
+        self.oppas.idle_notifier_state.notify_activity(&self.oppas.seat);
+        self.oppas.last_activity = std::time::Instant::now();
     }
 }
 
 impl ForeignToplevelListHandler for State {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
-        &mut self.lebedia.foreign_toplevel_list_state
+        &mut self.oppas.foreign_toplevel_list_state
     }
 }
 
-impl crate::state::Lebedia {
+impl crate::state::Oppas {
     pub fn queue_redraw_pointer_output(&mut self) {
         let pos = self.pointer_location();
         match self.output_under(pos) {

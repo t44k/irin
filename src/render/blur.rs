@@ -22,11 +22,11 @@ use super::shaders::Shaders;
 /// How far each pass reaches, in pixels of the level it draws.
 pub(super) const OFFSET: f32 = 2.5;
 
-/// `LEBEDIA_BLUR_TIMING=<n>` logs how long the GPU spends on the blur, every `n` frames (it
+/// `OPPAS_BLUR_TIMING=<n>` logs how long the GPU spends on the blur, every `n` frames (it
 /// waits for the GPU to finish each one, so it's for measuring only).
 fn timing() -> Option<u32> {
     static EVERY: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    *EVERY.get_or_init(|| std::env::var("LEBEDIA_BLUR_TIMING").ok().map(|n| n.parse().unwrap_or(120).max(1)))
+    *EVERY.get_or_init(|| std::env::var("OPPAS_BLUR_TIMING").ok().map(|n| n.parse().unwrap_or(120).max(1)))
 }
 
 /// Blur work measured since the last report: frames redrawn, the time to issue their work

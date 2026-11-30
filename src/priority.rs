@@ -1,5 +1,5 @@
 //! Scheduling priority. A compositor should win the CPU over the apps it draws, but started by
-//! greetd, lebedia inherits greetd's nice level and I/O class (ananicy-cpp runs greetd at nice 16
+//! greetd, oppas inherits greetd's nice level and I/O class (ananicy-cpp runs greetd at nice 16
 //! with idle I/O), and so would every app it starts. The event loop asks for a better level
 //! (`[general] nice`, `realtime`) within what the limits allow; worker threads and launched apps
 //! go back to normal.

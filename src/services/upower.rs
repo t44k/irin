@@ -67,7 +67,7 @@ pub async fn run(connection: zbus::Connection, events: channel::Sender<ServiceEv
             None => None,
         };
         if let Some(state) = parse(&all, health) {
-            events.send(ServiceEvent::Battery(state)).context("lebedia is gone")?;
+            events.send(ServiceEvent::Battery(state)).context("oppas is gone")?;
         }
         changes.next().await.context("UPower went away")?;
     }

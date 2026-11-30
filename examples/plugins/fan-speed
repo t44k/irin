@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""lebedia plugin: fan speed from hwmon (a port of the noctalia fan-speed plugin).
+"""oppas plugin: fan speed from hwmon (a port of the noctalia fan-speed plugin).
 
-Speaks lebedia's plugin protocol (docs/plugins.md): one JSON object per line on stdin and
+Speaks oppas's plugin protocol (docs/plugins.md): one JSON object per line on stdin and
 stdout. Enable it with
 
     [plugins.fans]
-    exec = "~/code/lebedia/examples/plugins/fan-speed"
+    exec = "~/code/oppas/examples/plugins/fan-speed"
     units = "krpm"          # or "rpm"
 
 and add "fans:rpm" to a [menu] lane (or pick it in Settings).
@@ -91,7 +91,7 @@ while True:
     if ready:
         line = sys.stdin.readline()
         if not line:
-            break  # lebedia went away
+            break  # oppas went away
         message = json.loads(line)
         kind = message.get("type")
         if kind == "init":

@@ -87,7 +87,7 @@ impl AppIndex {
 
 fn current_desktops() -> Vec<String> {
     std::env::var("XDG_CURRENT_DESKTOP")
-        .unwrap_or_else(|_| "lebedia".into())
+        .unwrap_or_else(|_| "oppas".into())
         .split(':')
         .map(|s| s.to_string())
         .collect()
@@ -269,7 +269,7 @@ mod tests {
     use super::*;
 
     fn parse(text: &str) -> Option<App> {
-        parse_entry("test.desktop", text, &["lebedia".into()], &["hu_HU".into(), "hu".into()])
+        parse_entry("test.desktop", text, &["oppas".into()], &["hu_HU".into(), "hu".into()])
     }
 
     #[test]
@@ -296,8 +296,8 @@ mod tests {
         assert!(parse(&format!("{base}NoDisplay=true\n")).is_none());
         assert!(parse(&format!("{base}Hidden=true\n")).is_none());
         assert!(parse(&format!("{base}OnlyShowIn=KDE;GNOME;\n")).is_none());
-        assert!(parse(&format!("{base}OnlyShowIn=lebedia;\n")).is_some());
-        assert!(parse(&format!("{base}NotShowIn=lebedia;\n")).is_none());
+        assert!(parse(&format!("{base}OnlyShowIn=oppas;\n")).is_some());
+        assert!(parse(&format!("{base}NotShowIn=oppas;\n")).is_none());
         assert!(parse(&format!("{base}TryExec=/nonexistent/binary\n")).is_none());
         assert!(parse("[Desktop Entry]\nType=Link\nName=X\nURL=https://example.com\n").is_none());
     }

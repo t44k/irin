@@ -21,6 +21,9 @@ pub struct StageParams {
     pub column: Option<f64>,
     /// Square slots (the compact rail's icon tiles) instead of the canvas's shape.
     pub square: bool,
+    /// The margin on the column's screen-edge side, instead of `strip_margin` (the compact rail
+    /// leaves that side to the outer gap).
+    pub edge_margin: Option<f64>,
 }
 
 impl From<&StageConfig> for StageParams {
@@ -32,6 +35,7 @@ impl From<&StageConfig> for StageParams {
             max_tilt: config.max_tilt.to_radians(),
             column: None,
             square: false,
+            edge_margin: None,
         }
     }
 }
@@ -55,7 +59,7 @@ pub struct StripLayout {
 }
 
 /// Stage and strip slots for `n` sets anchored on `current` (`stripLayout()` in main.cpp), with
-/// the top `top_reserved` px of the column kept free (for lebmenu).
+/// the top `top_reserved` px of the column kept free (for oppmenu).
 ///
 /// The anchor slot sits upright at its natural height. Slots further from it are tilted so that
 /// their projected height is `natural·cos(θ)`, with `θ = min(k·d, max_tilt)` for distance `d`.
@@ -87,9 +91,10 @@ pub fn strip_layout(
         (strip_w, (work.size.h - reserved).max(1.0)).into(),
     );
 
-    let slot_w = (strip_w - 2.0 * p.strip_margin).max(1.0);
+    let edge = p.edge_margin.unwrap_or(p.strip_margin);
+    let slot_w = (strip_w - edge - p.strip_margin).max(1.0);
     let natural_ideal = if p.square { slot_w } else { slot_w * stage.size.h / stage.size.w };
-    let x = column.loc.x + p.strip_margin;
+    let x = column.loc.x + edge;
     let pinned = pinned.min(n);
     let mut slots = Vec::with_capacity(n);
     let mut rest = column;

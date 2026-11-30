@@ -1,4 +1,4 @@
-//! `~/.config/lebedia/config.toml`.
+//! `~/.config/oppas/config.toml`.
 
 pub mod action;
 pub mod edit;
@@ -504,7 +504,7 @@ pub enum WallpaperMode {
     Tile,
 }
 
-/// lebedia's own UI: titlebars, lebmenu, the launcher and the lock screen. Colors come from the
+/// oppas's own UI: titlebars, oppmenu, the launcher and the lock screen. Colors come from the
 /// theme; each key here overrides one (a hex color or a role name, see `theme::ColorRef`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -513,7 +513,7 @@ pub struct UiConfig {
     pub font: String,
     /// A Nerd Font for icons.
     pub icon_font: String,
-    /// Panel background (lebmenu, launcher); `surface_container` at `[theme] opacity`.
+    /// Panel background (oppmenu, launcher); `surface_container` at `[theme] opacity`.
     pub bg: Option<ColorRef>,
     /// Text; `on_surface`.
     pub fg: Option<ColorRef>,
@@ -601,7 +601,7 @@ impl Config {
     }
 }
 
-/// The control center under lebmenu.
+/// The control center under oppmenu.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanelConfig {
@@ -616,12 +616,12 @@ impl Default for PanelConfig {
     }
 }
 
-/// Desktop notifications: lebedia's own server, and its pop-ups under the menubar.
+/// Desktop notifications: oppas's own server, and its pop-ups under the menubar.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotificationsConfig {
     /// Run the notification server. While another one (noctalia, mako) holds the bus name,
-    /// lebedia waits for it to quit.
+    /// oppas waits for it to quit.
     pub enabled: bool,
     /// Take the bus name from another server at start, if it lets go.
     pub take_over: bool,
@@ -811,7 +811,7 @@ impl Config {
     }
 }
 
-/// lebmenu, the card above the strip: the clock, and widgets from plugins in two lanes.
+/// oppmenu, the card above the strip: the clock, and widgets from plugins in two lanes.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MenuConfig {
@@ -822,7 +822,7 @@ pub struct MenuConfig {
     /// strftime formats.
     pub clock_format: String,
     pub date_format: String,
-    /// Widget ids of the upper and lower lane, in order (`lebedia msg widgets` lists them).
+    /// Widget ids of the upper and lower lane, in order (`oppas msg widgets` lists them).
     pub top: Vec<String>,
     pub bottom: Vec<String>,
     /// Widgets shown for a moment under the clock when their value changes.
@@ -970,7 +970,7 @@ pub struct SpecialConfig {
     pub name: String,
     /// Command spawned (into this special workspace) when it is shown while empty.
     pub spawn_on_empty: Option<String>,
-    /// Commands started with lebedia whose windows open here, without showing it.
+    /// Commands started with oppas whose windows open here, without showing it.
     pub autostart: Vec<String>,
     /// Fraction of the work area height the workspace covers, anchored at the top.
     pub height: f64,
@@ -1029,7 +1029,7 @@ pub struct ScreenshotConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct Clipboard {
     /// App ids that get Ctrl+Shift+key instead of Ctrl+key from `send-shortcut`, besides the
-    /// terminals lebedia recognises by themselves (their .desktop files, and the usual ones).
+    /// terminals oppas recognises by themselves (their .desktop files, and the usual ones).
     pub terminals: Vec<String>,
     /// Keep a history of what's copied, and hold the clipboard so it outlives the app.
     pub history: bool,
@@ -1215,16 +1215,16 @@ impl Config {
         let menu = &self.menu;
         for id in menu.top.iter().chain(&menu.bottom).chain(&menu.temporary) {
             // `plugin:widget` ids belong to external plugins, checked once they announce themselves.
-            if !id.contains(':') && !crate::lebmenu::plugins::BUILTIN_WIDGETS.contains(&id.as_str()) {
+            if !id.contains(':') && !crate::oppmenu::plugins::BUILTIN_WIDGETS.contains(&id.as_str()) {
                 bail!(
                     "menu: unknown widget `{id}` (built in: {})",
-                    crate::lebmenu::plugins::BUILTIN_WIDGETS.join(", ")
+                    crate::oppmenu::plugins::BUILTIN_WIDGETS.join(", ")
                 );
             }
         }
         for id in &menu.toolbar {
-            if !id.contains(':') && !crate::lebmenu::plugins::BUILTIN_TOOLS.contains(&id.as_str()) {
-                bail!("menu: unknown toolbar button `{id}` (built in: {})", crate::lebmenu::plugins::BUILTIN_TOOLS.join(", "));
+            if !id.contains(':') && !crate::oppmenu::plugins::BUILTIN_TOOLS.contains(&id.as_str()) {
+                bail!("menu: unknown toolbar button `{id}` (built in: {})", crate::oppmenu::plugins::BUILTIN_TOOLS.join(", "));
             }
         }
 
@@ -1412,7 +1412,7 @@ impl Config {
     }
 }
 
-/// `$XDG_CONFIG_HOME/lebedia/config.toml`.
+/// `$XDG_CONFIG_HOME/oppas/config.toml`.
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -1421,7 +1421,7 @@ pub fn default_path() -> PathBuf {
             let home = std::env::var_os("HOME").unwrap_or_default();
             PathBuf::from(home).join(".config")
         });
-    base.join("lebedia").join("config.toml")
+    base.join("oppas").join("config.toml")
 }
 
 /// Writes the default config if none exists yet.

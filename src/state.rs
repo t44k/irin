@@ -78,7 +78,7 @@ impl ClientData for ClientState {
 
 pub struct State {
     pub backend: Backend,
-    pub lebedia: Lebedia,
+    pub oppas: Oppas,
 }
 
 #[derive(Debug)]
@@ -91,7 +91,7 @@ pub enum LockState {
     Internal,
 }
 
-pub struct Lebedia {
+pub struct Oppas {
     pub config: Config,
     pub config_path: PathBuf,
     pub mod_override: Option<ModKey>,
@@ -172,7 +172,7 @@ pub struct Lebedia {
     /// The indicator of where the next window opens.
     pub placing: crate::wm::placing::Placing,
     /// Tray icons' pixels as surfaces, and the drawn tray menu per output.
-    pub tray_images: crate::lebmenu::traymenu::TrayImages,
+    pub tray_images: crate::oppmenu::traymenu::TrayImages,
     pub tray_menu_buffers: std::collections::HashMap<String, crate::ui::UiBuffer>,
     /// How the menu island and rail show, by output name (a change at runtime), and their hover
     /// expansion.
@@ -185,12 +185,17 @@ pub struct Lebedia {
     /// The idle timer, re-armed when its inputs change (see `rearm_idle_timer`).
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     pub keep_awake: crate::power::KeepAwake,
+    /// A swipe moving the workspaces or the boards under the fingers.
+    pub swipe: Option<crate::wm::swipe::Swipe>,
+    /// The screens held still for a screenshot, and how many times they were.
+    pub freeze: Option<crate::render::freeze::Freeze>,
+    pub freeze_generation: u64,
     /// Night light: the override, what each monitor got, and its timer.
     pub night: crate::night::NightState,
     /// Touchscreens and the touches under way.
     pub touch: crate::input::touch::TouchState,
     /// The monitors as the Monitors page shows them.
-    pub monitors_cx: crate::lebmenu::plugin::MonitorsCx,
+    pub monitors_cx: crate::oppmenu::plugin::MonitorsCx,
     /// Idle sleep was asked for since the last input.
     pub sleep_requested: bool,
     /// The battery ran below `[idle] battery_sleep` while kept awake and the machine was sent to
@@ -203,13 +208,13 @@ pub struct Lebedia {
     /// Sleep is waiting for the lock screen to be shown, until this deadline.
     pub sleep_wait: Option<std::time::Instant>,
     /// The menubar and its plugins.
-    pub lebmenu: crate::lebmenu::Lebmenu,
+    pub oppmenu: crate::oppmenu::Oppmenu,
     /// D-Bus services and what they last reported.
     pub services: crate::services::Services,
     pub services_state: crate::services::state::ServicesState,
     /// Notification pop-ups on the menubar card.
-    pub notify_popups: crate::lebmenu::popups::Popups,
-    /// The clipboard history, and the copy lebedia holds as the clipboard.
+    pub notify_popups: crate::oppmenu::popups::Popups,
+    /// The clipboard history, and the copy oppas holds as the clipboard.
     pub clipboard: crate::clipboard::Clipboard,
     pub art: crate::services::art::ArtCache,
     pub weather: crate::services::weather::Weather,
@@ -218,7 +223,7 @@ pub struct Lebedia {
     /// reloads are skipped (once each, so going back to one by hand later still reloads).
     pub config_echo: Vec<u64>,
     /// What plugins asked for (and which plugin), carried out where `&mut State` is around.
-    pub pending_effects: Vec<(Option<usize>, crate::lebmenu::plugin::Effect)>,
+    pub pending_effects: Vec<(Option<usize>, crate::oppmenu::plugin::Effect)>,
     pub animations: Animations,
     pub xwayland_display: Option<String>,
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
@@ -231,7 +236,7 @@ pub struct Lebedia {
     pub focus_by_pointer: bool,
     /// Special workspaces waiting for the window their `spawn_on_empty` command opens.
     pub pending_spawn_targets: Vec<(WorkspaceId, std::time::Instant)>,
-    /// Commands a special workspace starts with lebedia (`[[special]] autostart`): their session
+    /// Commands a special workspace starts with oppas (`[[special]] autostart`): their session
     /// (the spawned shell's pid), the special workspace and when; their windows open there.
     pub pending_autostart: Vec<(u32, String, std::time::Instant)>,
     pub ipc_subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -249,7 +254,7 @@ impl State {
         config_path: PathBuf,
         mod_override: Option<ModKey>,
     ) -> State {
-        let mut lebedia = Lebedia::new(
+        let mut oppas = Oppas::new(
             &backend,
             display_handle,
             loop_handle,
@@ -259,32 +264,32 @@ impl State {
             config_path,
             mod_override,
         );
-        lebedia.rearm_idle_timer();
-        lebedia.rearm_night_timer();
-        lebedia.request_theme();
-        lebedia.services_state.weather = crate::services::weather::Weather::cached(&lebedia.config.weather());
-        lebedia.refresh_weather();
-        lebedia.sync_externals();
-        State { backend, lebedia }
+        oppas.rearm_idle_timer();
+        oppas.rearm_night_timer();
+        oppas.request_theme();
+        oppas.services_state.weather = crate::services::weather::Weather::cached(&oppas.config.weather());
+        oppas.refresh_weather();
+        oppas.sync_externals();
+        State { backend, oppas }
     }
 
     /// Runs after every event-loop dispatch: housekeeping, then at most one redraw per output.
     pub fn refresh_and_flush(&mut self) {
-        self.lebedia.refresh();
+        self.oppas.refresh();
         self.output_management_poll();
         self.apply_pending_focus();
         self.apply_pending_warp();
         // Input queued during this dispatch goes out now, not after the render.
-        let _ = self.lebedia.display_handle.flush_clients();
+        let _ = self.oppas.display_handle.flush_clients();
         self.redraw_queued_outputs();
-        if let Err(err) = self.lebedia.display_handle.flush_clients() {
+        if let Err(err) = self.oppas.display_handle.flush_clients() {
             warn!("error flushing clients: {err}");
         }
     }
 
     pub fn redraw_queued_outputs(&mut self) {
         let queued: Vec<Output> = self
-            .lebedia
+            .oppas
             .outputs
             .iter()
             .filter(|o| o.redraw.is_queued())
@@ -296,29 +301,29 @@ impl State {
     }
 
     fn redraw(&mut self, output: &Output) {
-        let Some(os) = self.lebedia.output_state(output) else {
+        let Some(os) = self.oppas.output_state(output) else {
             return;
         };
-        let now = self.lebedia.clock.now().into();
+        let now = self.oppas.clock.now().into();
         let target = os.frame_clock.next_presentation_time(now);
 
-        let lit = self.lebedia.output_lit(output);
+        let lit = self.oppas.output_lit(output);
         let mut result = RenderResult::Skipped;
         if lit && self.backend.is_active() {
-            self.lebedia.animations.advance(target);
-            result = self.backend.render(&mut self.lebedia, output, target);
+            self.oppas.animations.advance(target);
+            result = self.backend.render(&mut self.oppas, output, target);
         }
 
         // Without real vblanks (nested, headless), a rendered frame counts as shown.
         let presents = !matches!(self.backend, Backend::Udev(_));
-        let lebedia = &mut self.lebedia;
+        let oppas = &mut self.oppas;
         let animating =
-            lebedia.animations.is_running(output)
-                || lebedia.menu_animating(output)
-                || lebedia.placing_animating()
-                || lebedia.rail_animating(output);
-        let locked = !matches!(lebedia.lock, LockState::Unlocked);
-        let Some(os) = lebedia.output_state_mut(output) else {
+            oppas.animations.is_running(output)
+                || oppas.menu_animating(output)
+                || oppas.placing_animating()
+                || oppas.rail_animating(output);
+        let locked = !matches!(oppas.lock, LockState::Unlocked);
+        let Some(os) = oppas.output_state_mut(output) else {
             return;
         };
         os.animations_running = animating;
@@ -330,46 +335,46 @@ impl State {
         }
         if result != RenderResult::Submitted {
             // Keep frame callbacks paced at the refresh rate without submitting a frame.
-            lebedia.queue_estimated_vblank_timer(output.clone(), target);
+            oppas.queue_estimated_vblank_timer(output.clone(), target);
         }
         // Clients draw their next frame while this one waits for the vblank. Waiting for that
         // vblank instead would cost them the whole refresh whenever something else (the pointer,
         // another window, a timer) queued a redraw meanwhile. At most one per surface per refresh.
-        lebedia.send_frame_callbacks(output);
-        lebedia.maybe_confirm_lock();
-        lebedia.check_sleep_wait();
+        oppas.send_frame_callbacks(output);
+        oppas.maybe_confirm_lock();
+        oppas.check_sleep_wait();
     }
 
     pub fn reload_config(&mut self) {
         // Our own settings writes coming back are already applied, each once; so is an older one
         // landing while a newer one is on its way (what's in memory is newer still).
-        if let Ok(text) = std::fs::read_to_string(&self.lebedia.config_path) {
+        if let Ok(text) = std::fs::read_to_string(&self.oppas.config_path) {
             let hash = crate::config::edit::text_hash(&text);
-            if let Some(index) = self.lebedia.config_echo.iter().position(|h| *h == hash) {
-                self.lebedia.config_echo.drain(..=index);
+            if let Some(index) = self.oppas.config_echo.iter().position(|h| *h == hash) {
+                self.oppas.config_echo.drain(..=index);
                 return;
             }
         }
-        match Config::load(&self.lebedia.config_path, self.lebedia.mod_override) {
+        match Config::load(&self.oppas.config_path, self.oppas.mod_override) {
             Ok(config) => {
                 info!("config reloaded");
-                // An action this build doesn't know (a config ahead of the running lebedia)
+                // An action this build doesn't know (a config ahead of the running oppas)
                 // leaves out just that bind.
                 if !config.compiled.problems.is_empty() {
-                    crate::spawn::notify("lebedia: left out of the config", &config.compiled.problems.join("\n"));
+                    crate::spawn::notify("oppas: left out of the config", &config.compiled.problems.join("\n"));
                 }
-                self.lebedia.apply_config(config);
-                self.backend.config_changed(&mut self.lebedia);
+                self.oppas.apply_config(config);
+                self.backend.config_changed(&mut self.oppas);
             }
             Err(err) => {
                 warn!("config not reloaded: {err:#}");
-                crate::spawn::notify("lebedia: config error", &format!("{err:#}"));
+                crate::spawn::notify("oppas: config error", &format!("{err:#}"));
             }
         }
     }
 }
 
-impl Lebedia {
+impl Oppas {
     #[allow(clippy::too_many_arguments)]
     fn new(
         backend: &Backend,
@@ -380,7 +385,7 @@ impl Lebedia {
         config: Config,
         config_path: PathBuf,
         mod_override: Option<ModKey>,
-    ) -> Lebedia {
+    ) -> Oppas {
         let clock = Clock::new();
 
         let compositor_state = CompositorState::new::<State>(&dh);
@@ -445,7 +450,7 @@ impl Lebedia {
         let (theme_worker, cached_palette) = crate::theme::worker::ThemeWorker::new(&loop_handle, &config);
         let theme = crate::theme::Theme::new(cached_palette.unwrap_or_else(crate::theme::Palette::builtin), &config);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
-        crate::lebmenu::start(&loop_handle);
+        crate::oppmenu::start(&loop_handle);
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
         let locker = crate::ui::lock::Locker::new(&loop_handle);
         let media = crate::ui::media::Media::new(&loop_handle);
@@ -455,7 +460,7 @@ impl Lebedia {
         let loop_handle_for_clipboard = loop_handle.clone();
         let notify = &config.notifications;
         // The saved notifications, so ids go on from theirs.
-        let history = crate::lebmenu::history::load();
+        let history = crate::oppmenu::history::load();
         let services = crate::services::Services::start(
             &loop_handle,
             crate::services::ServicesMode::from_env(headless),
@@ -463,7 +468,7 @@ impl Lebedia {
             notify.enabled.then_some((notify.take_over, history.next_id)),
         );
 
-        let mut lebedia = Lebedia {
+        let mut oppas = Oppas {
             config,
             config_path,
             mod_override,
@@ -541,6 +546,9 @@ impl Lebedia {
             last_activity: std::time::Instant::now(),
             idle_timer: None,
             keep_awake: config_keep_awake,
+            swipe: None,
+            freeze: None,
+            freeze_generation: 0,
             night: Default::default(),
             touch: Default::default(),
             monitors_cx: Default::default(),
@@ -549,7 +557,7 @@ impl Lebedia {
             locked_hint: None,
             wake_grace_until: None,
             sleep_wait: None,
-            lebmenu: crate::lebmenu::Lebmenu::new(),
+            oppmenu: crate::oppmenu::Oppmenu::new(),
             services,
             services_state: Default::default(),
             notify_popups: Default::default(),
@@ -570,9 +578,9 @@ impl Lebedia {
             ipc_subscribers: Vec::new(),
             ipc_last_snapshot: None,
         };
-        lebedia.restore_history(history);
-        lebedia.restore_clipboard();
-        lebedia
+        oppas.restore_history(history);
+        oppas.restore_clipboard();
+        oppas
     }
 
     pub fn next_id(&mut self) -> u64 {
@@ -659,7 +667,7 @@ impl Lebedia {
         let token = self
             .loop_handle
             .insert_source(Timer::from_duration(delay), move |_, _, state| {
-                state.lebedia.on_estimated_vblank(&timer_output);
+                state.oppas.on_estimated_vblank(&timer_output);
                 TimeoutAction::Drop
             })
             .expect("inserting a timer");
@@ -969,7 +977,7 @@ impl Lebedia {
             );
             keyboard.change_repeat_info(rate, delay);
             self.loop_handle.insert_idle(move |state| {
-                let Some(keyboard) = state.lebedia.seat.get_keyboard() else { return };
+                let Some(keyboard) = state.oppas.seat.get_keyboard() else { return };
                 let config = XkbConfig {
                     rules: &xkb_owned.0,
                     model: &xkb_owned.1,

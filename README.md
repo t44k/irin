@@ -1,12 +1,19 @@
-# lebedia
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="resources/logo/oppas-dark.png">
+    <img src="resources/logo/oppas-light.png" alt="oppas" width="420">
+  </picture>
+</p>
+
+# oppas
 
 A small Wayland compositor built on [smithay](https://github.com/Smithay/smithay), centred on
 **boards**. Windows live on boards: the current board is tiled on the **canvas** (dwindle,
 with tab groups), and every board has a live, cover-flow tilted preview in the **board rail**
-on the left, which always ends with an empty board. lebedia draws its own shell: the **menu
-island** above the rail, whose widgets come from plugins (lebmenu), with a toolbar folding out
+on the left, which always ends with an empty board. oppas draws its own shell: the **menu
+island** above the rail, whose widgets come from plugins (oppmenu), with a toolbar folding out
 under it on hover and notification pop-ups, and the **hub** (session
-buttons, power, Wi-Fi, Bluetooth, media, weather, notifications, settings); **leblaunch** (the
+buttons, power, Wi-Fi, Bluetooth, media, weather, notifications, settings); **opplaunch** (the
 app launcher); a lock screen (password or fingerprint); the wallpaper; and colors taken from
 the wallpaper or the desktop's accent. Shells such as [noctalia](https://github.com/noctalia-dev/noctalia)
 still work through the usual protocols.
@@ -15,25 +22,25 @@ still work through the usual protocols.
 
 | Area | State |
 |---|---|
-| Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it, the pointer going into it) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
-| The menu island (lebmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
-| The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: lebedia is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by lebedia and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
-| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
-| Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
+| Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it, the pointer going into it) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute with the workspace under it, as far from the screen's edge as from the windows, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
+| The menu island (oppmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: oppas is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by oppas and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
+| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/oppas/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
+| Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while oppas's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
-| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/lebedia/clipboard.json`), the latest under the menu island for a minute after a copy (the rail moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; lebedia holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
+| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/oppas/clipboard.json`), the latest under the menu island for a minute after a copy (the rail moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; oppas holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
 | Mod+C/X/V copy, cut and paste in any app: Ctrl+Shift+C/V in terminals (recognised by their .desktop files), Ctrl+C/X/V elsewhere | done, verified headless (Alacritty, zenity) |
 | Blur behind translucent windows and bars that ask for it (ext-background-effect-v1 and KDE's org_kde_kwin_blur, e.g. kitty's `background_blur`): a smithay framebuffer effect behind the window copies what's under it on the GPU (a halving blit) and blurs it with the same dual-Kawase passes, only when what's behind changed (a terminal redrawing itself costs nothing; a recompute is under 1 ms for a 2340×1773 window); rounded like the window, in screenshots and screencasts too; `[decoration] window_blur` | done, verified headless with kitty |
-| Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `LEBEDIA_BLUR_TIMING=<frames>` measures it) | done |
+| Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `OPPAS_BLUR_TIMING=<frames>` measures it) | done |
 | External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, the menu island, the launcher, tab bars and the lock screen | done |
 | Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
-| leblaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
+| opplaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
 | Workspaces, the scratchboard and other special workspaces (with their own `autostart` apps, whose windows open there out of sight), floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
 | Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
 | Night light: warmer colours through each monitor's gamma table, by hand, from sunset to sunrise (worked out from the weather's place or `[night]` latitude and longitude), between two times or always, fading in and out; a warmth slider previewed live; per monitor; an app that sets colours itself (noctalia) goes first and night light comes back after it; the hub's Monitors page, a toolbar button and a home tile | done, unit-tested (sun times, schedules), verified headless (where there's no gamma table); the colours to be confirmed on hardware |
-| Touchscreens: fingers go to apps as touch (wl_touch, several at once), on the monitor the touchscreen is on (`[[input.device]] output`, else the built-in panel) and turned with it; on lebedia's own things (rail, menu island, toolbar, hub, launcher, tab bars) and app popup menus a finger acts as the mouse, and dragging scrolls the hub and the launcher; three-finger swipes; touch can be turned off per monitor; the pointer hides while touch is used; a touch that wakes the screens is swallowed | done, verified headless with `touch` actions and a GTK app; to be confirmed on a touchscreen |
+| Touchscreens: fingers go to apps as touch (wl_touch, several at once), on the monitor the touchscreen is on (`[[input.device]] output`, else the built-in panel) and turned with it; on oppas's own things (rail, menu island, toolbar, hub, launcher, tab bars) and app popup menus a finger acts as the mouse, and dragging scrolls the hub and the launcher; three-finger swipes; touch can be turned off per monitor; the pointer hides while touch is used; a touch that wakes the screens is swallowed | done, verified headless with `touch` actions and a GTK app; to be confirmed on a touchscreen |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
 | XWayland | through `xwayland-satellite` when installed |
 | More tiling algorithms (master, columns), a polkit agent | planned |
@@ -42,20 +49,20 @@ still work through the usual protocols.
 
 ```sh
 cargo build --release
-./target/release/lebedia --backend winit       # nested in another session (Mod = Alt)
+./target/release/oppas --backend winit       # nested in another session (Mod = Alt)
 ./scripts/run-tty.sh                           # from a text console (Ctrl+Alt+F2)
 ./scripts/install.sh                           # ~/.local/bin + portal config; prints the session-file step
 ```
 
-`lebedia --backend headless` renders offscreen on the GPU's render node for testing; capture it
+`oppas --backend headless` renders offscreen on the GPU's render node for testing; capture it
 with `WAYLAND_DISPLAY=<socket> grim`.
 
 For X11 apps install `xwayland-satellite`; for screen sharing install `xdg-desktop-portal-wlr`.
 
 ## Configuration
 
-`~/.config/lebedia/config.toml`, written from [`resources/default-config.toml`](resources/default-config.toml)
-on first start. Changes apply on save; `lebedia validate` checks a file. Binds take an action
+`~/.config/oppas/config.toml`, written from [`resources/default-config.toml`](resources/default-config.toml)
+on first start. Changes apply on save; `oppas validate` checks a file. Binds take an action
 string or `{ action, repeat, locked }`, and `Mod` stands for `general.mod`.
 
 Actions:
@@ -65,8 +72,12 @@ Actions:
   the board above or below), `board-move <up|down>`. The old names
   (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
 - **Swipes:** three fingers on a touchpad or a touchscreen walk the boards (up: the next one,
-  down: the previous one) and the workspaces (left: the next one, right: the previous one), the
-  content following the fingers. `[[gesture]]` entries (`fingers`, `direction`: left, right, up,
+  down: the previous one) and the workspaces (left: the next one, right: the previous one). The
+  workspaces slide sideways and the boards scroll up and down on the canvas under the fingers
+  (a screen's width or height to one on a touchscreen, 300 of libinput's units on a touchpad),
+  stay where they are while the fingers rest, and when they lift go on to the next one if the
+  swipe got past halfway, counting the speed it had (a flick goes on), or back otherwise; there's
+  no workspace before the first, so that way only gives a little. `[[gesture]]` entries (`fingers`, `direction`: left, right, up,
   down, horizontal or vertical, `action`) add others; any for three fingers replaces the built-in
   ones, and `action = "none"` leaves that many fingers to the apps. On a touchscreen the fingers
   have to come down together (within 0.3 s), and what they had started in an app is cancelled.
@@ -100,10 +111,13 @@ Actions:
   `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>` as a touchscreen.
 - **Screenshots:** `screenshot [screen|region|all] [edit]`: the focused screen (or a region picked
   with slurp, or every screen) saved under `[screenshot] dir` and copied, or with `edit` handed to
-  `[screenshot] editor`. Print and the XF86 keys reach their binds over the launcher, the hub and
-  the island's lists, and slurp's overlay shows (and takes the pointer) over them.
+  `[screenshot] editor`. The screens hold still from the moment it's asked for (the island's
+  toolbar folded away first, if its button was clicked) until grim is done, so the shot shows
+  that moment while a region is picked; slurp and the pointer stay live over it. Print and the
+  XF86 keys reach their binds over the launcher, the hub and the island's lists, and slurp's
+  overlay shows (and takes the pointer) over them.
 - **Windows and workspaces:** `spawn <cmd>`, `close [id]` (the focused window, or one from
-  `lebedia msg windows`), `quit`, `reload`, `fullscreen`,
+  `oppas msg windows`), `quit`, `reload`, `fullscreen`,
   `maximize`, `toggle-floating`, `pin` (on every board and workspace, or back onto the board),
   `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-scratchboard [name]`, `move-to-scratchboard [name]` (other special workspaces by name), `focus-output <dir|next|name>`,
@@ -128,7 +142,7 @@ The menu island's widgets and their places (`[menu] top`, `bottom`, `temporary`;
 right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
 with comments; the hub's Settings, Power and Monitors pages change them and write them back
-into `config.toml`, comments and all (a backup is kept as `config.toml.bak-lebedia`).
+into `config.toml`, comments and all (a backup is kept as `config.toml.bak-oppas`).
 
 Night light (`[night]`) warms the white point through the monitors' gamma tables (so screenshots
 stay true). `schedule` is `off` (only by hand), `sun` (sunset to sunrise at `[night]` or
@@ -138,7 +152,7 @@ stay true). `schedule` is `off` (only by hand), `sun` (sunset to sunrise at `[ni
 before the end. `[[output]] night = false` leaves a monitor out. Switched by hand (`night on`, the
 Monitors page, the toolbar's moon or the home tile), it stays so until the schedule next changes.
 While an app holds a monitor's gamma table (wlr-gamma-control, e.g. noctalia's night light), it
-decides; lebedia's comes back when it lets go. It needs the DRM backend (nested and headless
+decides; oppas's comes back when it lets go. It needs the DRM backend (nested and headless
 outputs have no gamma table; the Monitors page says so).
 
 A touchscreen is on the monitor `[[input.device]] output` names (a connector or `desc:`, as
@@ -186,26 +200,26 @@ everywhere.
 
 ## Priority
 
-A compositor should win the CPU over the apps it draws. Started by greetd, lebedia inherits
+A compositor should win the CPU over the apps it draws. Started by greetd, oppas inherits
 greetd's priority, which ananicy-cpp sets low (nice 16, idle I/O). So at start it raises its
 event loop to `[general] nice` (-11 by default) as far as `RLIMIT_NICE` allows (members of the
 usual `audio` or `realtime` groups may go to -11), with normal I/O, and its worker threads and
 the apps it launches start at nice 0. `[general] realtime = true` asks for realtime scheduling
-(SCHED_RR) instead, within `RLIMIT_RTPRIO`. With ananicy-cpp, `resources/ananicy/lebedia.rules`
-treats lebedia like niri or sway; `sudo setcap cap_sys_nice+ep` on the binary lifts the limits
+(SCHED_RR) instead, within `RLIMIT_RTPRIO`. With ananicy-cpp, `resources/ananicy/oppas.rules`
+treats oppas like niri or sway; `sudo setcap cap_sys_nice+ep` on the binary lifts the limits
 (and gets the GPU context high priority on drivers that want CAP_SYS_NICE for it, like Intel's
 xe). The log says what it got (`priority:` and `GPU context priority:`).
 
 ## IPC
 
 ```sh
-lebedia msg board next               # any action
-lebedia msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard, night
-lebedia msg event-stream              # one JSON line per state change
+oppas msg board next               # any action
+oppas msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard, night
+oppas msg event-stream              # one JSON line per state change
 ```
 
-The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET` in children).
-`event-stream` plus `lebedia msg workspace N` replace the Hyprland socket for bar widgets.
+The socket is `$XDG_RUNTIME_DIR/oppas.$WAYLAND_DISPLAY.sock` (`$OPPAS_SOCKET` in children).
+`event-stream` plus `oppas msg workspace N` replace the Hyprland socket for bar widgets.
 
 ## How it's built
 
@@ -225,27 +239,30 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
   wallpaper, and the blur behind special workspaces (`blur.rs`: an offscreen copy redrawn on
   damage, dual-Kawase pixel shaders).
 - `src/ui/`: cairo/pango drawing into textures that redraw only when their content changes:
-  tab bars, leblaunch (`.desktop` index, icon themes, fuzzy ranking), the lock screen (PAM on a
+  tab bars, opplaunch (`.desktop` index, icon themes, fuzzy ranking), the lock screen (PAM on a
   worker thread), the media actions, and `node/`, the declarative toolkit plugin pages are made
   of (layout, drawing, hit regions).
-- `src/lebmenu/`: the menu island (with its toolbar and the notification pop-ups, `popups.rs`),
+- `src/oppmenu/`: the menu island (with its toolbar and the notification pop-ups, `popups.rs`),
   the hub (`panel.rs`), the plugin interface, the built-in plugins and the host for external
   ones.
 - `src/services/`: D-Bus services (UPower, power profiles, logind, NetworkManager, BlueZ with a
   pairing agent, MPRIS, fprintd, and the notification server) as supervised tasks on one
-  thread, sending snapshots to the event loop; weather and album art through curl on workers. `LEBEDIA_SERVICES=off|dbus|fixture:<json>` (headless runs
-  default to off, so tests can't act on the machine); `LEBEDIA_NOTIFICATIONS=dbus` runs the
+  thread, sending snapshots to the event loop; weather and album art through curl on workers. `OPPAS_SERVICES=off|dbus|fixture:<json>` (headless runs
+  default to off, so tests can't act on the machine); `OPPAS_NOTIFICATIONS=dbus` runs the
   notification server alone, for tests in a private bus (`dbus-run-session`).
 - `src/power/`: idle stages, keep-awake, the lid, lock before sleep.
 - `src/night.rs`: night light: sunrise and sunset, the white point for a temperature, the schedule
   (with fades and switching by hand) and the gamma tables it sets, behind any gamma client's.
 - `src/input/touch.rs`: touchscreens: which monitor each is on, touches to clients or acting as
-  the mouse on lebedia's own things.
+  the mouse on oppas's own things.
 - `src/theme/`: Material color roles, palettes generated from the wallpaper or an accent
   (material-colors), cached for the next start.
 - `src/protocols/`: ext-workspace, wlr-foreign-toplevel, wlr-gamma-control and
   wlr-output-management servers.
 - `src/backend/`: DRM (`udev.rs`), nested (`winit.rs`) and headless backends.
+- `resources/logo/`: the logos, light and dark (`oppas-light.png`, `oppas-dark.png`); the mark
+  the hub and the lock screen draw in the theme's accent (`oppas-mark.png`, `src/ui/logo.rs`)
+  and the session's icon (`oppas.png`), both made from them by `scripts/logo-assets.py`.
 
 Frame pacing follows niri's approach:
 - **Redraw coalescing:** a per-output redraw state machine renders at most once per event-loop

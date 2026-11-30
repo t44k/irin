@@ -374,7 +374,7 @@ pub async fn run(
             }
         }
         state.scanning = scan.is_some();
-        events.send(ServiceEvent::Wifi(state)).context("lebedia is gone")?;
+        events.send(ServiceEvent::Wifi(state)).context("oppas is gone")?;
 
         let changed_root = async { if root_changes.next(Duration::ZERO).await { Next::Changed } else { Next::Gone } };
         let changed_device = async {

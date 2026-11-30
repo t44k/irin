@@ -6,7 +6,7 @@ use super::KeepAwake;
 use super::idle::{IdleInput, idle_step};
 use crate::services::state::ChargeState;
 use crate::services::{LogindCmd, ServiceCmd};
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 
 /// Input right after the screen was turned off by hand (the key's release, the mouse settling)
 /// doesn't turn it back on.
@@ -41,7 +41,7 @@ fn battery_low(threshold: u8, percent: f64, state: ChargeState) -> bool {
     threshold > 0 && matches!(state, ChargeState::Discharging | ChargeState::Empty) && percent <= f64::from(threshold)
 }
 
-impl Lebedia {
+impl Oppas {
     /// Whether logind will act for us (a real session, with logind there).
     pub fn can_act(&self) -> bool {
         self.services_state.logind.is_some_and(|l| l.allowed)
@@ -87,9 +87,9 @@ impl Lebedia {
             let _ = self.loop_handle.insert_source(
                 smithay::reexports::calloop::timer::Timer::from_duration(SLEEP_WAIT),
                 |_, _, state| {
-                    if state.lebedia.sleep_wait.take().is_some() {
+                    if state.oppas.sleep_wait.take().is_some() {
                         tracing::warn!("the lock screen didn't show in time; sleeping anyway");
-                        state.lebedia.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(false)));
+                        state.oppas.services.send(ServiceCmd::Logind(LogindCmd::SleepDelay(false)));
                     }
                     smithay::reexports::calloop::timer::TimeoutAction::Drop
                 },
@@ -149,7 +149,7 @@ impl Lebedia {
             SessionAction::Lock => self.lock_now(),
             SessionAction::Logout => self.loop_signal.stop(),
             SessionAction::Suspend | SessionAction::Reboot | SessionAction::PowerOff if !self.can_act() => {
-                self.panel_error("Only a session of its own (lebedia on a TTY) can do that.".into());
+                self.panel_error("Only a session of its own (oppas on a TTY) can do that.".into());
             }
             SessionAction::Suspend => self.services.send(logind(LogindCmd::Suspend)),
             SessionAction::Reboot => self.services.send(logind(LogindCmd::Reboot)),
@@ -190,7 +190,7 @@ impl Lebedia {
 impl State {
     /// Runs the idle stages that are due; returns when to look again.
     pub fn idle_check(&mut self) -> Duration {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let can_sleep = lb.can_act() && lb.services_state.logind.is_some_and(|l| l.can_suspend);
         let step = idle_step(
             lb.config.idle_timeouts(),
@@ -215,7 +215,7 @@ impl State {
         }
         if step.sleep {
             tracing::info!("idle: suspending");
-            let lb = &mut self.lebedia;
+            let lb = &mut self.oppas;
             lb.sleep_requested = true;
             lb.services.send(ServiceCmd::Logind(LogindCmd::Suspend));
         }
@@ -224,7 +224,7 @@ impl State {
 
     /// Input happened: turn the screens back on unless they were just turned off on purpose.
     pub fn wake_monitors(&mut self) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         lb.sleep_requested = false;
         if lb.wake_grace_until.is_some_and(|until| Instant::now() < until) {
             return;
@@ -233,7 +233,7 @@ impl State {
         if !lb.monitors_active {
             lb.monitors_active = true;
             self.backend.set_monitors_active(true);
-            self.lebedia.queue_redraw_all();
+            self.oppas.queue_redraw_all();
         }
     }
 }

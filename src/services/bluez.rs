@@ -6,7 +6,7 @@
 //! goes through our own agent (`org.bluez.Agent1`), registered on the connection that calls
 //! `Pair`, and the PIN, passkey or confirmation is asked on the Bluetooth page.
 //!
-//! While lebedia's own session is in front (a TTY session, not a nested one), the agent is
+//! While oppas's own session is in front (a TTY session, not a nested one), the agent is
 //! BlueZ's default too, so devices that start pairing themselves ask here as well. Switching to
 //! another VT hands that back: BlueZ keeps the earlier default agents queued behind ours.
 
@@ -33,7 +33,7 @@ const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
 const AGENT_MANAGER: &str = "org.bluez.AgentManager1";
-const AGENT_PATH: &str = "/org/lebedia/BluetoothAgent";
+const AGENT_PATH: &str = "/org/oppas/BluetoothAgent";
 /// How long the agent waits for an answer (BlueZ gives up after about as long).
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -49,7 +49,7 @@ pub enum BluetoothCmd {
     Forget(String),
     /// The answer to the agent's question `id`.
     Answer { id: u32, answer: AgentAnswer },
-    /// lebedia's session came to the front (`true`) or went behind another VT.
+    /// oppas's session came to the front (`true`) or went behind another VT.
     Foreground(bool),
 }
 
@@ -226,7 +226,7 @@ impl Agent {
         self.events
             .send(AgentEvent::Ask { device, kind, reply })
             .await
-            .map_err(|_| AgentError::Canceled("lebedia is gone".into()))?;
+            .map_err(|_| AgentError::Canceled("oppas is gone".into()))?;
         let timeout = async {
             async_io::Timer::after(ANSWER_TIMEOUT).await;
             Err(AgentError::Canceled("no answer".into()))
@@ -449,7 +449,7 @@ pub async fn run(
         state.busy = busy.iter().map(|(a, what)| (a.clone(), what.to_string())).collect();
         state.busy.sort();
         state.request = request.clone();
-        events.send(ServiceEvent::Bluetooth(state.clone())).context("lebedia is gone")?;
+        events.send(ServiceEvent::Bluetooth(state.clone())).context("oppas is gone")?;
 
         // Devices report in bursts (RSSI while discovering); let them settle.
         let changed = async { if changes.next(Duration::from_millis(500)).await { Next::Changed } else { Next::Gone } };

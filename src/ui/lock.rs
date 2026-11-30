@@ -27,7 +27,7 @@ use super::{UiBuffer, layout_size, rounded_rect, set_color, text_layout};
 use crate::config::{Color, UiConfig};
 use crate::theme::Colors;
 use crate::render::OutputElements;
-use crate::state::{Lebedia, LockState, State};
+use crate::state::{Oppas, LockState, State};
 use crate::wm::output_geometry;
 
 const MAX_PASSWORD: usize = 256;
@@ -68,7 +68,7 @@ impl Locker {
         let (sender, receiver) = channel::channel::<bool>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(ok) = event {
-                state.lebedia.lock_checked(ok);
+                state.oppas.lock_checked(ok);
             }
         });
         let ok = match inserted {
@@ -169,7 +169,7 @@ fn lock_key(sym: Keysym, ctrl: bool) -> Option<LockKey> {
     })
 }
 
-impl Lebedia {
+impl Oppas {
     pub fn is_internally_locked(&self) -> bool {
         matches!(self.lock, LockState::Internal)
     }
@@ -223,7 +223,7 @@ impl Lebedia {
         self.locker.status = LockStatus::Checking;
         let user = self.locker.user.clone();
         let service = self.config.lock.pam_service.clone();
-        let spawned = std::thread::Builder::new().name("lebedia-pam".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("oppas-pam".into()).spawn(move || {
             crate::priority::background();
             let conversation = Conversation { user: user.clone(), password };
             let ok = pam_client::Context::new(&service, Some(&user), conversation)
@@ -317,7 +317,7 @@ impl Lebedia {
         out: &mut Vec<OutputElements>,
     ) {
         let output_geo = output_geometry(output).to_f64();
-        let card = (420.0f64.min(output_geo.size.w - 40.0), 250.0);
+        let card = (420.0f64.min(output_geo.size.w - 40.0), 250.0 + LOGO_WIDTH / super::logo::aspect() + LOGO_GAP);
         let local = Rectangle::new(
             ((output_geo.size.w - card.0) / 2.0, (output_geo.size.h - card.1) / 2.0 - output_geo.size.h * 0.06).into(),
             card.into(),
@@ -383,6 +383,10 @@ struct LockContent {
     fingerprint: Option<FingerprintHint>,
 }
 
+/// How wide the logo above the clock is, and the room under it.
+const LOGO_WIDTH: f64 = 110.0;
+const LOGO_GAP: f64 = 14.0;
+
 fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockContent, ui: &UiConfig, c: &Colors) {
     cr.scale(scale, scale);
     let font = pango::FontDescription::from_string(&ui.font);
@@ -397,6 +401,8 @@ fn draw(cr: &cairo::Context, scale: f64, (w, h): (f64, f64), content: &LockConte
         th
     };
     let mut y = 0.0;
+    super::logo::draw(cr, (w - LOGO_WIDTH) / 2.0, y, LOGO_WIDTH, c.accent);
+    y += LOGO_WIDTH / super::logo::aspect() + LOGO_GAP;
     y += centred(cr, &format!("{family} Bold {}", (base * 4.4).round()), &content.clock, y, c.fg);
     y += centred(cr, &format!("{family} {}", (base * 1.1).round()), &content.date, y, c.dim) + 22.0;
 

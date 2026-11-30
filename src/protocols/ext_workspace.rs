@@ -16,7 +16,7 @@ use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::{Client, DataInit, DisplayHandle, New, Resource};
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
 
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 use crate::wm::{WorkspaceId, WorkspaceKind};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,13 +72,13 @@ impl GlobalDispatch2<ExtWorkspaceManagerV1, State> for ManagerGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(resource, ManagerData);
-        state.lebedia.ext_workspace_state.instances.push(ManagerInstance {
+        state.oppas.ext_workspace_state.instances.push(ManagerInstance {
             manager,
             groups: HashMap::new(),
             workspaces: HashMap::new(),
         });
         // Send everything right away rather than on the next refresh.
-        state.lebedia.ext_workspace_refresh();
+        state.oppas.ext_workspace_refresh();
     }
 }
 
@@ -94,7 +94,7 @@ impl Dispatch2<ExtWorkspaceManagerV1, State> for ManagerData {
     ) {
         match request {
             ext_workspace_manager_v1::Request::Commit => {
-                let lb = &mut state.lebedia;
+                let lb = &mut state.oppas;
                 let client_id = client.id();
                 let (mine, rest): (Vec<_>, Vec<_>) =
                     std::mem::take(&mut lb.ext_workspace_state.pending).into_iter().partition(|(c, _)| *c == client_id);
@@ -107,14 +107,14 @@ impl Dispatch2<ExtWorkspaceManagerV1, State> for ManagerData {
             }
             ext_workspace_manager_v1::Request::Stop => {
                 resource.finished();
-                state.lebedia.ext_workspace_state.instances.retain(|i| &i.manager != resource);
+                state.oppas.ext_workspace_state.instances.retain(|i| &i.manager != resource);
             }
             _ => (),
         }
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ExtWorkspaceManagerV1) {
-        state.lebedia.ext_workspace_state.instances.retain(|i| &i.manager != resource);
+        state.oppas.ext_workspace_state.instances.retain(|i| &i.manager != resource);
     }
 }
 
@@ -130,7 +130,7 @@ impl Dispatch2<ExtWorkspaceGroupHandleV1, State> for GroupData {
     ) {
         if let ext_workspace_group_handle_v1::Request::CreateWorkspace { workspace } = request {
             let _ = &self.output_name;
-            state.lebedia.ext_workspace_state.pending.push((client.id(), Pending::Create(workspace)));
+            state.oppas.ext_workspace_state.pending.push((client.id(), Pending::Create(workspace)));
         }
     }
 }
@@ -154,7 +154,7 @@ impl Dispatch2<ExtWorkspaceHandleV1, State> for WorkspaceData {
             }
             _ => return,
         };
-        state.lebedia.ext_workspace_state.pending.push((client.id(), pending));
+        state.oppas.ext_workspace_state.pending.push((client.id(), pending));
     }
 }
 
@@ -162,7 +162,7 @@ fn coordinates_bytes(coordinates: &[u32]) -> Vec<u8> {
     coordinates.iter().flat_map(|c| c.to_ne_bytes()).collect()
 }
 
-impl Lebedia {
+impl Oppas {
     fn workspace_infos(&self) -> Vec<(WorkspaceId, WsInfo)> {
         self.workspaces
             .iter()
@@ -253,7 +253,7 @@ impl Lebedia {
                             continue;
                         };
                         instance.manager.workspace(&handle);
-                        handle.id(format!("lebedia-{}", id.0));
+                        handle.id(format!("oppas-{}", id.0));
                         handle.name(info.name.clone());
                         handle.coordinates(coordinates_bytes(&info.coordinates));
                         handle.state(info.state);

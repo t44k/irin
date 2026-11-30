@@ -1,5 +1,5 @@
 //! wlr-gamma-control-unstable-v1: night light (noctalia) writes gamma ramps for outputs.
-//! One client per output at a time, ahead of lebedia's own night light (`crate::night`), which
+//! One client per output at a time, ahead of oppas's own night light (`crate::night`), which
 //! comes back when it goes away; ramps are re-applied after a VT switch.
 
 use std::collections::HashMap;
@@ -84,7 +84,7 @@ impl Dispatch2<ZwlrGammaControlManagerV1, State> for ManagerData {
             return;
         };
         let name = output.name();
-        if state.lebedia.gamma_state.controls.contains_key(&name) {
+        if state.oppas.gamma_state.controls.contains_key(&name) {
             debug!("gamma control for {name} already taken");
             control.failed();
             return;
@@ -92,9 +92,9 @@ impl Dispatch2<ZwlrGammaControlManagerV1, State> for ManagerData {
         match state.backend.gamma_size(&output) {
             Some(size) => {
                 control.gamma_size(size);
-                state.lebedia.gamma_state.controls.insert(name, Control { resource: control, output, ramp: None });
+                state.oppas.gamma_state.controls.insert(name, Control { resource: control, output, ramp: None });
                 // Night light steps aside on this output.
-                state.lebedia.rearm_night_timer();
+                state.oppas.rearm_night_timer();
             }
             None => control.failed(),
         }
@@ -113,7 +113,7 @@ impl Dispatch2<ZwlrGammaControlV1, State> for ControlData {
     ) {
         let Some(output) = self.output.as_ref().and_then(|o| o.upgrade()) else { return };
         let name = output.name();
-        let owns = state.lebedia.gamma_state.controls.get(&name).is_some_and(|c| &c.resource == resource);
+        let owns = state.oppas.gamma_state.controls.get(&name).is_some_and(|c| &c.resource == resource);
         if !owns {
             return;
         }
@@ -123,16 +123,16 @@ impl Dispatch2<ZwlrGammaControlV1, State> for ControlData {
                 let ramp = read_ramp(fd, size);
                 match ramp.and_then(|ramp| state.backend.set_gamma(&output, Some(&ramp)).map(|()| ramp)) {
                     Ok(ramp) => {
-                        if let Some(control) = state.lebedia.gamma_state.controls.get_mut(&name) {
+                        if let Some(control) = state.oppas.gamma_state.controls.get_mut(&name) {
                             control.ramp = Some(ramp);
                         }
                     }
                     Err(err) => {
                         warn!("setting gamma on {name} failed: {err:#}");
                         resource.failed();
-                        state.lebedia.gamma_state.controls.remove(&name);
+                        state.oppas.gamma_state.controls.remove(&name);
                         state.apply_gamma(&output, true);
-                        state.lebedia.rearm_night_timer();
+                        state.oppas.rearm_night_timer();
                     }
                 }
             }
@@ -144,7 +144,7 @@ impl Dispatch2<ZwlrGammaControlV1, State> for ControlData {
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrGammaControlV1) {
         let Some(output) = self.output.as_ref().and_then(|o| o.upgrade()) else { return };
         let name = output.name();
-        if state.lebedia.gamma_state.controls.get(&name).is_some_and(|c| &c.resource == resource) {
+        if state.oppas.gamma_state.controls.get(&name).is_some_and(|c| &c.resource == resource) {
             release(state, &name);
         }
     }
@@ -152,9 +152,9 @@ impl Dispatch2<ZwlrGammaControlV1, State> for ControlData {
 
 /// The client lets go: the output goes back to night light, or as it came.
 fn release(state: &mut State, name: &str) {
-    if let Some(control) = state.lebedia.gamma_state.controls.remove(name) {
+    if let Some(control) = state.oppas.gamma_state.controls.remove(name) {
         state.apply_gamma(&control.output, true);
-        state.lebedia.rearm_night_timer();
+        state.oppas.rearm_night_timer();
     }
 }
 
@@ -173,16 +173,16 @@ impl State {
     /// Re-applies every output's gamma table, a client's or night light's (after a VT switch the
     /// CRTC lost them).
     pub fn reapply_gamma(&mut self) {
-        let outputs: Vec<Output> = self.lebedia.outputs.iter().map(|o| o.output.clone()).collect();
+        let outputs: Vec<Output> = self.oppas.outputs.iter().map(|o| o.output.clone()).collect();
         for output in outputs {
             self.apply_gamma(&output, true);
         }
-        self.lebedia.rearm_night_timer();
+        self.oppas.rearm_night_timer();
     }
 
     /// Forgets the gamma control of an output that went away.
     pub fn gamma_output_removed(&mut self, output: &Output) {
-        if let Some(control) = self.lebedia.gamma_state.controls.remove(&output.name()) {
+        if let Some(control) = self.oppas.gamma_state.controls.remove(&output.name()) {
             control.resource.failed();
         }
     }

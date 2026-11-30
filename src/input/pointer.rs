@@ -16,7 +16,7 @@ const BTN_MIDDLE: u32 = 0x112;
 use crate::config::Action;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 use crate::wm::ops::window_surface_under;
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -28,7 +28,7 @@ pub enum PointerHit {
     Slot { workspace: WorkspaceId, index: usize, window: Option<WindowId> },
     /// A tab in a group's tab bar.
     Tab(WindowId),
-    /// lebmenu.
+    /// oppmenu.
     Menu,
     /// The launcher panel.
     Launcher,
@@ -46,7 +46,7 @@ pub enum HitOwner {
     Lock,
 }
 
-impl Lebedia {
+impl Oppas {
     /// Whether an overlay-layer surface has the keyboard to itself (slurp picking a region):
     /// it shows over the launcher, the hub and the island's lists, and gets their input.
     pub fn overlay_grab(&self) -> bool {
@@ -114,7 +114,7 @@ impl Lebedia {
         if self.tray_menu_contains(pos) {
             return PointerHit::Blocked;
         }
-        if self.panel_hit(pos) || self.lebmenu.panel.dragging() {
+        if self.panel_hit(pos) || self.oppmenu.panel.dragging() {
             return PointerHit::Panel;
         }
 
@@ -129,7 +129,7 @@ impl Lebedia {
             }
         }
         let on_menu = self.menu_visible(&output) && self.menu_card_rect(&output).is_some_and(|r| r.contains(pos));
-        // Fullscreen windows cover the top layer (lebmenu shows over them for critical
+        // Fullscreen windows cover the top layer (oppmenu shows over them for critical
         // notifications only).
         if on_menu && self.critical_popup() {
             return PointerHit::Menu;
@@ -144,7 +144,7 @@ impl Lebedia {
         if let Some(hit) = layer_hit(Layer::Top) {
             return hit;
         }
-        // lebmenu is drawn above the workspaces, floating windows and specials included.
+        // oppmenu is drawn above the workspaces, floating windows and specials included.
         if on_menu {
             return PointerHit::Menu;
         }
@@ -332,11 +332,11 @@ impl Lebedia {
 
 impl State {
     pub(super) fn on_pointer_motion<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
-        self.lebedia.show_cursor();
-        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        self.oppas.show_cursor();
+        let pointer = self.oppas.seat.get_pointer().unwrap();
         let mut pos = pointer.current_location();
         let serial = SERIAL_COUNTER.next_serial();
-        let under = self.lebedia.pointer_focus(pos);
+        let under = self.oppas.pointer_focus(pos);
 
         let mut locked = false;
         let mut confine = None;
@@ -374,8 +374,8 @@ impl State {
         }
 
         pos += event.delta();
-        pos = self.lebedia.clamp_to_outputs(pos, pointer.current_location());
-        let new_under = self.lebedia.pointer_focus(pos);
+        pos = self.oppas.clamp_to_outputs(pos, pointer.current_location());
+        let new_under = self.oppas.pointer_focus(pos);
         if let Some((surface, origin, region)) = confine {
             let inside = new_under.as_ref().is_some_and(|(s, _)| *s == surface)
                 && region.as_ref().is_none_or(|r| r.contains((pos - origin).to_i32_round()));
@@ -388,12 +388,12 @@ impl State {
     }
 
     pub(super) fn on_pointer_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
-        self.lebedia.show_cursor();
-        let Some(output) = self.lebedia.outputs.first().map(|o| o.output.clone()) else { return };
+        self.oppas.show_cursor();
+        let Some(output) = self.oppas.outputs.first().map(|o| o.output.clone()) else { return };
         let geo = output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
         let serial = SERIAL_COUNTER.next_serial();
-        let under = self.lebedia.pointer_focus(pos);
+        let under = self.oppas.pointer_focus(pos);
         self.pointer_moved_to(pos, under, serial, event.time());
     }
 
@@ -404,20 +404,20 @@ impl State {
         serial: smithay::utils::Serial,
         time: smithay::backend::input::InputTime,
     ) {
-        let pointer = self.lebedia.seat.get_pointer().unwrap();
-        let old_output = self.lebedia.output_under(pointer.current_location());
-        if self.lebedia.launcher.output.is_some() {
-            self.lebedia.launcher_hover(pos);
+        let pointer = self.oppas.seat.get_pointer().unwrap();
+        let old_output = self.oppas.output_under(pointer.current_location());
+        if self.oppas.launcher.output.is_some() {
+            self.oppas.launcher_hover(pos);
         }
-        if self.lebedia.tray_menu_open() {
-            self.lebedia.tray_menu_motion(pos);
+        if self.oppas.tray_menu_open() {
+            self.oppas.tray_menu_motion(pos);
         }
-        if self.lebedia.lebmenu.panel.is_open() {
-            self.lebedia.panel_motion(pos);
+        if self.oppas.oppmenu.panel.is_open() {
+            self.oppas.panel_motion(pos);
             self.run_effects();
-        } else if self.lebedia.launcher.output.is_none() && !pointer.is_grabbed() {
-            self.lebedia.rail_motion(pos);
-            self.lebedia.menu_motion(pos);
+        } else if self.oppas.launcher.output.is_none() && !pointer.is_grabbed() {
+            self.oppas.rail_motion(pos);
+            self.oppas.menu_motion(pos);
         }
         pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });
         pointer.frame(self);
@@ -433,94 +433,94 @@ impl State {
             });
         }
 
-        let new_output = self.lebedia.output_under(pos);
+        let new_output = self.oppas.output_under(pos);
         if let Some(output) = &new_output {
             if old_output.as_ref() != Some(output) {
-                self.lebedia.focused_output = Some(output.clone());
+                self.oppas.focused_output = Some(output.clone());
                 if let Some(old) = old_output {
-                    self.lebedia.queue_redraw(&old);
+                    self.oppas.queue_redraw(&old);
                 }
             }
-            self.lebedia.queue_redraw(output);
+            self.oppas.queue_redraw(output);
         }
 
-        if self.lebedia.config.general.focus_follows_mouse
+        if self.oppas.config.general.focus_follows_mouse
             && !pointer.is_grabbed()
-            && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = self.lebedia.hit_test(pos)
-            && self.lebedia.focused_window() != Some(id)
-            && !self.lebedia.is_thumbnail_only(id)
+            && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = self.oppas.hit_test(pos)
+            && self.oppas.focused_window() != Some(id)
+            && !self.oppas.is_thumbnail_only(id)
             // Its tile, not a buffer that hasn't shrunk to a new layout yet (a window that just
             // opened beside it would lose the focus to it as the pointer moves in).
-            && self.lebedia.placement(id).is_some_and(|p| p.rect.contains(pos))
+            && self.oppas.placement(id).is_some_and(|p| p.rect.contains(pos))
         {
-            self.lebedia.focus_by_pointer = true;
-            self.lebedia.focus_window(id);
+            self.oppas.focus_by_pointer = true;
+            self.oppas.focus_window(id);
         }
     }
 
     pub(super) fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
-        self.lebedia.show_cursor();
+        self.oppas.show_cursor();
         self.pointer_button(event.button_code(), event.state(), event.time());
     }
 
     /// A button pressed or released at the pointer (from a device, or `pointer click`).
     pub(super) fn pointer_button(&mut self, button: u32, state: ButtonState, time: smithay::backend::input::InputTime) {
-        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        let pointer = self.oppas.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
         let pos = pointer.current_location();
 
-        if state == ButtonState::Released && self.lebedia.lebmenu.panel.is_open() {
-            self.lebedia.panel_release(pos);
+        if state == ButtonState::Released && self.oppas.oppmenu.panel.is_open() {
+            self.oppas.panel_release(pos);
             self.run_effects();
         }
-        if state == ButtonState::Released && self.lebedia.swallowed_button == Some(button) {
-            self.lebedia.swallowed_button = None;
+        if state == ButtonState::Released && self.oppas.swallowed_button == Some(button) {
+            self.oppas.swallowed_button = None;
             return;
         }
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             // Whatever this click focuses, the pointer is already where it should be.
-            self.lebedia.focus_by_pointer = true;
+            self.oppas.focus_by_pointer = true;
             // A click on the overlay layer (slurp) goes to it, past anything modal.
-            let overlay = self.lebedia.overlay_at(pos);
+            let overlay = self.oppas.overlay_at(pos);
             // The control center is modal too: a click outside closes it.
-            if self.lebedia.lebmenu.panel.is_open() && !overlay {
-                self.lebedia.panel_press(pos);
-                self.lebedia.swallowed_button = Some(button);
+            if self.oppas.oppmenu.panel.is_open() && !overlay {
+                self.oppas.panel_press(pos);
+                self.oppas.swallowed_button = Some(button);
                 self.run_effects();
                 self.apply_pending_focus();
                 return;
             }
             // So is a tray icon's menu.
-            if self.lebedia.tray_menu_open() && !overlay {
-                self.lebedia.tray_menu_click(pos);
-                self.lebedia.swallowed_button = Some(button);
+            if self.oppas.tray_menu_open() && !overlay {
+                self.oppas.tray_menu_click(pos);
+                self.oppas.swallowed_button = Some(button);
                 return;
             }
             // The launcher is modal: a click picks a result or, outside, closes it.
-            if self.lebedia.launcher.output.is_some() && !overlay {
-                self.lebedia.launcher_click(pos);
-                self.lebedia.swallowed_button = Some(button);
+            if self.oppas.launcher.output.is_some() && !overlay {
+                self.oppas.launcher_click(pos);
+                self.oppas.swallowed_button = Some(button);
                 self.apply_pending_focus();
                 return;
             }
-            let hit = self.lebedia.hit_test(pos);
+            let hit = self.oppas.hit_test(pos);
             // The clipboard list (Mod+B) closes on a click anywhere but its card (a click on a
             // copy there closes it once it's done).
-            if self.lebedia.clipboard.picker.is_some() && !matches!(hit, PointerHit::Menu) && !overlay {
-                self.lebedia.close_picker();
-                self.lebedia.refresh_menu();
+            if self.oppas.clipboard.picker.is_some() && !matches!(hit, PointerHit::Menu) && !overlay {
+                self.oppas.close_picker();
+                self.oppas.refresh_menu();
             }
 
             // Mouse binds (Mod+drag).
             let mods = self
-                .lebedia
+                .oppas
                 .seat
                 .get_keyboard()
                 .map(|k| Mods::from_state(&k.modifier_state()))
                 .unwrap_or_default();
             let bind = self
-                .lebedia
+                .oppas
                 .config
                 .compiled
                 .mouse_binds
@@ -528,22 +528,22 @@ impl State {
                 .find(|b| b.combo.button == button && b.combo.mods == mods)
                 .map(|b| b.action.clone());
             if let Some(action) = bind
-                && !self.lebedia.is_locked()
+                && !self.oppas.is_locked()
                 && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = hit
             {
                 match action {
                     Action::MoveWindow => {
                         super::grabs::start_move_with_button(self, id, button, serial);
-                        self.lebedia.swallowed_button = Some(button);
+                        self.oppas.swallowed_button = Some(button);
                         return;
                     }
                     Action::ResizeWindow => {
                         super::grabs::start_resize_with_button(self, id, button, serial, pos);
-                        self.lebedia.swallowed_button = Some(button);
+                        self.oppas.swallowed_button = Some(button);
                         return;
                     }
                     other => {
-                        self.lebedia.swallowed_button = Some(button);
+                        self.oppas.swallowed_button = Some(button);
                         self.do_action(other, time);
                         return;
                     }
@@ -556,39 +556,39 @@ impl State {
                     // with the window it had focused, and the pointer goes along into it (so
                     // hovering on the way back doesn't take the focus elsewhere).
                     match window {
-                        Some(id) if self.lebedia.rail_entry_is_up(workspace, index) => self.lebedia.focus_window(id),
+                        Some(id) if self.oppas.rail_entry_is_up(workspace, index) => self.oppas.focus_window(id),
                         _ => {
-                            self.lebedia.select_set(workspace, index, None);
-                            self.lebedia.focus_by_pointer = false;
+                            self.oppas.select_set(workspace, index, None);
+                            self.oppas.focus_by_pointer = false;
                         }
                     }
-                    self.lebedia.swallowed_button = Some(button);
+                    self.oppas.swallowed_button = Some(button);
                     self.apply_pending_focus();
                     return;
                 }
                 PointerHit::Menu => {
-                    if let Some(output) = self.lebedia.output_under(pos) {
-                        self.lebedia.menu_click(&output, pos, button);
+                    if let Some(output) = self.oppas.output_under(pos) {
+                        self.oppas.menu_click(&output, pos, button);
                         self.run_effects();
                     }
-                    self.lebedia.swallowed_button = Some(button);
+                    self.oppas.swallowed_button = Some(button);
                     return;
                 }
                 PointerHit::Tab(id) => {
                     if button == BTN_MIDDLE {
-                        self.lebedia.close_window(id);
+                        self.oppas.close_window(id);
                     } else {
-                        self.lebedia.activate_tab(id);
+                        self.oppas.activate_tab(id);
                     }
-                    self.lebedia.swallowed_button = Some(button);
+                    self.oppas.swallowed_button = Some(button);
                     self.apply_pending_focus();
                     return;
                 }
-                PointerHit::Surface { owner, .. } => self.lebedia.focus_owner(&owner),
+                PointerHit::Surface { owner, .. } => self.oppas.focus_owner(&owner),
                 _ => (),
             }
-            if let Some(output) = self.lebedia.output_under(pos) {
-                self.lebedia.focused_output = Some(output);
+            if let Some(output) = self.oppas.output_under(pos) {
+                self.oppas.focused_output = Some(output);
             }
             self.apply_pending_focus();
         }
@@ -598,9 +598,9 @@ impl State {
     }
 
     pub(super) fn on_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
-        self.lebedia.show_cursor();
+        self.oppas.show_cursor();
         let source = event.source();
-        let input = &self.lebedia.config.input;
+        let input = &self.oppas.config.input;
         let factor = match source {
             AxisSource::Finger => input.touchpad.scroll_factor,
             _ => input.pointer.scroll_factor,
@@ -616,13 +616,13 @@ impl State {
         let horizontal = amount(Axis::Horizontal);
         let vertical = amount(Axis::Vertical);
 
-        let pos = self.lebedia.pointer_location();
-        if self.lebedia.launcher_hit(pos).is_some() {
-            self.lebedia.launcher_axis(vertical * factor);
+        let pos = self.oppas.pointer_location();
+        if self.oppas.launcher_hit(pos).is_some() {
+            self.oppas.launcher_axis(vertical * factor);
             return;
         }
-        if self.lebedia.panel_hit(pos) {
-            self.lebedia.panel_axis(pos, horizontal * factor, vertical * factor, source == AxisSource::Wheel);
+        if self.oppas.panel_hit(pos) {
+            self.oppas.panel_axis(pos, horizontal * factor, vertical * factor, source == AxisSource::Wheel);
             self.run_effects();
             return;
         }
@@ -652,15 +652,15 @@ impl State {
                 frame = frame.stop(Axis::Vertical);
             }
         }
-        let pointer = self.lebedia.seat.get_pointer().unwrap();
+        let pointer = self.oppas.seat.get_pointer().unwrap();
         pointer.axis(self, frame);
         pointer.frame(self);
     }
 
     /// Moves the pointer after a keyboard-driven output switch.
     pub fn apply_pending_warp(&mut self) {
-        let Some(pos) = self.lebedia.pending_warp.take() else { return };
-        let under = self.lebedia.pointer_focus(pos);
+        let Some(pos) = self.oppas.pending_warp.take() else { return };
+        let under = self.oppas.pointer_focus(pos);
         self.pointer_moved_to(pos, under, SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::now());
     }
 }

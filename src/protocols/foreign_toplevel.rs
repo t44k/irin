@@ -14,7 +14,7 @@ use smithay::reexports::wayland_server::{Client, DataInit, DisplayHandle, New, R
 use smithay::wayland::foreign_toplevel_list::ForeignToplevelHandle;
 use smithay::wayland::{Dispatch2, GlobalDispatch2};
 
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 use crate::wm::WindowId;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,8 +62,8 @@ impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, State> for ManagerGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(resource, ManagerData);
-        state.lebedia.foreign_toplevel_state.managers.push(manager);
-        state.lebedia.foreign_toplevel_refresh();
+        state.oppas.foreign_toplevel_state.managers.push(manager);
+        state.oppas.foreign_toplevel_refresh();
     }
 }
 
@@ -79,12 +79,12 @@ impl Dispatch2<ZwlrForeignToplevelManagerV1, State> for ManagerData {
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Request::Stop = request {
             resource.finished();
-            state.lebedia.foreign_toplevel_state.managers.retain(|m| m != resource);
+            state.oppas.foreign_toplevel_state.managers.retain(|m| m != resource);
         }
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrForeignToplevelManagerV1) {
-        state.lebedia.foreign_toplevel_state.managers.retain(|m| m != resource);
+        state.oppas.foreign_toplevel_state.managers.retain(|m| m != resource);
     }
 }
 
@@ -99,7 +99,7 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for HandleData {
         _data_init: &mut DataInit<'_, State>,
     ) {
         use zwlr_foreign_toplevel_handle_v1::Request;
-        let lb = &mut state.lebedia;
+        let lb = &mut state.oppas;
         if lb.window(self.id).is_none() || lb.is_locked() {
             return;
         }
@@ -118,7 +118,7 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for HandleData {
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrForeignToplevelHandleV1) {
-        if let Some(instances) = state.lebedia.foreign_toplevel_state.wlr.get_mut(&self.id) {
+        if let Some(instances) = state.oppas.foreign_toplevel_state.wlr.get_mut(&self.id) {
             instances.retain(|i| &i.handle != resource);
         }
     }
@@ -153,7 +153,7 @@ fn send_info(handle: &ZwlrForeignToplevelHandleV1, old: Option<&Info>, new: &Inf
     handle.done();
 }
 
-impl Lebedia {
+impl Oppas {
     fn toplevel_infos(&self) -> Vec<(WindowId, Info)> {
         use zwlr_foreign_toplevel_handle_v1::State as S;
         let focused = self.focused_window();

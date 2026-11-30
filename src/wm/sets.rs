@@ -6,9 +6,9 @@ use crate::config::action::{Direction, GroupCmd, PlaceCmd, SetTarget, StageCmd};
 use crate::layout::pin;
 use crate::layout::set::Tile;
 use crate::layout::tiling::{Placement, Reach, Rect, edge_tile, neighbor, new_tiling};
-use crate::state::Lebedia;
+use crate::state::Oppas;
 
-impl Lebedia {
+impl Oppas {
     /// The workspace keyboard actions apply to.
     fn action_workspace(&self) -> Option<WorkspaceId> {
         let output = self.active_output()?;

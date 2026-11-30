@@ -5,7 +5,7 @@
 use super::{WindowId, WorkspaceId};
 use crate::layout::set::{SetId, next_pin};
 use crate::layout::tiling::Rect;
-use crate::state::Lebedia;
+use crate::state::Oppas;
 
 /// One board in a workspace's rail, in the order it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,7 +26,7 @@ pub struct GhostView {
     pub previews: Vec<(WindowId, Rect)>,
 }
 
-impl Lebedia {
+impl Oppas {
     /// The boards `ws`'s rail shows: every pinned board of a regular workspace (in pin order),
     /// then its own others. A special workspace shows only its own.
     pub fn rail_entries(&self, ws: WorkspaceId) -> Vec<RailEntry> {

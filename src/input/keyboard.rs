@@ -10,8 +10,8 @@ use super::KeyRepeat;
 use crate::config::Action;
 use crate::config::action::{ClipAction, PickCmd, Shortcut};
 use crate::config::keys::Mods;
-use crate::lebmenu::panel::{MenuCmd, PanelKey};
-use crate::state::{Lebedia, State};
+use crate::oppmenu::panel::{MenuCmd, PanelKey};
+use crate::state::{Oppas, State};
 use crate::ui::launcher::{LauncherCmd, LauncherKey};
 
 pub enum KeyAction {
@@ -26,21 +26,21 @@ impl State {
         let time = event.time();
         self.restore_physical_keymap();
 
-        if self.lebedia.key_repeat.as_ref().is_some_and(|r| key_state == KeyState::Released && r.keycode == keycode)
+        if self.oppas.key_repeat.as_ref().is_some_and(|r| key_state == KeyState::Released && r.keycode == keycode)
             || key_state == KeyState::Pressed
         {
             self.cancel_key_repeat();
         }
 
-        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
         let serial = SERIAL_COUNTER.next_serial();
         let result = keyboard.input(self, keycode, key_state, serial, time, |state, mods, handle| {
-            state.lebedia.filter_key(keycode, key_state, mods, &handle)
+            state.oppas.filter_key(keycode, key_state, mods, &handle)
         });
         // Holding the `place` binds' modifiers shows where the next window opens.
         let mods = crate::config::keys::Mods::from_state(&keyboard.modifier_state());
-        let allowed = !self.lebedia.is_locked() && !self.lebedia.shortcuts_inhibited();
-        self.lebedia.placing_mods(mods, allowed);
+        let allowed = !self.oppas.is_locked() && !self.oppas.shortcuts_inhibited();
+        self.oppas.placing_mods(mods, allowed);
         match result {
             Some(Some(KeyAction::Bind { action, repeat })) => {
                 if repeat {
@@ -55,12 +55,12 @@ impl State {
 
     /// A virtual keyboard may have swapped the seat keymap; physical keys bring ours back.
     fn restore_physical_keymap(&mut self) {
-        if !self.lebedia.virtual_keymap_active {
+        if !self.oppas.virtual_keymap_active {
             return;
         }
-        self.lebedia.virtual_keymap_active = false;
-        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
-        let kb = self.lebedia.config.input.keyboard.clone();
+        self.oppas.virtual_keymap_active = false;
+        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
+        let kb = self.oppas.config.input.keyboard.clone();
         let config = XkbConfig {
             rules: &kb.rules,
             model: &kb.model,
@@ -74,30 +74,30 @@ impl State {
     }
 
     fn start_key_repeat(&mut self, keycode: Keycode, action: Action) {
-        let kb = &self.lebedia.config.input.keyboard;
+        let kb = &self.oppas.config.input.keyboard;
         let delay = Duration::from_millis(kb.repeat_delay.max(1) as u64);
         let interval = Duration::from_secs_f64(1.0 / f64::from(kb.repeat_rate.max(1)));
         let token = self
-            .lebedia
+            .oppas
             .loop_handle
             .insert_source(Timer::from_duration(delay), move |_, _, state| {
                 state.do_action(action.clone(), InputTime::now());
                 TimeoutAction::ToDuration(interval)
             })
             .expect("inserting a timer");
-        self.lebedia.key_repeat = Some(KeyRepeat { keycode, token });
+        self.oppas.key_repeat = Some(KeyRepeat { keycode, token });
     }
 
     fn cancel_key_repeat(&mut self) {
-        if let Some(repeat) = self.lebedia.key_repeat.take() {
-            self.lebedia.loop_handle.remove(repeat.token);
+        if let Some(repeat) = self.oppas.key_repeat.take() {
+            self.oppas.loop_handle.remove(repeat.token);
         }
     }
 
     /// Copy, cut or paste in the focused app, the way it takes them: Ctrl+C/X/V, or in a terminal
     /// Ctrl+Shift+C/V (a terminal can't cut, so cut copies there).
     pub fn send_clipboard_key(&mut self, shortcut: Shortcut, time: InputTime) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let app = lb.focused_window().and_then(|id| lb.window(id)).map(|w| w.app_id.clone());
         let terminal = app.is_some_and(|app| lb.is_terminal(&app));
         let sym = match (shortcut, terminal) {
@@ -115,7 +115,7 @@ impl State {
     /// whatever modifiers are physically held. The release goes out right away with the real
     /// modifiers restored, so nothing is left looking pressed to the client.
     pub fn send_shortcut(&mut self, sym: Keysym, shift: bool, time: InputTime) {
-        let Some(keyboard) = self.lebedia.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
         let keycode = keyboard.with_xkb_state(self, |context| {
             let xkb = context.xkb().lock().unwrap();
             let layout = xkb.active_layout();
@@ -143,7 +143,7 @@ impl State {
     }
 }
 
-impl Lebedia {
+impl Oppas {
     fn filter_key(
         &mut self,
         keycode: Keycode,
@@ -173,7 +173,7 @@ impl Lebedia {
             && (self.launcher.output.is_some()
                 || self.tray_menu_open()
                 || self.clipboard.picker.is_some()
-                || self.lebmenu.panel.is_open());
+                || self.oppmenu.panel.is_open());
         // Screenshot and media keys (Print, the XF86 ones) reach their binds past those, so a
         // shot can show them.
         if modal
@@ -224,11 +224,11 @@ impl Lebedia {
 
         // So does an open control center. Text typed into one of its fields goes straight in,
         // never through an action (actions are logged).
-        if self.lebmenu.panel.is_open() && !self.is_locked() && !mods.logo && !grab {
+        if self.oppmenu.panel.is_open() && !self.is_locked() && !mods.logo && !grab {
             self.suppressed_keys.insert(keycode);
             let sym = handle.modified_sym();
             let ctrl = mods.ctrl || mods.alt;
-            if self.lebmenu.panel.has_focus()
+            if self.oppmenu.panel.has_focus()
                 && !ctrl
                 && let Some(ch) = sym.key_char().filter(|c| !c.is_control())
             {

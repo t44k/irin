@@ -1309,42 +1309,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
-name = "lebedia"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "async-executor",
- "async-io",
- "cairo-rs",
- "chrono",
- "futures-lite",
- "fuzzy-matcher",
- "image",
- "inotify",
- "libc",
- "material-colors",
- "pam-client",
- "pango",
- "pangocairo",
- "regex",
- "resvg",
- "rustix 1.1.6",
- "serde",
- "serde_json",
- "smithay",
- "smithay-drm-extras",
- "toml",
- "toml_edit",
- "tracing",
- "tracing-subscriber",
- "wayland-protocols-plasma",
- "xcursor",
- "zbus",
- "zeroize",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1720,6 +1684,42 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "oppas"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-executor",
+ "async-io",
+ "cairo-rs",
+ "chrono",
+ "futures-lite",
+ "fuzzy-matcher",
+ "image",
+ "inotify",
+ "libc",
+ "material-colors",
+ "pam-client",
+ "pango",
+ "pangocairo",
+ "regex",
+ "resvg",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "smithay",
+ "smithay-drm-extras",
+ "toml",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-protocols-plasma",
+ "xcursor",
+ "zbus",
+ "zeroize",
+]
 
 [[package]]
 name = "orbclient"

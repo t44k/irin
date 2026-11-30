@@ -1,5 +1,5 @@
 //! Touchscreens. A finger on an app's window or layer surface goes to it as touch (wl_touch).
-//! On lebedia's own things (the rail, the menu island, the hub, the launcher, tab bars), and
+//! On oppas's own things (the rail, the menu island, the hub, the launcher, tab bars), and
 //! while the pointer is grabbed (an app's popup menu), the first finger acts as the mouse: a tap
 //! clicks, a drag moves the pointer (hub sliders follow it), and over the hub's or the
 //! launcher's lists it scrolls them instead.
@@ -24,7 +24,7 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
 use super::PointerHit;
 use crate::config::output_matches;
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 use crate::wm::output_geometry;
 
 const BTN_LEFT: u32 = 0x110;
@@ -45,6 +45,11 @@ struct Swipe {
     last: HashMap<TouchSlot, Point<f64, Logical>>,
     /// The ones still down.
     down: HashSet<TouchSlot>,
+    /// Once it's clear which way it goes: whether the workspaces or boards follow it (and
+    /// whether that's sideways), or it runs its gesture when the fingers lift.
+    moving: Option<(bool, bool)>,
+    /// How far along its axis the workspaces or boards have been moved so far.
+    fed: f64,
 }
 
 fn middle(points: impl Iterator<Item = Point<f64, Logical>>) -> Point<f64, Logical> {
@@ -129,7 +134,7 @@ fn touch_position<B: InputBackend>(event: &impl AbsolutePositionEvent<B>, output
     transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + geo.loc.to_f64()
 }
 
-impl Lebedia {
+impl Oppas {
     /// The monitor the touchscreen named `device` is on.
     pub fn touch_output(&self, device: &str) -> Option<Output> {
         let outputs: Vec<(String, String)> = self
@@ -162,26 +167,26 @@ impl State {
             if !device.has_capability(DeviceCapability::Touch) {
                 return;
             }
-            self.lebedia.touch.devices.insert(device.id(), device.name());
+            self.oppas.touch.devices.insert(device.id(), device.name());
             self.ensure_touch();
         } else {
-            if self.lebedia.touch.devices.remove(&device.id()).is_none() {
+            if self.oppas.touch.devices.remove(&device.id()).is_none() {
                 return;
             }
-            if self.lebedia.touch.devices.is_empty() {
+            if self.oppas.touch.devices.is_empty() {
                 self.touch_cancel();
-                let mut seat = self.lebedia.seat.clone();
+                let mut seat = self.oppas.seat.clone();
                 seat.remove_touch();
             }
         }
         // The Monitors page lists them.
-        self.lebedia.rearm_night_timer();
+        self.oppas.rearm_night_timer();
     }
 
     /// Gives the seat touch, if it hasn't got it yet.
     pub(super) fn ensure_touch(&mut self) {
-        if self.lebedia.seat.get_touch().is_none() {
-            let mut seat = self.lebedia.seat.clone();
+        if self.oppas.seat.get_touch().is_none() {
+            let mut seat = self.oppas.seat.clone();
             seat.add_touch();
         }
     }
@@ -191,15 +196,15 @@ impl State {
     pub(super) fn touch_filtered<B: InputBackend>(&mut self, event: &InputEvent<B>) -> bool {
         match event {
             InputEvent::TouchDown { event } => {
-                let output = self.lebedia.touch_output(&event.device().name());
-                if output.as_ref().is_some_and(|o| self.lebedia.touch_enabled(o)) {
+                let output = self.oppas.touch_output(&event.device().name());
+                if output.as_ref().is_some_and(|o| self.oppas.touch_enabled(o)) {
                     return false;
                 }
-                self.lebedia.touch.ignored.insert(event.slot());
+                self.oppas.touch.ignored.insert(event.slot());
                 true
             }
-            InputEvent::TouchMotion { event } => self.lebedia.touch.ignored.contains(&event.slot()),
-            InputEvent::TouchUp { event } => self.lebedia.touch.ignored.remove(&event.slot()),
+            InputEvent::TouchMotion { event } => self.oppas.touch.ignored.contains(&event.slot()),
+            InputEvent::TouchUp { event } => self.oppas.touch.ignored.remove(&event.slot()),
             _ => false,
         }
     }
@@ -208,24 +213,24 @@ impl State {
         let slot = event.slot();
         // You can't see what you'd tap on a dark screen.
         if screens_were_off {
-            self.lebedia.touch.ignored.insert(slot);
+            self.oppas.touch.ignored.insert(slot);
             return;
         }
-        let Some(output) = self.lebedia.touch_output(&event.device().name()) else { return };
+        let Some(output) = self.oppas.touch_output(&event.device().name()) else { return };
         let pos = touch_position::<B>(&event, &output);
         self.touch_down(slot, pos, event.time());
     }
 
     pub(super) fn on_touch_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
         let slot = event.slot();
-        let Some(output) = self.lebedia.touch.slots.get(&slot).cloned() else { return };
+        let Some(output) = self.oppas.touch.slots.get(&slot).cloned() else { return };
         let pos = touch_position::<B>(&event, &output);
         self.touch_motion(slot, pos, event.time());
     }
 
     /// A finger down at `pos` (global logical coordinates).
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let Some(output) = lb.output_under(pos) else { return };
         // Its moves are read on this monitor, whatever happens to it.
         lb.touch.slots.insert(slot, output.clone());
@@ -236,7 +241,7 @@ impl State {
         if self.swipe_finger_down(slot, pos, time) {
             return;
         }
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         // While a finger acts as the mouse, the others are left out.
         if lb.touch.emulated.is_some() {
             lb.touch.ignored.insert(slot);
@@ -245,7 +250,7 @@ impl State {
         let pointer = lb.seat.get_pointer().unwrap();
         // The hub, a tray menu and the launcher are modal (an overlay surface, slurp, is above
         // them); an app's popup menu grabs the pointer: the mouse handles them.
-        let modal = !lb.overlay_at(pos) && (lb.lebmenu.panel.is_open() || lb.tray_menu_open() || lb.launcher.output.is_some());
+        let modal = !lb.overlay_at(pos) && (lb.oppmenu.panel.is_open() || lb.tray_menu_open() || lb.launcher.output.is_some());
         let hit = lb.hit_test(pos);
         let touch = lb.seat.get_touch();
         // Once a finger is on a client, the others go there too.
@@ -278,12 +283,13 @@ impl State {
 
     /// A finger moved to `pos`.
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         if let Some(point) = lb.touch.points.get_mut(&slot) {
             *point = pos;
         }
         if let Some(swipe) = lb.touch.swipe.as_mut().filter(|s| s.down.contains(&slot)) {
             swipe.last.insert(slot, pos);
+            self.touch_swipe_moved();
             return;
         }
         if lb.touch.ignored.contains(&slot) {
@@ -302,7 +308,7 @@ impl State {
         let moved = pos - emulated.start;
         let (start, mut scroll) = (emulated.start, emulated.scroll);
         // Far enough from where it came down, over a list (and not dragging a slider): a scroll.
-        if scroll.is_none() && !lb.lebmenu.panel.dragging() && moved.x.hypot(moved.y) > SCROLL_SLOP {
+        if scroll.is_none() && !lb.oppmenu.panel.dragging() && moved.x.hypot(moved.y) > SCROLL_SLOP {
             let sideways = moved.x.abs() > moved.y.abs();
             scroll = if lb.panel_hit(start) && lb.panel_can_drag_scroll(start, sideways) {
                 Some(Scroll::Panel { sideways })
@@ -331,7 +337,7 @@ impl State {
 
     /// A finger lifted.
     pub fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         lb.touch.slots.remove(&slot);
         lb.touch.points.remove(&slot);
         if lb.touch.points.is_empty() {
@@ -341,7 +347,7 @@ impl State {
             self.swipe_finger_up(slot, time);
             return;
         }
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         if lb.touch.ignored.remove(&slot) {
             return;
         }
@@ -360,8 +366,8 @@ impl State {
 
     /// The end of a group of touch events.
     pub fn touch_frame(&mut self) {
-        if std::mem::take(&mut self.lebedia.touch.pending_frame)
-            && let Some(touch) = self.lebedia.seat.get_touch()
+        if std::mem::take(&mut self.oppas.touch.pending_frame)
+            && let Some(touch) = self.oppas.seat.get_touch()
         {
             touch.frame(self);
         }
@@ -369,7 +375,7 @@ impl State {
 
     /// Calls off the touches clients have (`wl_touch.cancel`).
     fn cancel_client_touches(&mut self, time: InputTime) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let real: Vec<(TouchSlot, Point<f64, Logical>)> =
             lb.touch.real.drain().filter_map(|slot| Some((slot, *lb.touch.points.get(&slot)?))).collect();
         lb.touch.pending_frame = false;
@@ -387,21 +393,23 @@ impl State {
     /// The touchscreen gave up on the touches under way.
     pub fn touch_cancel(&mut self) {
         self.cancel_client_touches(InputTime::now());
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         lb.touch.ignored.clear();
         lb.touch.slots.clear();
         lb.touch.points.clear();
         lb.touch.first_down = None;
-        lb.touch.swipe = None;
-        if self.lebedia.touch.emulated.take().is_some() {
-            self.lebedia.panel_cancel_press();
+        if lb.touch.swipe.take().is_some_and(|s| matches!(s.moving, Some((true, _)))) {
+            lb.swipe_end(true);
+        }
+        if self.oppas.touch.emulated.take().is_some() {
+            self.oppas.panel_cancel_press();
             self.pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
         }
     }
 
     /// Notes a finger coming down, for swipes: true when it's part of one now (and so used up).
     fn swipe_finger_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) -> bool {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let now = Instant::now();
         if lb.touch.points.is_empty() {
             lb.touch.first_down = Some(now);
@@ -409,7 +417,7 @@ impl State {
         lb.touch.points.insert(slot, pos);
         let fingers = lb.touch.points.len() as u32;
         let gathering = lb.touch.first_down.is_some_and(|first| now - first <= SWIPE_GATHER);
-        let configured = |lb: &Lebedia, n: u32| n >= 3 && lb.config.compiled.gestures.iter().any(|g| g.fingers == n);
+        let configured = |lb: &Oppas, n: u32| n >= 3 && lb.config.compiled.gestures.iter().any(|g| g.fingers == n);
         if let Some(swipe) = &mut lb.touch.swipe {
             // A swipe under way takes the fingers that join it; enough of them soon enough make
             // it a swipe with more fingers.
@@ -428,7 +436,7 @@ impl State {
         // The fingers came down together: whatever they started is called off.
         let slots: Vec<TouchSlot> = lb.touch.points.keys().copied().collect();
         self.cancel_client_touches(time);
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         for slot in &slots {
             lb.touch.ignored.remove(slot);
         }
@@ -438,6 +446,8 @@ impl State {
             start: middle(lb.touch.points.values().copied()),
             last: lb.touch.points.clone(),
             down: slots.into_iter().collect(),
+            moving: None,
+            fed: 0.0,
         });
         if emulated {
             lb.panel_cancel_press();
@@ -446,15 +456,58 @@ impl State {
         true
     }
 
+    /// A swipe's fingers moved: once it's clear which way, the workspaces or boards follow them,
+    /// a screen's width (or height) to one (when that's what its gesture does).
+    fn touch_swipe_moved(&mut self) {
+        let lb = &mut self.oppas;
+        let Some(swipe) = &lb.touch.swipe else { return };
+        let moved = middle(swipe.last.values().copied()) - swipe.start;
+        let (moving, fed, fingers, start) = (swipe.moving, swipe.fed, swipe.fingers, swipe.start);
+        let (sideways, started) = match moving {
+            Some((true, sideways)) => (sideways, true),
+            Some((false, _)) => return,
+            None if moved.x.hypot(moved.y) >= SCROLL_SLOP => {
+                let sideways = moved.x.abs() >= moved.y.abs();
+                let started = match (crate::wm::swipe::swipe_axis(&lb.config, fingers, sideways), lb.output_under(start)) {
+                    (Some((axis, sign)), Some(output)) => {
+                        let size = output_geometry(&output).size;
+                        let distance = f64::from(if sideways { size.w } else { size.h });
+                        lb.swipe_begin(output, axis, sign, distance)
+                    }
+                    _ => false,
+                };
+                if let Some(swipe) = &mut lb.touch.swipe {
+                    swipe.moving = Some((started, sideways));
+                }
+                if !started {
+                    return;
+                }
+                (sideways, true)
+            }
+            None => return,
+        };
+        if started {
+            let along = if sideways { moved.x } else { moved.y };
+            if let Some(swipe) = &mut lb.touch.swipe {
+                swipe.fed = along;
+            }
+            lb.swipe_update(along - fed);
+        }
+    }
+
     /// A finger of a swipe lifted; with the last of them, the swipe runs its gesture.
     fn swipe_finger_up(&mut self, slot: TouchSlot, time: InputTime) {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let Some(swipe) = lb.touch.swipe.as_mut() else { return };
         swipe.down.remove(&slot);
         if !swipe.down.is_empty() {
             return;
         }
         let swipe = lb.touch.swipe.take().unwrap();
+        if matches!(swipe.moving, Some((true, _))) {
+            lb.swipe_end(false);
+            return;
+        }
         let moved = middle(swipe.last.values().copied()) - swipe.start;
         let Some(direction) = swipe_direction(moved) else { return };
         let action = lb
@@ -476,7 +529,7 @@ impl State {
         let time = InputTime::now();
         let slot = |id: u32| TouchSlot::from(Some(id));
         let allowed = |state: &State, x: f64, y: f64| {
-            state.lebedia.output_under((x, y).into()).is_some_and(|o| state.lebedia.touch_enabled(&o))
+            state.oppas.output_under((x, y).into()).is_some_and(|o| state.oppas.touch_enabled(&o))
         };
         match kind {
             TouchCmd::Tap(x, y) => {
@@ -491,7 +544,7 @@ impl State {
                 if allowed(self, x, y) {
                     self.touch_down(slot(id), (x, y).into(), time);
                 } else {
-                    self.lebedia.touch.ignored.insert(slot(id));
+                    self.oppas.touch.ignored.insert(slot(id));
                 }
                 self.touch_frame();
             }

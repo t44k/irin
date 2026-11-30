@@ -50,7 +50,7 @@ use super::{Backend, RenderResult};
 use crate::config::{AccelProfile, Config, OutputConfig};
 use crate::render::OutputElements;
 use crate::services::{BluetoothCmd, ServiceCmd};
-use crate::state::{Lebedia, State};
+use crate::state::{Oppas, State};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -154,7 +154,7 @@ impl UdevBackend {
         }
     }
 
-    pub fn config_changed(&mut self, lb: &mut Lebedia) {
+    pub fn config_changed(&mut self, lb: &mut Oppas) {
         for device in &mut self.devices {
             configure_device(device, &lb.config);
         }
@@ -263,7 +263,7 @@ impl UdevBackend {
         gpu.surfaces.get(&id.crtc).map(|s| s.gamma_size).filter(|s| *s > 0)
     }
 
-    pub fn render(&mut self, lb: &mut Lebedia, output: &Output, target: Duration) -> RenderResult {
+    pub fn render(&mut self, lb: &mut Oppas, output: &Output, target: Duration) -> RenderResult {
         if !self.session.is_active() {
             return RenderResult::Skipped;
         }
@@ -326,7 +326,7 @@ impl State {
     }
 
     fn on_drm_vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
-        let now: Duration = self.lebedia.clock.now().into();
+        let now: Duration = self.oppas.clock.now().into();
         let Backend::Udev(udev) = &mut self.backend else { return };
         let Some(gpu) = &mut udev.gpu else { return };
         let Some(surface) = gpu.surfaces.get_mut(&crtc) else { return };
@@ -352,7 +352,7 @@ impl State {
             Ok(_) => (),
             Err(err) => warn!("frame_submitted failed: {err:?}"),
         }
-        self.lebedia.on_vblank(&output, time);
+        self.oppas.on_vblank(&output, time);
     }
 
     fn on_udev_event(&mut self, event: UdevEvent) {
@@ -381,7 +381,7 @@ impl State {
                         udev.gpu.take().map(|g| g.surfaces.into_values().map(|s| s.output).collect()).unwrap_or_default();
                     for output in outputs {
                         self.gamma_output_removed(&output);
-                        self.lebedia.remove_output(&output);
+                        self.oppas.remove_output(&output);
                     }
                 }
             }
@@ -413,7 +413,7 @@ impl State {
         let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), COLOR_FORMATS, render_formats.clone());
 
         let token = self
-            .lebedia
+            .oppas
             .loop_handle
             .insert_source(notifier, move |event, meta, state: &mut State| match event {
                 DrmEvent::VBlank(crtc) => state.on_drm_vblank(crtc, meta.take()),
@@ -436,7 +436,7 @@ impl State {
 
         // Globals that depend on the renderer.
         let gpu = udev.gpu.as_mut().unwrap();
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         lb.shm_state.update_formats(gpu.renderer.shm_formats());
         let formats = gpu.renderer.dmabuf_formats();
         let feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), formats).build()?;
@@ -474,7 +474,7 @@ impl State {
         let Backend::Udev(udev) = &mut self.backend else { return };
         let dh = udev.dh.clone();
         let Some(gpu) = &mut udev.gpu else { return };
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
         let drm_device = gpu.manager.device();
 
@@ -592,7 +592,7 @@ impl State {
             &DrmOutputRenderElements::default(),
         );
         self.gamma_output_removed(&output);
-        self.lebedia.remove_output(&output);
+        self.oppas.remove_output(&output);
     }
 }
 
@@ -811,7 +811,7 @@ pub fn init(
     let (session, notifier) = LibSeatSession::new().map_err(|err| anyhow!("couldn't open a seat session: {err}"))?;
     let seat = session.seat();
 
-    let primary = match std::env::var("LEBEDIA_DRM_DEVICE") {
+    let primary = match std::env::var("OPPAS_DRM_DEVICE") {
         Ok(path) => DrmNode::from_path(path)?,
         Err(_) => primary_gpu(&seat)?
             .and_then(|path| DrmNode::from_path(path).ok())
@@ -859,9 +859,9 @@ pub fn init(
             match &mut event {
                 InputEvent::DeviceAdded { device } => {
                     info!("input device: {} ({})", device.name(), crate::config::normalize_device_name(&device.name()));
-                    configure_device(device, &state.lebedia.config);
+                    configure_device(device, &state.oppas.config);
                     if device.has_capability(DeviceCapability::Keyboard)
-                        && let Some(keyboard) = state.lebedia.seat.get_keyboard()
+                        && let Some(keyboard) = state.oppas.seat.get_keyboard()
                     {
                         device.led_update(keyboard.led_state().into());
                     }
@@ -884,7 +884,7 @@ pub fn init(
             SessionEvent::PauseSession => {
                 info!("session paused (VT switch)");
                 // Another session's Bluetooth agent answers pairing requests meanwhile.
-                state.lebedia.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(false)));
+                state.oppas.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(false)));
                 libinput.suspend();
                 if let Some(gpu) = state.udev().and_then(|u| u.gpu.as_mut()) {
                     gpu.manager.pause();
@@ -892,7 +892,7 @@ pub fn init(
             }
             SessionEvent::ActivateSession => {
                 info!("session resumed");
-                state.lebedia.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(true)));
+                state.oppas.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(true)));
                 if let Err(err) = libinput.resume() {
                     error!("libinput resume failed: {err:?}");
                 }
@@ -906,7 +906,7 @@ pub fn init(
                 }
                 state.scan_connectors();
                 state.reapply_gamma();
-                state.lebedia.queue_redraw_all();
+                state.oppas.queue_redraw_all();
             }
         })
         .map_err(|err| anyhow!("inserting the session source: {err}"))?;

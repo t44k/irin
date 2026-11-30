@@ -9,11 +9,12 @@ use crate::wm::{WorkspaceId, WorkspaceKind};
 impl State {
     pub fn do_action(&mut self, action: Action, time: InputTime) {
         tracing::debug!(?action, "action");
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         use crate::power::session::SessionAction;
         let allowed_locked = matches!(
             action,
             Action::Spawn(_)
+                | Action::ScreenshotThaw
                 | Action::Dpms(_)
                 | Action::Media(_)
                 | Action::Quit
@@ -29,6 +30,7 @@ impl State {
                 crate::spawn::spawn_shell(lb, &cmd);
             }
             Action::Screenshot { target, edit } => lb.screenshot(target, edit),
+            Action::ScreenshotThaw => lb.thaw_screens(),
             Action::Close(id) => {
                 if let Some(id) = id.map(crate::wm::WindowId).or_else(|| lb.focused_window()) {
                     lb.close_window(id);
@@ -65,7 +67,7 @@ impl State {
                 if let Some(id) = lb.focused_window()
                     && let Some(ws) = self.resolve_workspace(&target)
                 {
-                    self.lebedia.move_window_to_workspace(id, ws, silent);
+                    self.oppas.move_window_to_workspace(id, ws, silent);
                 }
             }
             Action::ToggleSpecial(name) => lb.toggle_special(&name),
@@ -115,7 +117,7 @@ impl State {
                 use crate::config::action::{ClipAction, PickCmd};
                 let paste = matches!(action, ClipAction::Paste(_) | ClipAction::Pick(PickCmd::Paste));
                 // A paste goes into the window behind the control center.
-                if paste && lb.lebmenu.panel.is_open() {
+                if paste && lb.oppmenu.panel.is_open() {
                     lb.close_panel();
                 }
                 if lb.clip_action(action) && paste {
@@ -134,7 +136,7 @@ impl State {
                 }
                 self.backend.set_monitors_active(on);
                 if on {
-                    self.lebedia.queue_redraw_all();
+                    self.oppas.queue_redraw_all();
                 }
             }
             Action::Launcher(cmd) => {
@@ -156,7 +158,7 @@ impl State {
             Action::Notifications(action) => lb.notify_action(action),
             Action::PointerMove(x, y) => {
                 let pos = smithay::utils::Point::from((x, y));
-                let under = self.lebedia.pointer_focus(pos);
+                let under = self.oppas.pointer_focus(pos);
                 self.pointer_moved_to(pos, under, smithay::utils::SERIAL_COUNTER.next_serial(), time);
             }
             Action::PointerClick(button) => {
@@ -198,7 +200,7 @@ impl State {
     }
 
     fn resolve_workspace(&mut self, target: &WorkspaceTarget) -> Option<WorkspaceId> {
-        let lb = &mut self.lebedia;
+        let lb = &mut self.oppas;
         let output = lb.active_output()?;
         let current = lb.output_state(&output)?.workspace;
         let index = match lb.workspace(current).map(|w| &w.kind) {

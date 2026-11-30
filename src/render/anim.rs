@@ -1,6 +1,7 @@
-//! Animations: window moves (including thumbnail↔stage morphs), workspace slides and
-//! special-workspace slides. Everything is sampled at the predicted presentation time of the
-//! frame being drawn, and nothing redraws once the last animation settles.
+//! Animations: window moves (including thumbnail↔stage morphs), workspace slides, board slides
+//! and special-workspace slides. Everything is sampled at the predicted presentation time of the
+//! frame being drawn, and nothing redraws once the last animation settles. Workspace and board
+//! slides can also be held where a swipe's fingers put them, and settle from there.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -117,6 +118,25 @@ impl Anim {
     }
 }
 
+/// How far a slide is: going by time from one point to another, or held where a swipe put it.
+#[derive(Debug, Clone, Copy)]
+enum Drive {
+    Timed { anim: Anim, from: f64, to: f64 },
+    Held(f64),
+}
+
+impl Drive {
+    fn sample(&self, now: Duration) -> (f64, bool) {
+        match *self {
+            Drive::Timed { anim, from, to } => {
+                let (p, done) = anim.sample(now);
+                (from + (to - from) * p, done)
+            }
+            Drive::Held(p) => (p, false),
+        }
+    }
+}
+
 /// What a window looked like when a move started: a full rect or a thumbnail slot.
 #[derive(Debug, Clone, Copy)]
 pub struct VisualFrame {
@@ -135,8 +155,21 @@ struct Move {
 #[derive(Debug, Clone, Copy)]
 pub struct WorkspaceSlide {
     pub from: WorkspaceId,
-    pub to: WorkspaceId,
+    /// Nothing for a workspace that isn't there (yet, or at all: the swipe gives way).
+    pub to: Option<WorkspaceId>,
     /// +1: the new workspace comes in from the right.
+    pub direction: i32,
+    pub progress: f64,
+}
+
+/// The canvas going from one board to another, up or down (a swipe).
+#[derive(Debug, Clone, Copy)]
+pub struct BoardSlide {
+    pub workspace: WorkspaceId,
+    pub from: SetId,
+    /// Nothing where there's no board that way (the swipe gives way).
+    pub to: Option<SetId>,
+    /// +1: the new board comes in from below.
     pub direction: i32,
     pub progress: f64,
 }
@@ -160,7 +193,8 @@ pub struct Animations {
     moves: HashMap<WindowId, Move>,
     slots: HashMap<SetId, Move>,
     opens: HashMap<WindowId, Anim>,
-    workspace: HashMap<String, (WorkspaceId, WorkspaceId, i32, Anim)>,
+    workspace: HashMap<String, (WorkspaceId, Option<WorkspaceId>, i32, Drive)>,
+    boards: HashMap<String, (WorkspaceId, SetId, Option<SetId>, i32, Drive)>,
     special: HashMap<String, (WorkspaceId, bool, Anim)>,
 }
 
@@ -196,7 +230,8 @@ impl Animations {
         self.moves.retain(|_, m| !m.anim.sample(now).1);
         self.slots.retain(|_, m| !m.anim.sample(now).1);
         self.opens.retain(|_, a| !a.sample(now).1);
-        self.workspace.retain(|_, (_, _, _, a)| !a.sample(now).1);
+        self.workspace.retain(|_, (_, _, _, d)| !d.sample(now).1);
+        self.boards.retain(|_, (_, _, _, _, d)| !d.sample(now).1);
         self.special.retain(|_, (_, _, a)| !a.sample(now).1);
     }
 
@@ -211,6 +246,7 @@ impl Animations {
             || !self.slots.is_empty()
             || !self.opens.is_empty()
             || self.workspace.contains_key(&output.name())
+            || self.boards.contains_key(&output.name())
             || self.special.contains_key(&output.name())
     }
 
@@ -288,14 +324,63 @@ impl Animations {
 
     pub fn workspace_switch(&mut self, output: &Output, from: WorkspaceId, to: WorkspaceId, direction: i32) {
         if let Some(anim) = self.anim(self.workspaces_cfg) {
-            self.workspace.insert(output.name(), (from, to, direction, anim));
+            self.workspace.insert(output.name(), (from, Some(to), direction, Drive::Timed { anim, from: 0.0, to: 1.0 }));
+        }
+    }
+
+    /// A workspace slide held at `progress`, where a swipe's fingers are.
+    pub fn workspace_held(&mut self, output: &Output, from: WorkspaceId, to: Option<WorkspaceId>, direction: i32, progress: f64) {
+        self.workspace.insert(output.name(), (from, to, direction, Drive::Held(progress)));
+    }
+
+    /// A workspace slide going on from `progress` to `end` (1: arrived, 0: back), as a swipe
+    /// lets go.
+    pub fn workspace_settle(&mut self, output: &Output, from: WorkspaceId, to: Option<WorkspaceId>, direction: i32, progress: f64, end: f64) {
+        match self.anim(self.workspaces_cfg) {
+            Some(anim) => {
+                self.workspace.insert(output.name(), (from, to, direction, Drive::Timed { anim, from: progress, to: end }));
+            }
+            None => {
+                self.workspace.remove(&output.name());
+            }
         }
     }
 
     pub fn workspace_slide(&self, output: &Output) -> Option<WorkspaceSlide> {
-        let (from, to, direction, anim) = self.workspace.get(&output.name())?;
-        let (p, done) = anim.sample(self.now);
+        let (from, to, direction, drive) = self.workspace.get(&output.name())?;
+        let (p, done) = drive.sample(self.now);
         (!done).then_some(WorkspaceSlide { from: *from, to: *to, direction: *direction, progress: p })
+    }
+
+    /// A board slide held at `progress`, where a swipe's fingers are.
+    pub fn board_held(&mut self, output: &Output, workspace: WorkspaceId, from: SetId, to: Option<SetId>, direction: i32, progress: f64) {
+        self.boards.insert(output.name(), (workspace, from, to, direction, Drive::Held(progress)));
+    }
+
+    /// A board slide going on from `progress` to `end`, as a swipe lets go.
+    #[allow(clippy::too_many_arguments)]
+    pub fn board_settle(&mut self, output: &Output, workspace: WorkspaceId, from: SetId, to: Option<SetId>, direction: i32, progress: f64, end: f64) {
+        match self.anim(self.workspaces_cfg) {
+            Some(anim) => {
+                self.boards.insert(output.name(), (workspace, from, to, direction, Drive::Timed { anim, from: progress, to: end }));
+            }
+            None => {
+                self.boards.remove(&output.name());
+            }
+        }
+    }
+
+    pub fn board_slide(&self, output: &Output) -> Option<BoardSlide> {
+        let (workspace, from, to, direction, drive) = self.boards.get(&output.name())?;
+        let (p, done) = drive.sample(self.now);
+        (!done).then_some(BoardSlide { workspace: *workspace, from: *from, to: *to, direction: *direction, progress: p })
+    }
+
+    /// Drops the moves of `windows` (a swipe already shows them where they go).
+    pub fn forget_moves(&mut self, windows: impl IntoIterator<Item = WindowId>) {
+        for id in windows {
+            self.moves.remove(&id);
+        }
     }
 
     pub fn special_toggled(&mut self, output: &Output, workspace: WorkspaceId, showing: bool) {

@@ -68,7 +68,7 @@ pub struct ProfilesState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LogindState {
-    /// Whether lebedia may act on the machine (a real session, not a nested one).
+    /// Whether oppas may act on the machine (a real session, not a nested one).
     pub allowed: bool,
     pub can_suspend: bool,
     pub can_reboot: bool,
@@ -363,7 +363,7 @@ pub struct Notification {
     /// The sound the app asks for: a file, or a name in the sound theme.
     pub sound_file: Option<String>,
     pub sound_name: Option<String>,
-    /// Silent, whatever lebedia would play.
+    /// Silent, whatever oppas would play.
     pub suppress_sound: bool,
     /// For an answer typed in place (the "inline-reply" action): the field's hint and button.
     pub reply_placeholder: Option<String>,
@@ -382,7 +382,7 @@ impl Notification {
     }
 }
 
-/// Who shows notifications: lebedia, or another program holding the bus name.
+/// Who shows notifications: oppas, or another program holding the bus name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyOwner {

@@ -16,7 +16,7 @@ use super::{OutputElements, PlaneKey, SlotBlur, plane_element};
 use crate::config::{Color, RailMode};
 use crate::layout::SlotView;
 use crate::layout::tiling::Rect;
-use crate::state::Lebedia;
+use crate::state::Oppas;
 use crate::ui::{key_of, rounded_rect, set_color};
 use crate::wm::{WorkspaceId, output_geometry};
 
@@ -33,7 +33,7 @@ struct Tile {
     pinned: bool,
 }
 
-impl Lebedia {
+impl Oppas {
     /// The compact rail of workspace `ws`: a square per board with its window's app icon, a
     /// count when it has more, the current board ringed, the empty one a "+".
     pub(super) fn compact_rail_elements(

@@ -1,4 +1,4 @@
-//! Album art from the web, fetched with curl on a worker into `~/.cache/lebedia/art` (players
+//! Album art from the web, fetched with curl on a worker into `~/.cache/oppas/art` (players
 //! like Spotify give http URLs; local ones give file:// paths, which need nothing).
 
 use std::collections::{HashMap, HashSet};
@@ -29,12 +29,12 @@ impl ArtCache {
         let (results, receiver) = channel::channel::<(String, PathBuf)>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg((url, path)) = event {
-                state.lebedia.art.ready.insert(url, path);
-                state.lebedia.refresh_panel();
+                state.oppas.art.ready.insert(url, path);
+                state.oppas.refresh_panel();
             }
         });
         let (requests, queue) = mpsc::channel::<(String, PathBuf)>();
-        let spawned = std::thread::Builder::new().name("lebedia-art".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("oppas-art".into()).spawn(move || {
             crate::priority::background();
             while let Ok((url, path)) = queue.recv() {
                 if let Some(dir) = path.parent() {

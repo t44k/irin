@@ -1,4 +1,4 @@
-//! In-compositor UI drawn with cairo and pango: titlebars, lebmenu, the launcher and the lock
+//! In-compositor UI drawn with cairo and pango: titlebars, oppmenu, the launcher and the lock
 //! screen.
 //!
 //! Each piece draws into a [`UiBuffer`] at the output's physical resolution and is shown 1:1 by
@@ -9,6 +9,7 @@ pub mod apps;
 pub mod icons;
 pub mod launcher;
 pub mod lock;
+pub mod logo;
 pub mod media;
 pub mod node;
 pub mod sysinfo;
