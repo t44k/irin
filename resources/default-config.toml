@@ -218,7 +218,7 @@ path = "xwayland-satellite"
 # menubar for a while after a copy (the strip moves out of its way); lebedia holds the
 # clipboard, so a copy outlives its app.
 # Passwords marked by password managers, and copies from the apps in `ignore`, are left alone;
-# other copies that look like a password, a token or a key show as dots and aren't saved.
+# other copies that look like a password, a token or a key show as dots.
 # send-shortcut (Mod+C/X/V below) sends Ctrl+Shift+C/V to terminals (recognised by their
 # .desktop files and the usual app ids, plus `terminals`) and Ctrl+C/X/V elsewhere.
 [clipboard]

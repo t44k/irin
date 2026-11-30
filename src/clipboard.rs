@@ -229,12 +229,8 @@ struct SavedClip {
 }
 
 impl SavedClip {
-    /// What's kept of a copy: its text (and HTML, file list) and its picture. What looks like a
-    /// password or a token is never written down.
+    /// What's kept of a copy: its text (and HTML, file list) and its picture.
     fn of(clip: &Clip) -> Option<SavedClip> {
-        if clip.shown.as_ref().is_some_and(|s| s.kind == Kind::Secret) {
-            return None;
-        }
         let text = |mime: &str| clip.payload.get(mime).map(|data| String::from_utf8_lossy(data).into_owned());
         let saved = SavedClip {
             id: clip.id,
