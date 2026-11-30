@@ -1,7 +1,7 @@
-//! The menubar card: the clock with the date (or a temporary widget) under it on the left, and
-//! two right-aligned lanes of compact widgets. Notification pop-ups stack under it, then the
-//! latest copies for a moment after something's copied, and while the pointer is on it a row
-//! of toolbar buttons folds out along its bottom.
+//! The menubar card: the clock with the date under it on the left, and two right-aligned lanes
+//! of compact widgets; a temporary widget takes the whole row under the clock for a moment.
+//! Notification pop-ups stack under it, then the latest copies for a moment after something's
+//! copied, and while the pointer is on it a row of toolbar buttons folds out along its bottom.
 
 use crate::config::{Color, UiConfig};
 use crate::lebmenu::TOOLBAR_H;
@@ -14,6 +14,8 @@ use crate::ui::{layout_size, rounded_rect, set_color};
 
 const PAD: f64 = 14.0;
 const WIDGET_GAP: f64 = 10.0;
+/// The longest a flash's bar gets, however wide the row under the clock.
+const FLASH_BAR: f64 = 240.0;
 
 /// Everything one output's menubar shows; equal contents draw the same pixels.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -185,6 +187,10 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         Some(_) => left_w.max(date.as_ref().map_or(0.0, |d| layout_size(d).0)),
         None => width * 0.45,
     };
+    let right = width - PAD;
+    // A flash (volume, brightness) takes the whole row under the clock; the widgets on that row
+    // make room for it.
+    let mut flash_w = None;
     if let Some(hint) = &content.hint {
         let layout = layout_on(cr, &style.small_font, hint, Some(column), false);
         cr.move_to(PAD, line2);
@@ -192,7 +198,7 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         pangocairo::functions::show_layout(cr, &layout);
         left_w = left_w.max(layout_size(&layout).0);
     } else if let Some(flash) = &content.flash {
-        left_w = left_w.max(draw_flash(cr, PAD, line2, line_h, column, flash, &style));
+        flash_w = Some(draw_flash(cr, PAD, line2, line_h, right - PAD, flash, &style));
     } else if let Some(date) = &date {
         cr.move_to(PAD, line2);
         set_color(cr, colors.dim);
@@ -203,23 +209,31 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         left_w = column;
     }
 
-    // Right: the lanes, right-aligned; widgets that don't fit are left out from the end.
-    let right = width - PAD;
+    // Right: the lanes, right-aligned; widgets that don't fit are left out from the end. A single
+    // lane sits in the middle, or on the top row while a flash has the bottom one.
     let room = (right - PAD - left_w - 16.0).max(0.0);
     let mut out = BarLayout::default();
-    let lanes: [(&[(String, WidgetView)], f64); 2] = if content.bottom.is_empty() {
-        [(&content.top, height * 0.5), (&[], 0.0)]
+    let single = if flash_w.is_some() { height * 0.34 } else { height * 0.5 };
+    let lanes: [(&[(String, WidgetView)], f64, bool); 2] = if content.bottom.is_empty() {
+        [(&content.top, single, false), (&[], 0.0, false)]
     } else if content.top.is_empty() {
-        [(&content.bottom, height * 0.5), (&[], 0.0)]
+        [(&content.bottom, single, false), (&[], 0.0, false)]
     } else {
-        [(&content.top, height * 0.34), (&content.bottom, height * 0.68)]
+        [(&content.top, height * 0.34, false), (&content.bottom, height * 0.68, true)]
     };
     let lane_h = height * 0.34;
-    for (widgets, cy) in lanes {
+    for (widgets, cy, bottom_row) in lanes {
         let mut sized: Vec<(&String, &WidgetView, f64)> =
             widgets.iter().map(|(id, view)| (id, view, widget_width(cr, view, width, &style))).collect();
         while !sized.is_empty() && lane_width(&sized) > room {
             sized.pop();
+        }
+        // Beside a flash, the ones nearest it go first.
+        if let Some(flash_w) = flash_w.filter(|_| bottom_row) {
+            let room = (right - PAD - flash_w - 16.0).max(0.0);
+            while !sized.is_empty() && lane_width(&sized) > room {
+                sized.remove(0);
+            }
         }
         let mut x = right - lane_width(&sized);
         for (id, view, w) in sized {
@@ -635,7 +649,7 @@ fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, max_w: f64, vi
     // The value keeps its widest width, so the bar doesn't change length with it.
     let text_w = |t: &str| layout_size(&layout_on(cr, &style.small_font, t, None, false)).0;
     let value_w = view.text.as_deref().map_or(0.0, |t| text_w(t).max(view.reserve.as_deref().map_or(0.0, text_w)));
-    let bar_w = view.progress.map(|_| (max_w - glyph_w - value_w - 6.0).clamp(24.0, 90.0));
+    let bar_w = view.progress.map(|_| (max_w - glyph_w - value_w - 6.0).clamp(24.0, FLASH_BAR));
     let mut cx = x;
     if let Some(glyph) = &glyph {
         let (_, gh) = layout_size(glyph);
@@ -652,10 +666,11 @@ fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, max_w: f64, vi
     if let Some(text) = &view.text {
         let layout = layout_on(cr, &style.small_font, text, Some((x + max_w - cx).max(20.0)), false);
         let (tw, th) = layout_size(&layout);
-        cr.move_to(cx, cy - th / 2.0);
+        // A number lines up on the right of the room kept for it, as in the lanes.
+        cr.move_to(cx + (value_w - tw).max(0.0), cy - th / 2.0);
         set_color(cr, style.color(view, colors.fg));
         pangocairo::functions::show_layout(cr, &layout);
-        cx += tw;
+        cx += tw.max(value_w);
     }
     cx - x
 }
@@ -673,3 +688,4 @@ fn draw_bar(cr: &cairo::Context, x: f64, cy: f64, w: f64, fill: f64, track: Colo
         let _ = cr.fill();
     }
 }
+

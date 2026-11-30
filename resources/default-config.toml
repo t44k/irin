@@ -122,11 +122,12 @@ icon_theme = "breeze-dark"   # for the launcher
 # lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins.
 # Built in: workspace, cpu, memory, temperature, battery, power-profile, keep-awake, wifi,
 # bluetooth, media, weather, volume, mic, brightness, launcher, notifications; external
-# plugins add `<plugin>:<widget>`. Widgets in `temporary` show under the clock for a moment
-# when they change. Clicking one opens its page in the control center; Settings rearranges
-# them. Notifications pop up under the card, and while the pointer is on it the toolbar folds
-# out along its bottom: launcher, screenshot, wifi, bluetooth, keep-awake, notifications,
-# dnd, clipboard, settings, power, lock (and `<plugin>:<tool>`).
+# plugins add `<plugin>:<widget>`. Widgets in `temporary` take the row under the clock for a
+# moment when they change (the widgets on that row step aside). Clicking one opens its page in
+# the control center; Settings rearranges them. Notifications pop up under the card, and while
+# the pointer is on it the toolbar folds out along its bottom: launcher, screenshot, wifi,
+# bluetooth, keep-awake, notifications, dnd, clipboard, settings, power, lock (and
+# `<plugin>:<tool>`).
 [menu]
 enabled = true
 height = 64

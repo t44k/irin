@@ -1,8 +1,8 @@
 //! lebmenu: the menubar card at the top of the strip column, with widgets from plugins.
 //!
 //! Each `[menu]` lane lists widget ids; the plugin that declares a widget draws it. Widgets in
-//! `temporary` show under the clock for a moment when their value changes (the volume and
-//! brightness keys flash theirs even when the value stays put).
+//! `temporary` show under the clock for a moment when their value changes, across that row (the
+//! volume and brightness keys flash theirs even when the value stays put).
 
 pub mod external;
 pub mod history;

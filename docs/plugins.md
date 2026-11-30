@@ -32,7 +32,7 @@ The program runs through `/bin/sh -c "exec …"` with the session environment
 | `{"type":"hello","api":1,"title":"Fans","glyph":"󰈐","widgets":[{"id":"rpm","title":"Fan speed"}],"page":true}` | Who it is: send this first. `page` gives it a tab in the control center. |
 | `{"type":"widget","id":"rpm","view":{"glyph":"󰈐","text":"2.1k","progress":40,"color":"error","bar":"primary","boxed":false,"reserve":"8.8k"}}` | A widget's look (all fields optional). `reserve` is the widest text you expect: its width is kept so other widgets don't shift (numbers are also kept at their widest seen width). `"view":null` hides it. |
 | `{"type":"tool","id":"boost","view":{"glyph":"󰓅","active":true,"badge":"2"}}` | A toolbar button's look: lit when `active`, with a small `badge`. `"view":null` hides it. Declare buttons in `hello` as `"tools":[{"id":"boost","title":"Boost","glyph":"󰓅"}]`; they're named `<id>:<tool>` in `[menu] toolbar`. |
-| `{"type":"flash","id":"rpm"}` | Shows the widget under the clock for a moment. |
+| `{"type":"flash","id":"rpm"}` | Shows the widget across the row under the clock for a moment. |
 | `{"type":"page","node":{…}}` | Its page, as a node tree (below); `null` clears it. |
 | `{"type":"tile","node":{…}}` | A tile for the home page (usually a `tile` node). |
 | `{"type":"log","level":"info","message":"…"}` | Into lebedia's log (`info`, `warn`, `error`). |
