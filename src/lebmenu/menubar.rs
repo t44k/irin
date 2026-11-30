@@ -166,6 +166,32 @@ impl Style<'_> {
     }
 }
 
+/// The compact island, `width` × `height` logical: the clock as hour over minute.
+pub fn draw_compact(cr: &cairo::Context, scale: f64, width: f64, height: f64, clock: Option<&str>, ui: &UiConfig, colors: &Colors) -> BarLayout {
+    cr.scale(scale, scale);
+    rounded_rect(cr, 0.0, 0.0, width, height, [ui.radius.min(width / 3.0); 4]);
+    set_color(cr, colors.bg);
+    let _ = cr.fill_preserve();
+    set_color(cr, colors.highlight);
+    cr.set_line_width(1.0);
+    let _ = cr.stroke();
+    let fonts = Fonts::new(ui);
+    let parts: Vec<&str> = clock.map(|c| c.split(|ch: char| !ch.is_alphanumeric()).filter(|p| !p.is_empty()).take(2).collect()).unwrap_or_default();
+    let font = fonts.scaled(if parts.len() > 1 { 1.35 } else { 0.9 }, true);
+    let layouts: Vec<_> = parts.iter().map(|p| layout_on(cr, &font, p, Some(width), false)).collect();
+    let total: f64 = layouts.iter().map(|l| layout_size(l).1).sum();
+    let mut y = (height - total) / 2.0;
+    for (i, layout) in layouts.iter().enumerate() {
+        let (w, h) = layout_size(layout);
+        cr.move_to((width - w) / 2.0, y);
+        // The minutes a shade quieter than the hour.
+        set_color(cr, if i == 0 { colors.fg } else { colors.dim });
+        pangocairo::functions::show_layout(cr, layout);
+        y += h;
+    }
+    BarLayout::default()
+}
+
 /// Draws the card into `cr` (physical pixels at `scale`).
 pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarContent, ui: &UiConfig, colors: &Colors, palette: &Palette) -> BarLayout {
     let (width, height, base) = (card.width, card.height, card.base);

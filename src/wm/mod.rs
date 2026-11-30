@@ -2,6 +2,7 @@
 
 pub mod ops;
 pub mod placing;
+pub mod rail;
 mod sets;
 
 use std::time::Duration;

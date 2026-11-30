@@ -458,7 +458,7 @@ impl Lebedia {
         self.focused_output
             .clone()
             .or_else(|| self.outputs.first().map(|o| o.output.clone()))
-            .filter(|o| self.menu_rect(o).is_some())
+            .filter(|o| self.menu_rect_full(o).is_some())
     }
 
     /// A critical notification is waiting to be seen (it shows even over fullscreen windows).
@@ -532,7 +532,7 @@ impl Lebedia {
         if self.notify_popups.output.as_deref() != Some(&output.name()) {
             return (Vec::new(), 0);
         }
-        let Some(rect) = self.menu_rect(output) else { return (Vec::new(), 0) };
+        let Some(rect) = self.menu_rect_full(output) else { return (Vec::new(), 0) };
         if self.popups_showing().is_none() {
             return (Vec::new(), 0);
         }
@@ -564,7 +564,7 @@ impl Lebedia {
 
         let target = match &showing {
             Some(output) => {
-                let width = self.menu_rect(output).map_or(0.0, |r| r.size.w);
+                let width = self.menu_rect_full(output).map_or(0.0, |r| r.size.w);
                 let (views, more) = self.popup_views(width);
                 Self::popup_area(&views, more)
             }

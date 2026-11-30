@@ -278,6 +278,9 @@ pub struct OutputConfig {
     pub transform: Option<String>,
     pub enabled: Option<bool>,
     pub vrr: Option<bool>,
+    /// The menu island and rail on this output at start: full, compact or hidden
+    /// (`[layout.rail] mode` by default).
+    pub rail: Option<RailMode>,
 }
 
 impl OutputConfig {
@@ -360,6 +363,47 @@ pub struct StageConfig {
     pub perspective: f64,
     /// Upper bound for live thumbnail refreshes per second.
     pub thumbnail_fps: u32,
+    /// How the menu island and the rail show: full, compact (an icon column, the clock as hour
+    /// over minute; hovering it shows it full) or hidden (hovering the screen's left edge shows
+    /// it). `rail cycle` (Mod+M) steps through them on an output.
+    pub mode: RailMode,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RailMode {
+    #[default]
+    Full,
+    Compact,
+    Hidden,
+}
+
+impl RailMode {
+    pub fn parse(name: &str) -> Option<RailMode> {
+        Some(match name {
+            "full" => RailMode::Full,
+            "compact" => RailMode::Compact,
+            "hidden" => RailMode::Hidden,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            RailMode::Full => "full",
+            RailMode::Compact => "compact",
+            RailMode::Hidden => "hidden",
+        }
+    }
+
+    /// Full, compact, hidden, and round again.
+    pub fn next(self) -> RailMode {
+        match self {
+            RailMode::Full => RailMode::Compact,
+            RailMode::Compact => RailMode::Hidden,
+            RailMode::Hidden => RailMode::Full,
+        }
+    }
 }
 
 impl Default for StageConfig {
@@ -372,6 +416,7 @@ impl Default for StageConfig {
             max_tilt: 82.0,
             perspective: 4.0,
             thumbnail_fps: 30,
+            mode: RailMode::Full,
         }
     }
 }

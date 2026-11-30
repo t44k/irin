@@ -5,6 +5,7 @@ pub mod backdrop;
 pub mod blur;
 pub mod blur_gl;
 pub mod clipped;
+mod rail;
 pub mod shaders;
 pub mod thumbnail;
 pub mod wallpaper;
@@ -38,7 +39,7 @@ use crate::layout::set::SetId;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
 use crate::layout::tiling::{Rect, TileId};
-use crate::layout::{Placement, TitlebarView, Visual};
+use crate::layout::{Placement, SlotView, TitlebarView, Visual};
 use crate::config::Color;
 use crate::state::Lebedia;
 use crate::ui::{UiBuffer, UiElement};
@@ -74,6 +75,9 @@ pub struct Renderables {
     slot_blurs: HashMap<SetId, SlotBlur>,
     /// The blur behind the placement indicator.
     placing_blur: Option<SlotBlur>,
+    /// The compact rail, per output, and the blur behind the peek.
+    rails: HashMap<String, UiBuffer>,
+    peek_blur: Option<SlotBlur>,
     /// When the caches were last pruned.
     pruned: Option<Instant>,
     planes: HashMap<PlaneKey, CachedPlane>,
@@ -100,6 +104,8 @@ enum PlaneKey {
     Bar(TileId),
     /// Where the next window opens.
     Placement,
+    /// The column behind the peeking rail.
+    RailPeek,
 }
 
 /// A slot's blur: its element id, and a commit that moves with its shape.
@@ -214,6 +220,8 @@ impl Lebedia {
 
         if let Some(shaders) = shaders.as_deref() {
             self.placing_elements(shaders, output, scale, &mut elements);
+            // A compact or hidden rail expanded by hovering, over the canvas.
+            self.peek_elements(shaders, output, scale, &mut elements);
         }
 
         // The special workspace, possibly sliding in or out, over a dimmed (and blurred) regular
@@ -361,8 +369,9 @@ impl Lebedia {
         ready.sort();
         let ui = &self.config.ui;
         let (colors, palette) = (&self.theme.colors, &self.theme.palette);
+        let compact = self.island_compact(output);
         let key = crate::ui::key_of((
-            (geometry.size.w, geometry.size.h, scale.to_bits(), popups.to_bits(), clips.to_bits()),
+            (geometry.size.w, geometry.size.h, scale.to_bits(), popups.to_bits(), clips.to_bits(), compact),
             &content,
             ready,
             self.theme.generation,
@@ -373,7 +382,11 @@ impl Lebedia {
         let lookup = |src: &str| images.get(src).cloned();
         let card = crate::lebmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, clips, images: &lookup };
         buffer.update(renderer, key, geometry.size, |cr| {
-            drawn = Some(crate::lebmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette));
+            drawn = Some(if compact {
+                crate::lebmenu::menubar::draw_compact(cr, scale, rect.size.w, rect.size.h, content.clock.as_deref(), ui, colors)
+            } else {
+                crate::lebmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
+            });
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));
@@ -479,13 +492,6 @@ impl Lebedia {
         let slots = workspace.slots.clone();
         let titlebars = workspace.titlebars.clone();
         let current_set = set.id;
-        let stage = workspace.stage;
-        // Pinned tiles show in every set's preview, where they are on the stage.
-        let pinned_previews: Vec<(WindowId, Rect)> = workspace
-            .pinned_tiles
-            .iter()
-            .filter_map(|pin| workspace.placement(pin.id).map(|p| (pin.id, p.rect)))
-            .collect();
 
         for &id in &floating {
             if cover != Some(id) {
@@ -526,16 +532,54 @@ impl Lebedia {
             self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out);
         }
 
-        // The strip: each slot shows its set's windows over a plate.
+        // The rail: full, it shows each board's windows over a plate; compact, an icon per board.
         let Some(shaders) = shaders else { return };
+        match self.rail_mode(output) {
+            crate::config::RailMode::Full => {
+                let frames: Vec<(SlotView, VisualFrame)> = slots
+                    .iter()
+                    .map(|slot| {
+                        let target = VisualFrame { rect: slot.slot, tilt: slot.tilt, thumbnail: true };
+                        let frame = self.animations.slot_frame(slot.set, target);
+                        (slot.clone(), VisualFrame { rect: Rectangle::new(frame.rect.loc + offset, frame.rect.size), ..frame })
+                    })
+                    .collect();
+                self.rail_elements(shaders, ws, output, scale, &frames, &morphing, out);
+            }
+            crate::config::RailMode::Compact => self.compact_rail_elements(renderer, ws, output, offset, scale, out),
+            crate::config::RailMode::Hidden => (),
+        }
+    }
+
+    /// The rail's slots at `frames` (global logical, possibly tilted): each board's windows over a
+    /// plate, the current one outlined, the empty one see-through with a "+".
+    #[allow(clippy::too_many_arguments)]
+    fn rail_elements(
+        &mut self,
+        shaders: &Shaders,
+        ws: WorkspaceId,
+        output: &Output,
+        scale: f64,
+        frames: &[(SlotView, VisualFrame)],
+        morphing: &HashSet<WindowId>,
+        out: &mut Vec<OutputElements>,
+    ) {
+        let Some(workspace) = self.workspace(ws) else { return };
+        let placements: Vec<Placement> =
+            workspace.placements.iter().filter(|p| !workspace.pinned_floating.contains(&p.id)).copied().collect();
+        let titlebars = workspace.titlebars.clone();
+        let stage = workspace.stage;
+        let pinned_previews: Vec<(WindowId, Rect)> = workspace
+            .pinned_tiles
+            .iter()
+            .filter_map(|pin| workspace.placement(pin.id).map(|p| (pin.id, p.rect)))
+            .collect();
         let output_loc = output_geometry(output).loc.to_f64();
         let deco = &self.config.decoration;
         let stage_cfg = &self.config.layout.stage;
         let focal = stage_cfg.perspective;
-        for slot in &slots {
-            let target = VisualFrame { rect: slot.slot, tilt: slot.tilt, thumbnail: true };
-            let frame = self.animations.slot_frame(slot.set, target);
-            let rect = Rectangle::new(frame.rect.loc + offset, frame.rect.size);
+        for (slot, frame) in frames {
+            let rect = frame.rect;
             let plane = thumbnail_box(rect, frame.tilt, stage.size);
             let preview_radius = (deco.corner_radius * plane.size.w / stage.size.w.max(1.0)).max(1.5);
             let plate = PlaneParams {
@@ -1017,16 +1061,22 @@ impl Lebedia {
         if let Some(slide) = self.animations.special_slide(output) {
             slides.push(slide.workspace);
         }
+        let mode = self.rail_mode(output);
+        let peeking = self.peek_progress(output) > 0.0;
         for ws in slides {
             let Some(workspace) = self.workspace(ws) else { continue };
-            // A maximized or fullscreen window covers the strip: no previews to draw.
+            // A maximized or fullscreen window covers the rail: no previews to draw. A compact
+            // rail shows icons, a hidden one nothing: previews only while it peeks out.
             let set = workspace.set();
-            let strip_shown = !workspace.slots.is_empty() && set.fullscreen.or(set.maximized).is_none();
+            let full = mode == crate::config::RailMode::Full;
+            let strip_shown = workspace.has_strip && (full || peeking) && set.fullscreen.or(set.maximized).is_none();
             // A preview is at most a slot wide; its copy twice that, for the mipmaps to filter.
-            let preview = workspace
-                .slots
-                .first()
-                .map_or(1.0, |s| (PREVIEW_DETAIL * s.slot.size.w / workspace.stage.size.w.max(1.0)).min(1.0));
+            let slot_w = if full {
+                workspace.slots.first().map(|s| s.slot.size.w)
+            } else {
+                self.full_strip_layout(ws, output).slots.first().map(|s| s.rect.size.w)
+            };
+            let preview = slot_w.map_or(1.0, |w| (PREVIEW_DETAIL * w / workspace.stage.size.w.max(1.0)).min(1.0));
             for p in &workspace.placements {
                 if self.animations.is_moving(p.id) {
                     wanted.push((p.id, scale, p.is_live()));
@@ -1123,7 +1173,7 @@ impl Lebedia {
             PlaneKey::PinnedPreview(id, set) => alive.contains(id) && sets.contains(set),
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
             PlaneKey::Bar(tile) => tiles.contains(tile),
-            PlaneKey::Placement => true,
+            PlaneKey::Placement | PlaneKey::RailPeek => true,
         });
         self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
         self.renderables.slot_blurs.retain(|set, _| sets.contains(set));

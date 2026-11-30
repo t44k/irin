@@ -222,6 +222,8 @@ impl State {
                             "special": os.special.and_then(|s| lb.workspace(s)).map(|w| w.name()),
                             "work_area": [os.work_area.loc.x, os.work_area.loc.y, os.work_area.size.w, os.work_area.size.h],
                             "focused": lb.focused_output.as_ref() == Some(&os.output),
+                            "rail": lb.rail_mode(&os.output).name(),
+                            "rail_peek": lb.peek_progress(&os.output),
                         })
                     })
                     .collect();

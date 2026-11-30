@@ -45,6 +45,7 @@ impl State {
                 }
             }
             Action::FocusOrSet(dir) => lb.focus_or_set(dir),
+            Action::Rail(mode) => lb.rail_cmd(mode),
             Action::FocusNext => lb.focus_cycle(true),
             Action::FocusPrev => lb.focus_cycle(false),
             Action::Move(dir) => lb.move_dir(dir),

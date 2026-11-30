@@ -16,6 +16,11 @@ pub struct StageParams {
     pub thumb_spacing: f64,
     /// Radians.
     pub max_tilt: f64,
+    /// The column's width in logical px, instead of `strip_width` of the work area (the compact
+    /// rail).
+    pub column: Option<f64>,
+    /// Square slots (the compact rail's icon tiles) instead of the canvas's shape.
+    pub square: bool,
 }
 
 impl From<&StageConfig> for StageParams {
@@ -25,6 +30,8 @@ impl From<&StageConfig> for StageParams {
             strip_margin: config.strip_margin,
             thumb_spacing: config.thumb_spacing,
             max_tilt: config.max_tilt.to_radians(),
+            column: None,
+            square: false,
         }
     }
 }
@@ -60,7 +67,7 @@ pub fn strip_layout(
     top_reserved: f64,
 ) -> StripLayout {
     let n = n.max(1);
-    let strip_w = (work.size.w * p.strip_width).round();
+    let strip_w = p.column.unwrap_or_else(|| (work.size.w * p.strip_width).round()).min(work.size.w);
     let stage = Rectangle::new(
         (work.loc.x + strip_w, work.loc.y).into(),
         ((work.size.w - strip_w).max(1.0), work.size.h).into(),
@@ -72,7 +79,7 @@ pub fn strip_layout(
     );
 
     let slot_w = (strip_w - 2.0 * p.strip_margin).max(1.0);
-    let natural_ideal = slot_w * stage.size.h / stage.size.w;
+    let natural_ideal = if p.square { slot_w } else { slot_w * stage.size.h / stage.size.w };
     let budget = (column.size.h - 2.0 * p.strip_margin).max(1.0);
 
     // Cap the anchor height so the stack still fits with every other slot at max tilt.

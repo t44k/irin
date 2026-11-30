@@ -246,23 +246,6 @@ fn guarded<T>(slot: &mut Slot, call: impl FnOnce(&mut dyn Plugin) -> T) -> Optio
 }
 
 impl Lebedia {
-    /// Where lebmenu sits on `output`: at the top of its regular workspace's strip column.
-    pub fn menu_rect(&self, output: &Output) -> Option<crate::layout::tiling::Rect> {
-        if !self.config.menu.enabled {
-            return None;
-        }
-        let ws = self.output_state(output)?.workspace;
-        let area = self.workspace_area(ws, output);
-        let stage = &self.config.layout.stage;
-        let column = (area.size.w * stage.strip_width).round();
-        let m = stage.strip_margin;
-        // As far from the top as the windows are.
-        Some(smithay::utils::Rectangle::new(
-            (area.loc.x + m, area.loc.y).into(),
-            ((column - 2.0 * m).max(1.0), self.config.menu.height).into(),
-        ))
-    }
-
     /// How far the card reaches below its menubar part: pop-ups, and the toolbar folding out.
     pub fn menu_extension(&self, output: &Output) -> f64 {
         let toolbar = if self.config.menu.toolbar.is_empty() {

@@ -128,6 +128,10 @@ impl Lebedia {
         if on_menu {
             return PointerHit::Menu;
         }
+        // So is a rail peeking out over the canvas.
+        if let Some(hit) = self.peek_hit(&output, pos) {
+            return hit;
+        }
 
         for (i, &ws) in workspaces.iter().enumerate() {
             let Some(workspace) = self.workspace(ws) else { continue };
@@ -193,9 +197,47 @@ impl Lebedia {
 
     /// The strip slot under `pos` on a workspace (its exact projected shape), with the window of
     /// its preview under the point.
+    /// What's under `pos` in a rail peeking out on `output` (once it's mostly out): a board's
+    /// slot (and the window there), or the column itself, which keeps clicks off the canvas.
+    fn peek_hit(&self, output: &smithay::output::Output, pos: Point<f64, Logical>) -> Option<PointerHit> {
+        if self.peek_progress(output) < 0.5 {
+            return None;
+        }
+        let ws = self.rail_workspace(output)?;
+        let workspace = self.workspace(ws)?;
+        let full = self.full_strip_layout(ws, output);
+        let geo = output_geometry(output).to_f64();
+        if pos.x > full.column.loc.x + full.column.size.w || pos.x < geo.loc.x {
+            return None;
+        }
+        let f = self.config.layout.stage.perspective;
+        for (index, slot) in full.slots.iter().enumerate() {
+            let plane = thumbnail_box(slot.rect, slot.tilt, workspace.stage.size);
+            if !plane.contains(pos) {
+                continue;
+            }
+            let (nx, ny) = ((pos.x - plane.loc.x) / plane.size.w, (pos.y - plane.loc.y) / plane.size.h);
+            let Some((u, v)) = Tilt::new(slot.tilt, f).inverse(nx, ny) else { continue };
+            let set = workspace.strip.sets.get(index)?.id;
+            let window = workspace
+                .placements
+                .iter()
+                .rev()
+                .find(|p| p.strip().is_some_and(|view| view.set == set && view.sub.contains((u, v))))
+                .map(|p| p.id);
+            return Some(PointerHit::Slot { workspace: ws, index, window });
+        }
+        Some(PointerHit::Blocked)
+    }
+
     fn slot_at(&self, ws: WorkspaceId, pos: Point<f64, Logical>) -> Option<PointerHit> {
         let workspace = self.workspace(ws)?;
         let f = self.config.layout.stage.perspective;
+        // Compact tiles are plain squares: a click stages the board.
+        if self.workspace_output(ws).is_some_and(|o| self.rail_mode(&o) == crate::config::RailMode::Compact) {
+            let slot = workspace.slots.iter().find(|s| s.slot.contains(pos))?;
+            return Some(PointerHit::Slot { workspace: ws, index: slot.index, window: None });
+        }
         for slot in &workspace.slots {
             let plane = thumbnail_box(slot.slot, slot.tilt, workspace.stage.size);
             if !plane.contains(pos) {
@@ -324,6 +366,7 @@ impl State {
             self.lebedia.panel_motion(pos);
             self.run_effects();
         } else if self.lebedia.launcher.output.is_none() && !pointer.is_grabbed() {
+            self.lebedia.rail_motion(pos);
             self.lebedia.menu_motion(pos);
         }
         pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });

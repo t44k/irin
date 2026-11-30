@@ -171,6 +171,9 @@ pub struct Lebedia {
     pub launcher: crate::ui::launcher::Launcher,
     /// The indicator of where the next window opens.
     pub placing: crate::wm::placing::Placing,
+    /// How the menu island and rail show, by output name (a change at runtime), and their hover
+    /// expansion.
+    pub rail: crate::wm::rail::RailState,
     pub icons: crate::ui::icons::IconCache,
     pub locker: crate::ui::lock::Locker,
     pub media: crate::ui::media::Media,
@@ -299,7 +302,10 @@ impl State {
         let presents = !matches!(self.backend, Backend::Udev(_));
         let lebedia = &mut self.lebedia;
         let animating =
-            lebedia.animations.is_running(output) || lebedia.menu_animating(output) || lebedia.placing_animating();
+            lebedia.animations.is_running(output)
+                || lebedia.menu_animating(output)
+                || lebedia.placing_animating()
+                || lebedia.rail_animating(output);
         let locked = !matches!(lebedia.lock, LockState::Unlocked);
         let Some(os) = lebedia.output_state_mut(output) else {
             return;
@@ -507,6 +513,7 @@ impl Lebedia {
             sysinfo: Default::default(),
             launcher: Default::default(),
             placing: Default::default(),
+            rail: Default::default(),
             icons,
             locker,
             media,

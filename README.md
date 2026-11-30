@@ -15,7 +15,7 @@ still work through the usual protocols.
 
 | Area | State |
 |---|---|
-| Boards on the canvas: dwindle tiling, tab groups with tab bars, the always-visible board rail of composed board previews with an empty board, click to bring up a board or a window | done, unit-tested, verified visually (headless) |
+| Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board, click to bring up a board or a window; the menu island and rail full, compact (an icon per board, the clock as hour over minute, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
 | The menu island (lebmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather, system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) and steady widget widths | done, verified headless |
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
@@ -71,6 +71,8 @@ Actions:
   space equally with the neighbour that way; `clear` goes back to the automatic split; `show`
   and `hide` keep the indicator of that spot up without holding the modifiers).
 - **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
+- **The menu island and rail:** `rail <full|compact|hidden|cycle>` on the active output (it
+  starts as `[[output]] rail` or `[layout.rail] mode` says).
 - **Shell:** `launcher [toggle|open|close|type <text>]`, `hub [toggle|open|close] [page]`
   (pages: home, power, wifi, bluetooth, media, weather, system, settings, external plugin ids),
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
@@ -98,7 +100,8 @@ focus and Mod+Shift+arrows swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the
 groups and Mod+Ctrl+G pops a tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next
 window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
 the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the
-window to every board, Mod+B picks from the clipboard history (Up/Down, Enter pastes, Shift+Enter
+window to every board, Mod+M cycles the menu island and rail (full, compact, hidden;
+Mod+Shift+M maximizes), Mod+B picks from the clipboard history (Up/Down, Enter pastes, Shift+Enter
 only copies, Backspace removes it, Escape closes), and the media keys change volume and brightness
 and control the playing media player.
 

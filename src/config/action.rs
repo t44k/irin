@@ -218,6 +218,9 @@ pub enum Action {
     Focus(Direction),
     /// `focus-or-set up|down`: the tile that way, or past the set's edge the set that way.
     FocusOrSet(Direction),
+    /// `rail full|compact|hidden|cycle`: how the menu island and rail show on the active output
+    /// (`None` cycles).
+    Rail(Option<crate::config::RailMode>),
     FocusNext,
     FocusPrev,
     Move(Direction),
@@ -334,6 +337,10 @@ impl Action {
                 dir @ (Direction::Up | Direction::Down) => Action::FocusOrSet(dir),
                 _ => bail!("`{verb}` goes up or down (the rail's boards are stacked)"),
             },
+            "rail" | "island" => Action::Rail(match arg(0).unwrap_or("cycle") {
+                "cycle" | "next" => None,
+                mode => Some(crate::config::RailMode::parse(mode).with_context(|| format!("`{verb}` takes full, compact, hidden or cycle, not `{mode}`"))?),
+            }),
             "move" => Action::Move(Direction::parse(need(0)?)?),
             "resize" => {
                 let dir = Direction::parse(need(0)?)?;
@@ -673,6 +680,9 @@ mod tests {
         assert_eq!(Action::parse("place show").unwrap(), Action::Place(PlaceCmd::Show));
         assert_eq!(Action::parse("focus-or-set down").unwrap(), Action::FocusOrSet(Direction::Down));
         assert_eq!(Action::parse("clipboard pick").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Toggle)));
+        assert_eq!(Action::parse("rail cycle").unwrap(), Action::Rail(None));
+        assert_eq!(Action::parse("island compact").unwrap(), Action::Rail(Some(crate::config::RailMode::Compact)));
+        assert!(Action::parse("rail sideways").is_err());
         // The board vocabulary, with the old names still understood.
         for (new, old) in [
             ("board select 3", "stage select 3"),

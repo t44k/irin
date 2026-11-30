@@ -275,11 +275,11 @@ impl Lebedia {
         let geo = output_geometry(output).to_f64();
         let margin = self.config.layout.stage.strip_margin;
         let panel = &self.config.panel;
-        let (x, top) = match self.menu_rect(output) {
+        let (x, top) = match self.menu_rect_full(output) {
             Some(menu) => (menu.loc.x, menu.loc.y + menu.size.h + 8.0),
             None => (geo.loc.x + margin, geo.loc.y + margin),
         };
-        let menu_w = self.menu_rect(output).map_or(0.0, |m| m.size.w);
+        let menu_w = self.menu_rect_full(output).map_or(0.0, |m| m.size.w);
         let w = panel.width.max(menu_w).min(geo.size.w - 2.0 * margin).max(200.0);
         let h = (geo.loc.y + geo.size.h - margin - top).min(panel.max_height).max(160.0);
         Rectangle::new((x, top).into(), (w, h).into())

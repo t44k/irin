@@ -22,7 +22,7 @@ use crate::config::action::{Direction, OutputTarget, WorkspaceTarget};
 use crate::layout::pin::{self, SizeHints};
 use crate::layout::set::Strip;
 use crate::layout::set::Tile;
-use crate::layout::stage::{StageParams, StripLayout, strip_layout, thumbnail_box};
+use crate::layout::stage::{StripLayout, strip_layout, thumbnail_box};
 use crate::layout::tiling::Rect;
 use crate::layout::{Placement, SlotView, StripView, TitlebarView, Visual};
 use crate::state::{Lebedia, State};
@@ -1007,7 +1007,7 @@ impl Lebedia {
             && os.workspace != ws
         {
             let regular = self.workspace_area(os.workspace, output);
-            let column_end = regular.loc.x + (regular.size.w * self.config.layout.stage.strip_width).round();
+            let column_end = regular.loc.x + self.rail_width(regular, output);
             let right = area.loc.x + area.size.w;
             area.loc.x = area.loc.x.max(column_end);
             area.size.w = (right - area.loc.x).max(1.0);
@@ -1029,7 +1029,10 @@ impl Lebedia {
         let Some(workspace) = self.workspace(ws).filter(|w| w.has_strip) else {
             return StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() };
         };
-        let params = StageParams::from(&self.config.layout.stage);
+        // A hidden rail leaves the whole area to the canvas (it peeks out as an overlay).
+        let Some(params) = self.rail_params(output) else {
+            return StripLayout { stage: area, column: Rectangle::default(), slots: Vec::new() };
+        };
         let (sets, current) = (workspace.strip.sets.len(), workspace.strip.current);
         let reserved = self.strip_top_reserved(output);
         let layout = strip_layout(area, sets, current, &params, reserved);
@@ -1069,6 +1072,10 @@ impl Lebedia {
         };
         let geometry = self.strip_geometry(ws, &output);
         let stage = geometry.stage;
+        // A hidden rail has no slots on screen, but its boards' previews still have a place in
+        // the full rail that peeks out.
+        let hidden = geometry.slots.is_empty() && self.workspace(ws).is_some_and(|w| w.has_strip);
+        let view_slots = if hidden { self.full_strip_layout(ws, &output).slots } else { geometry.slots.clone() };
         let output_geo = output_geometry(&output).to_f64();
         let work = self.output_state(&output).map(|o| o.work_area).unwrap_or_default();
         let gap = self.config.layout.gaps_in;
@@ -1084,8 +1091,7 @@ impl Lebedia {
         let mut titlebars = Vec::new();
         for (index, set) in workspace.strip.sets.iter().enumerate() {
             let current = index == workspace.strip.current;
-            let slot = geometry.slots.get(index).copied();
-            if let Some(slot) = slot {
+            if let Some(slot) = geometry.slots.get(index).copied() {
                 slots.push(SlotView {
                     set: set.id,
                     index,
@@ -1097,6 +1103,7 @@ impl Lebedia {
             }
             // Where a window of this set shows up: live on the stage for the current set, and
             // mirrored into the set's slot.
+            let slot = view_slots.get(index).copied();
             let visual = |rect: Rect, full: bool| {
                 let strip = slot.map(|s| {
                     let plane = thumbnail_box(s.rect, s.tilt, stage.size);
