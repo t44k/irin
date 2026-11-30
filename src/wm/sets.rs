@@ -141,7 +141,7 @@ impl Lebedia {
 
     /// Moves the focused tile's edge in `dir` by `px` (negative shrinks). A band's inner edge
     /// moves like any split line: from a pinned tile, or from a tile beside it; along its band a
-    /// pinned tile resizes like a tile.
+    /// pinned tile resizes like a tile. A floating window's edges move within the work area.
     pub fn resize_dir(&mut self, dir: Direction, px: f64) {
         let Some(id) = self.focused_window() else { return };
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
@@ -153,6 +153,10 @@ impl Lebedia {
             if pin::push_edge(pin, dir, px, area, hints) || pin::resize_along(pin, dir, px, band, hints) {
                 self.arrange_workspace(ws);
             }
+            return;
+        }
+        if self.window(id).is_some_and(|w| w.floating) {
+            self.resize_floating(id, dir, px);
             return;
         }
         // Only a tile of the set borders a band (a floating window may just touch the edge).
@@ -175,6 +179,22 @@ impl Lebedia {
         } else if let Some(index) = behind {
             self.push_band(ws, index, dir, px);
         }
+    }
+
+    /// Moves a floating window's edge in `dir` within its output's work area, or the opposite
+    /// edge the same way when it's already at the work area's edge.
+    fn resize_floating(&mut self, id: WindowId, dir: Direction, px: f64) {
+        let Some(mapped) = self.window(id) else { return };
+        let (ws, Some(rect)) = (mapped.workspace, mapped.float_rect) else { return };
+        let bounds = self.workspace_output(ws).and_then(|o| self.output_state(&o)).map_or(rect, |o| o.work_area);
+        let resized = crate::layout::resize_floating(rect, dir, px.round() as i32, bounds, self.size_hints(id));
+        if resized == rect {
+            return;
+        }
+        if let Some(w) = self.window_mut(id) {
+            w.float_rect = Some(resized);
+        }
+        self.arrange_workspace(ws);
     }
 
     /// The index of a pinned tile in its workspace, and the area its band is taken from.
