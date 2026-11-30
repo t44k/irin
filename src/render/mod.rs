@@ -173,6 +173,9 @@ impl Lebedia {
             return elements;
         }
 
+        // The overlay layer (slurp picking a region) goes over the launcher and the hub too.
+        layer_elements(renderer, output, Layer::Overlay, scale, blurring.as_ref(), &mut elements);
+
         if let Some(launcher) = self.launcher_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(launcher));
         }
@@ -184,8 +187,6 @@ impl Lebedia {
         }
 
         self.update_thumbnails(renderer, output, scale);
-
-        layer_elements(renderer, output, Layer::Overlay, scale, blurring.as_ref(), &mut elements);
 
         let Some(os) = self.output_state(output) else { return elements };
         let regular = os.workspace;

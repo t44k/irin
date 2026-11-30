@@ -165,8 +165,30 @@ impl Lebedia {
             return FilterResult::Intercept(Some(KeyAction::ChangeVt(vt)));
         }
 
+        // A layer surface picking something over everything (slurp) gets the keys the
+        // launcher, hub and lists below would take.
+        let grab = self.overlay_grab();
+        let modal = !grab
+            && !self.is_locked()
+            && (self.launcher.output.is_some()
+                || self.tray_menu_open()
+                || self.clipboard.picker.is_some()
+                || self.lebmenu.panel.is_open());
+        // Screenshot and media keys (Print, the XF86 ones) reach their binds past those, so a
+        // shot can show them.
+        if modal
+            && !self.shortcuts_inhibited()
+            && let Some(sym) = handle.raw_latin_sym_or_raw_current_sym()
+            && passes_modals(sym)
+            && let Some(bind) = self.config.compiled.binds.iter().find(|b| b.combo.mods == Mods::from_state(mods) && b.combo.key == sym)
+        {
+            let (action, repeat) = (bind.action.clone(), bind.repeat);
+            self.suppressed_keys.insert(keycode);
+            return FilterResult::Intercept(Some(KeyAction::Bind { action, repeat }));
+        }
+
         // An open launcher takes the keyboard; Mod combos still reach the binds.
-        if self.launcher.output.is_some() && !self.is_locked() && !mods.logo {
+        if self.launcher.output.is_some() && !self.is_locked() && !mods.logo && !grab {
             self.suppressed_keys.insert(keycode);
             let key = launcher_key(handle.modified_sym(), mods.ctrl || mods.alt);
             return FilterResult::Intercept(key.map(|key| KeyAction::Bind {
@@ -176,14 +198,14 @@ impl Lebedia {
         }
 
         // A tray icon's menu has the keyboard while it's open.
-        if self.tray_menu_open() && !self.is_locked() && !mods.logo {
+        if self.tray_menu_open() && !self.is_locked() && !mods.logo && !grab {
             self.suppressed_keys.insert(keycode);
             self.tray_menu_key(handle.modified_sym());
             return FilterResult::Intercept(None);
         }
 
         // The clipboard list under the menubar (Mod+B) has the keyboard while it shows.
-        if self.clipboard.picker.is_some() && !self.is_locked() && !mods.logo {
+        if self.clipboard.picker.is_some() && !self.is_locked() && !mods.logo && !grab {
             self.suppressed_keys.insert(keycode);
             let cmd = match handle.modified_sym() {
                 Keysym::Up | Keysym::KP_Up => Some(PickCmd::Up),
@@ -202,7 +224,7 @@ impl Lebedia {
 
         // So does an open control center. Text typed into one of its fields goes straight in,
         // never through an action (actions are logged).
-        if self.lebmenu.panel.is_open() && !self.is_locked() && !mods.logo {
+        if self.lebmenu.panel.is_open() && !self.is_locked() && !mods.logo && !grab {
             self.suppressed_keys.insert(keycode);
             let sym = handle.modified_sym();
             let ctrl = mods.ctrl || mods.alt;
@@ -267,6 +289,11 @@ impl Lebedia {
 }
 
 /// What a key does in the control center (`ctrl` is Ctrl or Alt held).
+/// Keys that reach their binds even while the launcher, hub or a list has the keyboard.
+fn passes_modals(sym: Keysym) -> bool {
+    matches!(sym, Keysym::Print | Keysym::Sys_Req) || (0x1008_0000..=0x1008_ffff).contains(&sym.raw())
+}
+
 fn panel_key(sym: Keysym, ctrl: bool) -> Option<PanelKey> {
     use PanelKey as K;
     Some(match sym {

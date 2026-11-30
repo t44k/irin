@@ -122,30 +122,37 @@ impl Plugin for Weather {
                     wrap: false,
                 });
                 children.push(current_block(w));
-                // Every other hour for the next twelve.
+                let today = w.daily.first().map(|d| d.date.clone()).unwrap_or_default();
+                // Every hour of the forecast, scrolled sideways; a new day starts with its name.
                 let hours: Vec<Node> = w
                     .hourly
                     .iter()
-                    .step_by(2)
-                    .take(6)
-                    .map(|h| Node::Column {
-                        gap: Some(Num(2.0)),
-                        align: Align::Center,
-                        children: vec![
-                            Node::styled(&h.time, TextStyle::Small),
-                            Node::Glyph { glyph: glyph(h.code, h.is_day).into(), size: Some(Num(18.0)), color: None },
-                            Node::label(degrees(h.temperature)),
-                            Node::styled(if h.rain > 0 { format!("{}%", h.rain) } else { " ".into() }, TextStyle::Small),
-                        ],
+                    .enumerate()
+                    .map(|(i, h)| {
+                        let (when, color) = match i {
+                            0 => ("Now".to_string(), None),
+                            _ if h.time == "00:00" && !h.day.is_empty() => (weekday(&h.day, &today), Some("primary".into())),
+                            _ => (h.time.clone(), None),
+                        };
+                        Node::Column {
+                            gap: Some(Num(2.0)),
+                            align: Align::Center,
+                            children: vec![
+                                Node::Label { text: when, style: TextStyle::Small, color, wrap: false },
+                                Node::Glyph { glyph: glyph(h.code, h.is_day).into(), size: Some(Num(18.0)), color: None },
+                                Node::label(degrees(h.temperature)),
+                                Node::styled(if h.rain > 0 { format!("{}%", h.rain) } else { " ".into() }, TextStyle::Small),
+                            ],
+                        }
                     })
                     .collect();
                 if !hours.is_empty() {
-                    children.push(Node::Grid { columns: 6, gap: Some(Num(4.0)), children: hours });
+                    children.push(Node::Strip { id: "hours".into(), cell: Num(48.0), gap: Some(Num(4.0)), children: hours });
                 }
-                let today = w.daily.first().map(|d| d.date.clone()).unwrap_or_default();
                 let days: Vec<Item> = w
                     .daily
                     .iter()
+                    .take(7)
                     .map(|d| Item {
                         key: d.date.clone(),
                         title: weekday(&d.date, &today),

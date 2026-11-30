@@ -16,7 +16,7 @@ still work through the usual protocols.
 | Area | State |
 |---|---|
 | Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board or a window; the menu island and rail full, compact (an icon per board, the clock as hour over minute, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
-| The menu island (lebmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather, system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| The menu island (lebmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: lebedia is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by lebedia and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
@@ -86,6 +86,10 @@ Actions:
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
+- **Screenshots:** `screenshot [screen|region|all] [edit]`: the focused screen (or a region picked
+  with slurp, or every screen) saved under `[screenshot] dir` and copied, or with `edit` handed to
+  `[screenshot] editor`. Print and the XF86 keys reach their binds over the launcher, the hub and
+  the island's lists, and slurp's overlay shows (and takes the pointer) over them.
 - **Windows and workspaces:** `spawn <cmd>`, `close [id]` (the focused window, or one from
   `lebedia msg windows`), `quit`, `reload`, `fullscreen`,
   `maximize`, `toggle-floating`, `pin` (on every board and workspace, or back onto the board),

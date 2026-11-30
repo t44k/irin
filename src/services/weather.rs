@@ -29,6 +29,8 @@ pub struct Current {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hour {
+    /// "2026-11-29".
+    pub day: String,
     /// "14:00".
     pub time: String,
     pub temperature: f64,
@@ -160,7 +162,7 @@ pub fn forecast(place: &str, lat: f64, lon: f64, units: WeatherUnits) -> anyhow:
          &current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day,uv_index\
          &hourly=temperature_2m,weather_code,precipitation_probability,is_day\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,precipitation_probability_max\
-         &timezone=auto&forecast_days=7"
+         &timezone=auto&forecast_days=16"
     );
     if imperial {
         url.push_str("&temperature_unit=fahrenheit&wind_speed_unit=mph");
@@ -181,8 +183,10 @@ pub fn parse_forecast(json: &Value, place: &str, imperial: bool) -> Option<Weath
     let start = times.iter().position(|t| t.as_str().is_some_and(|t| t.get(..13).unwrap_or(t) >= now_hour)).unwrap_or(0);
     let (temps, codes, rains, days) =
         (column("hourly", "temperature_2m"), column("hourly", "weather_code"), column("hourly", "precipitation_probability"), column("hourly", "is_day"));
-    let hourly = (start..times.len().min(start + 24))
+    // Every hour there is (16 days of them).
+    let hourly = (start..times.len())
         .map(|i| Hour {
+            day: times[i].as_str().and_then(|t| t.get(..10)).unwrap_or("").to_string(),
             time: times[i].as_str().and_then(|t| t.get(11..16)).unwrap_or("").to_string(),
             temperature: temps.get(i).and_then(Value::as_f64).unwrap_or(0.0),
             code: codes.get(i).and_then(Value::as_u64).unwrap_or(0) as u32,

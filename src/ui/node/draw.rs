@@ -10,6 +10,9 @@ use crate::config::Color;
 use crate::theme::{ColorRef, Colors, Palette, Role};
 use crate::ui::{layout_size, rounded_rect, set_color};
 
+/// How far right of a scroll area its indicator is (in the padding beside it).
+const SCROLLBAR_GAP: f64 = 6.0;
+
 /// Colors and fonts a tree is drawn with.
 pub struct Look<'a> {
     pub palette: &'a Palette,
@@ -71,6 +74,29 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
     let b = laid.bounds;
     match laid.node {
         Node::Column { .. } | Node::Row { .. } | Node::Grid { .. } => {}
+        Node::Strip { .. } => {
+            let content = laid.parts.first().copied().unwrap_or(b);
+            cr.save().ok();
+            cr.rectangle(b.x, b.y, b.w, content.h);
+            cr.clip();
+            for child in &laid.children {
+                draw(cr, child, look, ia);
+            }
+            cr.restore().ok();
+            // A thin indicator under the cells when there are more than fit.
+            if content.w > b.w + 0.5 {
+                let offset = b.x - content.x;
+                let thumb_w = (b.w * b.w / content.w).max(24.0);
+                let thumb_x = b.x + (b.w - thumb_w) * (offset / (content.w - b.w)).clamp(0.0, 1.0);
+                rounded_rect(cr, b.x, b.y + b.h - 3.0, b.w, 3.0, [1.5; 4]);
+                set_color(cr, look.role(Role::OnSurface).with_alpha(0.08));
+                let _ = cr.fill();
+                rounded_rect(cr, thumb_x, b.y + b.h - 3.0, thumb_w, 3.0, [1.5; 4]);
+                set_color(cr, look.role(Role::OnSurface).with_alpha(0.3));
+                let _ = cr.fill();
+            }
+            return;
+        }
         Node::Card { fill, .. } => {
             rounded_rect(cr, b.x, b.y, b.w, b.h, [look.radius; 4]);
             set_color(cr, look.paint(fill.as_ref(), look.role(Role::SurfaceContainerHigh)));
@@ -90,7 +116,8 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
                 let offset = laid.children.first().map_or(0.0, |c| b.y - c.bounds.y);
                 let thumb_h = (b.h * b.h / content).max(24.0);
                 let thumb_y = b.y + (b.h - thumb_h) * (offset / (content - b.h)).clamp(0.0, 1.0);
-                rounded_rect(cr, b.x + b.w - 3.0, thumb_y, 3.0, thumb_h, [1.5; 4]);
+                // Out in the padding to the right, clear of what scrolls.
+                rounded_rect(cr, b.x + b.w + SCROLLBAR_GAP, thumb_y, 3.0, thumb_h, [1.5; 4]);
                 set_color(cr, look.role(Role::OnSurface).with_alpha(0.25));
                 let _ = cr.fill();
             }

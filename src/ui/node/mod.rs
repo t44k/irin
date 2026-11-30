@@ -133,6 +133,15 @@ pub enum Node {
     },
     /// Its child, cut to `max_height` and scrollable with the wheel.
     Scroll { id: String, max_height: Num, child: Box<Node> },
+    /// Cells `cell` wide in one row, scrolled sideways (a swipe, or the wheel over it) when
+    /// there are more than fit.
+    Strip {
+        id: String,
+        cell: Num,
+        #[serde(default)]
+        gap: Option<Num>,
+        children: Vec<Node>,
+    },
     Label {
         text: String,
         #[serde(default)]
@@ -316,9 +325,10 @@ impl Node {
 
     fn children(&self) -> Box<dyn Iterator<Item = &Node> + '_> {
         match self {
-            Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } => {
-                Box::new(children.iter())
-            }
+            Node::Column { children, .. }
+            | Node::Row { children, .. }
+            | Node::Grid { children, .. }
+            | Node::Strip { children, .. } => Box::new(children.iter()),
             Node::Card { child, .. } | Node::Scroll { child, .. } => Box::new(std::iter::once(&**child)),
             Node::List { items, .. } => Box::new(items.iter().filter_map(|i| i.expanded.as_deref())),
             _ => Box::new(std::iter::empty()),

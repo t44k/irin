@@ -187,6 +187,10 @@ fn namespace(node: &mut Node, plugin: &str) {
             prefix(id);
             namespace(child, plugin);
         }
+        Node::Strip { id, children, .. } => {
+            prefix(id);
+            children.iter_mut().for_each(|c| namespace(c, plugin));
+        }
         Node::Button { id, submit, .. } => {
             prefix(id);
             if let Some(input) = submit {
@@ -215,7 +219,7 @@ fn namespace(node: &mut Node, plugin: &str) {
 fn override_slider(node: &mut Node, slider: &str, value: f32) {
     match node {
         Node::Slider { id, value: v, .. } if id == slider => *v = Num::from(value),
-        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } => {
+        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } | Node::Strip { children, .. } => {
             children.iter_mut().for_each(|c| override_slider(c, slider, value));
         }
         Node::Card { child, .. } | Node::Scroll { child, .. } => override_slider(child, slider, value),
@@ -726,10 +730,13 @@ impl Lebedia {
         self.panel_event(&plugin, strip_event(event, &plugin));
     }
 
-    pub fn panel_axis(&mut self, pos: Point<f64, Logical>, dy: f64) {
+    /// The wheel or a swipe over the hub (`wheel`: a mouse wheel's clicks, not a touchpad).
+    pub fn panel_axis(&mut self, pos: Point<f64, Logical>, dx: f64, dy: f64, wheel: bool) {
         let Some((x, y)) = self.panel_local(pos) else { return };
         let panel = &self.lebmenu.panel;
-        if let Some(region) = panel.regions.at(x, y)
+        let sideways = dx.abs() > dy.abs();
+        if !sideways
+            && let Some(region) = panel.regions.at(x, y)
             && let Target::Slider { id, value, .. } = &region.target
         {
             let value = (value - SLIDER_STEP * dy.signum() as f32).clamp(0.0, 1.0);
@@ -739,10 +746,18 @@ impl Lebedia {
             }
             return;
         }
-        if let Some(area) = panel.regions.scrollable_at(x, y).cloned() {
-            let max = (area.content_h - area.viewport.h).max(0.0);
+        // A swipe sideways scrolls the strip under the pointer; so does a mouse wheel over it.
+        let strip = panel.regions.scrollable_at(x, y, true).filter(|s| s.range() > 0.0).cloned();
+        let (area, delta) = match strip {
+            Some(strip) if sideways => (Some(strip), dx),
+            Some(strip) if wheel => (Some(strip), dy),
+            _ if sideways => (None, 0.0),
+            _ => (panel.regions.scrollable_at(x, y, false).cloned(), dy),
+        };
+        if let Some(area) = area {
+            let max = area.range();
             let offset = self.lebmenu.panel.scroll.entry(area.id).or_insert(0.0);
-            *offset = (*offset + dy * 3.0).clamp(0.0, max);
+            *offset = (*offset + delta * 3.0).clamp(0.0, max);
             self.refresh_panel();
         }
     }
@@ -864,7 +879,7 @@ impl Lebedia {
             } else if bounds.y + bounds.h > bottom {
                 *offset += bounds.y + bounds.h - bottom + 8.0;
             }
-            *offset = offset.clamp(0.0, (page.content_h - page.viewport.h).max(0.0));
+            *offset = offset.clamp(0.0, page.range());
         }
         panel.hover = Some(key);
         self.refresh_panel();
@@ -917,7 +932,7 @@ fn strip_event(event: UiEvent, plugin: &str) -> UiEvent {
 fn collect_images(node: &Node, f: &mut impl FnMut(&str, f64)) {
     match node {
         Node::Image { src, size, .. } => f(src, size.get()),
-        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } => {
+        Node::Column { children, .. } | Node::Row { children, .. } | Node::Grid { children, .. } | Node::Strip { children, .. } => {
             children.iter().for_each(|c| collect_images(c, f));
         }
         Node::Card { child, .. } | Node::Scroll { child, .. } => collect_images(child, f),

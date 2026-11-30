@@ -46,7 +46,18 @@ pub struct Region {
 pub struct Scrollable {
     pub id: String,
     pub viewport: Bounds,
-    pub content_h: f64,
+    /// How long the content is along the way it scrolls.
+    pub content: f64,
+    /// It scrolls sideways (a `Strip`).
+    pub horizontal: bool,
+}
+
+impl Scrollable {
+    /// How far it scrolls.
+    pub fn range(&self) -> f64 {
+        let len = if self.horizontal { self.viewport.w } else { self.viewport.h };
+        (self.content - len).max(0.0)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -68,9 +79,9 @@ impl Regions {
         self.all.iter().find(|r| r.target.key() == key)
     }
 
-    /// The innermost scrollable area under the point.
-    pub fn scrollable_at(&self, x: f64, y: f64) -> Option<&Scrollable> {
-        self.scrollables.iter().rev().find(|s| s.viewport.contains(x, y))
+    /// The innermost area under the point scrolling sideways (or up and down).
+    pub fn scrollable_at(&self, x: f64, y: f64, horizontal: bool) -> Option<&Scrollable> {
+        self.scrollables.iter().rev().find(|s| s.horizontal == horizontal && s.viewport.contains(x, y))
     }
 }
 
@@ -132,8 +143,20 @@ fn collect(laid: &Laid<'_>, clip: Option<Bounds>, out: &mut Regions) {
                 Some(clip) => b.intersect(&clip).unwrap_or(Bounds::new(b.x, b.y, 0.0, 0.0)),
                 None => b,
             };
-            let content_h = laid.parts.first().map_or(b.h, |p| p.h);
-            out.scrollables.push(Scrollable { id: id.clone(), viewport, content_h });
+            let content = laid.parts.first().map_or(b.h, |p| p.h);
+            out.scrollables.push(Scrollable { id: id.clone(), viewport, content, horizontal: false });
+            for child in &laid.children {
+                collect(child, Some(viewport), out);
+            }
+            return;
+        }
+        Node::Strip { id, .. } => {
+            let viewport = match clip {
+                Some(clip) => b.intersect(&clip).unwrap_or(Bounds::new(b.x, b.y, 0.0, 0.0)),
+                None => b,
+            };
+            let content = laid.parts.first().map_or(b.w, |p| p.w);
+            out.scrollables.push(Scrollable { id: id.clone(), viewport, content, horizontal: true });
             for child in &laid.children {
                 collect(child, Some(viewport), out);
             }
@@ -176,7 +199,7 @@ mod tests {
         // Rows below the viewport are cut away.
         let visible = found.regions.iter().filter(|r| matches!(r.target, Target::Item { .. })).count();
         assert_eq!(visible, 3);
-        assert_eq!(found.scrollables[0].content_h, 400.0);
+        assert_eq!(found.scrollables[0].content, 400.0);
 
         scroll.insert("list".to_string(), 200.0);
         let laid = layout(&page, 0.0, 0.0, 300.0, &mut LayoutCx { measure: &mut measure, fonts: &fonts, scroll: &scroll });

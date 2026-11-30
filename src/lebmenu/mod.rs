@@ -64,6 +64,11 @@ struct Fold {
 }
 
 impl Fold {
+    /// Whether it's out (or on its way in or out).
+    fn showing(&self, now: Instant) -> bool {
+        self.at(now) > 0.0 || self.to > 0.0
+    }
+
     fn at(&self, now: Instant) -> f64 {
         let t = (now.saturating_duration_since(self.since).as_secs_f64() / FOLD.as_secs_f64()).clamp(0.0, 1.0);
         let eased = 1.0 - (1.0 - t).powi(3);
@@ -294,6 +299,12 @@ impl Lebedia {
     }
 
     /// Folds every toolbar away at once (a panel or the launcher opens below the card).
+    /// Whether a toolbar fold-out shows (or is folding away), so a whole-screen shot waits.
+    pub fn fold_showing(&self) -> bool {
+        let now = Instant::now();
+        self.lebmenu.folds.values().any(|f| f.showing(now))
+    }
+
     pub fn fold_menus(&mut self) {
         self.lebmenu.hover = None;
         let outputs: Vec<String> = self.lebmenu.folds.keys().cloned().collect();

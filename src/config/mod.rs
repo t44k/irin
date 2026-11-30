@@ -44,6 +44,7 @@ pub struct Config {
     pub special: Vec<SpecialConfig>,
     pub xwayland: Xwayland,
     pub clipboard: Clipboard,
+    pub screenshot: ScreenshotConfig,
     pub binds: BTreeMap<String, BindValue>,
     pub mouse_binds: BTreeMap<String, String>,
     pub window_rule: Vec<WindowRuleConfig>,
@@ -78,6 +79,7 @@ impl Default for Config {
             special: Vec::new(),
             xwayland: Xwayland::default(),
             clipboard: Clipboard::default(),
+            screenshot: ScreenshotConfig::default(),
             binds: BTreeMap::new(),
             mouse_binds: BTreeMap::new(),
             window_rule: Vec::new(),
@@ -98,6 +100,9 @@ pub struct Compiled {
     /// The modifiers of the `place <dir>` binds: holding them shows where the next window
     /// opens.
     pub place_mods: Option<keys::Mods>,
+    /// Binds and gestures left out because they didn't parse (an action this build doesn't
+    /// know, say): the rest of the file still applies.
+    pub problems: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -891,6 +896,18 @@ impl Default for Xwayland {
     }
 }
 
+/// `[screenshot]`: where `screenshot` saves, and what `screenshot … edit` hands the picture to.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScreenshotConfig {
+    /// The folder shots are saved in (`~/` works); the default is Screenshots in the XDG
+    /// pictures folder.
+    pub dir: Option<String>,
+    /// A command reading the PNG on its standard input (`swappy -f -`, `swash --stdin`). Without
+    /// one, `edit` saves and copies like a plain shot.
+    pub editor: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Clipboard {
@@ -1088,6 +1105,7 @@ impl Config {
             }
         }
 
+        let mut problems = Vec::new();
         let mut binds = Vec::new();
         // Binds naming Alt go last, so the plain ones win where a forced Mod=Alt makes them clash.
         let mut entries: Vec<_> = self.binds.iter().collect();
@@ -1097,8 +1115,14 @@ impl Config {
                 BindValue::Action(action) => (action.as_str(), false, false),
                 BindValue::Table { action, repeat, locked } => (action.as_str(), *repeat, *locked),
             };
-            let combo = parse_key_combo(combo, mod_key).with_context(|| format!("bind `{combo}`"))?;
-            let action = Action::parse(action).with_context(|| format!("bind `{combo:?}`"))?;
+            let text = combo;
+            let (combo, action) = match (parse_key_combo(text, mod_key), Action::parse(action)) {
+                (Ok(combo), Ok(action)) => (combo, action),
+                (Err(err), _) | (_, Err(err)) => {
+                    problems.push(format!("bind `{text}`: {err:#}"));
+                    continue;
+                }
+            };
             if let Some(dup) = binds.iter().find(|b: &&KeyBind| b.combo == combo) {
                 // With Mod forced to Alt (nested sessions), `Mod+Alt+x` lands on `Mod+x`: keep
                 // the first rather than refusing the whole file.
@@ -1113,10 +1137,10 @@ impl Config {
 
         let mut mouse_binds = Vec::new();
         for (combo, action) in &self.mouse_binds {
-            let combo_parsed =
-                parse_button_combo(combo, mod_key).with_context(|| format!("mouse bind `{combo}`"))?;
-            let action = Action::parse(action).with_context(|| format!("mouse bind `{combo}`"))?;
-            mouse_binds.push(MouseBind { combo: combo_parsed, action });
+            match (parse_button_combo(combo, mod_key), Action::parse(action)) {
+                (Ok(combo), Ok(action)) => mouse_binds.push(MouseBind { combo, action }),
+                (Err(err), _) | (_, Err(err)) => problems.push(format!("mouse bind `{combo}`: {err:#}")),
+            }
         }
 
         let mut rules = Vec::new();
@@ -1153,8 +1177,10 @@ impl Config {
         for g in &self.gesture {
             use action::Direction as D;
             let mut push = |direction, action: &str| -> anyhow::Result<()> {
-                let action = Action::parse(action).with_context(|| format!("gesture `{}`", g.action))?;
-                gestures.push(Gesture { fingers: g.fingers, direction, action });
+                match Action::parse(action) {
+                    Ok(action) => gestures.push(Gesture { fingers: g.fingers, direction, action }),
+                    Err(err) => problems.push(format!("gesture `{}`: {err:#}", g.action)),
+                }
                 Ok(())
             };
             match g.direction {
@@ -1213,7 +1239,10 @@ impl Config {
             .iter()
             .find(|b| matches!(b.action, Action::Place(action::PlaceCmd::Side(_))))
             .map(|b| b.combo.mods);
-        self.compiled = Compiled { binds, mouse_binds, rules, gestures, mod_key: Some(mod_key), place_mods };
+        for problem in &problems {
+            tracing::warn!("left out: {problem}");
+        }
+        self.compiled = Compiled { binds, mouse_binds, rules, gestures, mod_key: Some(mod_key), place_mods, problems };
         Ok(())
     }
 
@@ -1262,6 +1291,18 @@ pub fn ensure_exists(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bind_that_does_not_parse_is_left_out_alone() {
+        let config = Config::parse(
+            "[binds]\n\"Mod+Q\" = \"close\"\n\"Mod+X\" = \"no-such-action\"\n\"Hyper+Nope+Z\" = \"close\"\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.compiled.binds.len(), 1);
+        assert_eq!(config.compiled.problems.len(), 2);
+        assert!(config.compiled.problems.iter().any(|p| p.contains("no-such-action")));
+    }
 
     #[test]
     fn board_names_and_the_old_ones_both_parse() {

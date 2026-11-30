@@ -47,6 +47,23 @@ pub enum HitOwner {
 }
 
 impl Lebedia {
+    /// Whether an overlay-layer surface has the keyboard to itself (slurp picking a region):
+    /// it shows over the launcher, the hub and the island's lists, and gets their input.
+    pub fn overlay_grab(&self) -> bool {
+        self.outputs.iter().any(|os| {
+            layer_map_for_output(&os.output)
+                .layers_on(Layer::Overlay)
+                .any(|l| l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive)
+        })
+    }
+
+    /// Whether an overlay-layer surface is under `pos`.
+    pub fn overlay_at(&self, pos: Point<f64, Logical>) -> bool {
+        let Some(output) = self.output_under(pos) else { return false };
+        let local = pos - output_geometry(&output).loc.to_f64();
+        layer_map_for_output(&output).layer_under(Layer::Overlay, local).is_some()
+    }
+
     pub fn hit_test(&self, pos: Point<f64, Logical>) -> PointerHit {
         let Some(output) = self.output_under(pos) else {
             return PointerHit::Nothing;
@@ -74,16 +91,6 @@ impl Lebedia {
             };
         }
 
-        if self.launcher_hit(pos).is_some() {
-            return PointerHit::Launcher;
-        }
-        if self.tray_menu_contains(pos) {
-            return PointerHit::Blocked;
-        }
-        if self.panel_hit(pos) || self.lebmenu.panel.dragging() {
-            return PointerHit::Panel;
-        }
-
         let layers = layer_map_for_output(&output);
         let layer_hit = |layer: Layer| -> Option<PointerHit> {
             let local = pos - output_loc;
@@ -97,8 +104,18 @@ impl Lebedia {
             })
         };
 
+        // The overlay layer (slurp picking a region) is over the launcher and the hub too.
         if let Some(hit) = layer_hit(Layer::Overlay) {
             return hit;
+        }
+        if self.launcher_hit(pos).is_some() {
+            return PointerHit::Launcher;
+        }
+        if self.tray_menu_contains(pos) {
+            return PointerHit::Blocked;
+        }
+        if self.panel_hit(pos) || self.lebmenu.panel.dragging() {
+            return PointerHit::Panel;
         }
 
         let workspaces: Vec<_> = os.special.into_iter().chain(std::iter::once(os.workspace)).collect();
@@ -436,8 +453,10 @@ impl State {
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             // Whatever this click focuses, the pointer is already where it should be.
             self.lebedia.focus_by_pointer = true;
+            // A click on the overlay layer (slurp) goes to it, past anything modal.
+            let overlay = self.lebedia.overlay_at(pos);
             // The control center is modal too: a click outside closes it.
-            if self.lebedia.lebmenu.panel.is_open() {
+            if self.lebedia.lebmenu.panel.is_open() && !overlay {
                 self.lebedia.panel_press(pos);
                 self.lebedia.swallowed_button = Some(button);
                 self.run_effects();
@@ -445,13 +464,13 @@ impl State {
                 return;
             }
             // So is a tray icon's menu.
-            if self.lebedia.tray_menu_open() {
+            if self.lebedia.tray_menu_open() && !overlay {
                 self.lebedia.tray_menu_click(pos);
                 self.lebedia.swallowed_button = Some(button);
                 return;
             }
             // The launcher is modal: a click picks a result or, outside, closes it.
-            if self.lebedia.launcher.output.is_some() {
+            if self.lebedia.launcher.output.is_some() && !overlay {
                 self.lebedia.launcher_click(pos);
                 self.lebedia.swallowed_button = Some(button);
                 self.apply_pending_focus();
@@ -460,7 +479,7 @@ impl State {
             let hit = self.lebedia.hit_test(pos);
             // The clipboard list (Mod+B) closes on a click anywhere but its card (a click on a
             // copy there closes it once it's done).
-            if self.lebedia.clipboard.picker.is_some() && !matches!(hit, PointerHit::Menu) {
+            if self.lebedia.clipboard.picker.is_some() && !matches!(hit, PointerHit::Menu) && !overlay {
                 self.lebedia.close_picker();
                 self.lebedia.refresh_menu();
             }
@@ -586,7 +605,7 @@ impl State {
             return;
         }
         if self.lebedia.panel_hit(pos) {
-            self.lebedia.panel_axis(pos, vertical * factor);
+            self.lebedia.panel_axis(pos, horizontal * factor, vertical * factor, source == AxisSource::Wheel);
             self.run_effects();
             return;
         }

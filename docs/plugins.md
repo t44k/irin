@@ -67,6 +67,7 @@ events.
 | `grid` | `columns`, `children`, `gap` |
 | `card` | `child`, `fill`, `padding` |
 | `scroll` | `id`, `max_height`, `child` |
+| `strip` | `id`, `cell` (each child's width), `children`, `gap`: one row scrolled sideways (a swipe, or the wheel over it) when they don't fit |
 | `label` | `text`, `style` (`body`, `title`, `dim`, `small`, `big`), `color`, `wrap` |
 | `glyph` | `glyph` (a Nerd Font icon), `size`, `color` |
 | `image` | `src` (`file:<path>`, `icon:<name>`, `url:<https…>`), `size`, `round` |

@@ -210,9 +210,23 @@ pub enum NotifyAction {
     TakeOver,
 }
 
+/// What `screenshot` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShotTarget {
+    /// The focused screen.
+    Screen,
+    /// A region picked with slurp.
+    Region,
+    /// Every screen.
+    All,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Spawn(String),
+    /// `screenshot [screen|region|all] [edit]`: saved and copied, or with `edit` handed to
+    /// `[screenshot] editor`.
+    Screenshot { target: ShotTarget, edit: bool },
     /// The focused window, or the one with this id (as `lebedia msg windows` lists them).
     Close(Option<u64>),
     Quit,
@@ -328,6 +342,19 @@ impl Action {
             "quit" | "exit" => {
                 no_args()?;
                 Action::Quit
+            }
+            "screenshot" => {
+                let (mut target, mut edit) = (ShotTarget::Screen, false);
+                for arg in &args {
+                    match *arg {
+                        "screen" | "output" => target = ShotTarget::Screen,
+                        "region" | "area" => target = ShotTarget::Region,
+                        "all" => target = ShotTarget::All,
+                        "edit" => edit = true,
+                        other => bail!("`screenshot` takes screen, region or all, and edit (not `{other}`)"),
+                    }
+                }
+                Action::Screenshot { target, edit }
             }
             "reload" => {
                 no_args()?;
@@ -695,6 +722,9 @@ mod tests {
         assert_eq!(Action::parse("rail cycle").unwrap(), Action::Rail(None));
         assert_eq!(Action::parse("board toggle-pin").unwrap(), Action::Stage(StageCmd::Pin(None)));
         assert_eq!(Action::parse("move-or-board down").unwrap(), Action::MoveOrBoard(Direction::Down));
+        assert_eq!(Action::parse("screenshot").unwrap(), Action::Screenshot { target: ShotTarget::Screen, edit: false });
+        assert_eq!(Action::parse("screenshot region edit").unwrap(), Action::Screenshot { target: ShotTarget::Region, edit: true });
+        assert!(Action::parse("screenshot window").is_err());
         assert!(Action::parse("move-or-board left").is_err());
         assert_eq!(Action::parse("island compact").unwrap(), Action::Rail(Some(crate::config::RailMode::Compact)));
         assert!(Action::parse("rail sideways").is_err());

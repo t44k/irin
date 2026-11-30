@@ -228,6 +228,12 @@ path = "xwayland-satellite"
 # clipboard, so a copy outlives its app.
 # Passwords marked by password managers, and copies from the apps in `ignore`, are left alone;
 # other copies that look like a password, a token or a key show as dots.
+# Where `screenshot` saves (Screenshots in the XDG pictures folder by default), and a command
+# reading the PNG on its standard input for `screenshot … edit`; without one, edit saves too.
+[screenshot]
+# dir = "~/Pictures/Screenshots"
+# editor = "swappy -f -"
+
 # send-shortcut (Mod+C/X/V below) sends Ctrl+Shift+C/V to terminals (recognised by their
 # .desktop files and the usual app ids, plus `terminals`) and Ctrl+C/X/V elsewhere.
 [clipboard]
@@ -268,9 +274,11 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # (Shift+Enter only copies), Backspace removes, Escape closes.
 "Mod+B" = "clipboard pick"
 
-# Screenshots to the clipboard: a region, or the whole screen with Shift.
-"Print" = 'spawn grim -g "$(slurp)" - | wl-copy'
-"Shift+Print" = "spawn grim - | wl-copy"
+# Screenshots (grim, slurp): `screenshot [screen|region|all] [edit]` saves the focused screen
+# (or a region, or every screen) and copies it; with `edit` the picture goes to
+# `[screenshot] editor` instead. Print and the XF86 keys work over the launcher and the hub too.
+"Print" = "screenshot"
+"Shift+Print" = "screenshot region edit"
 
 # The board rail: walk it (the tiles of a board, then on to the board above or below), jump
 # back to the last board, reorder it, start a new board.

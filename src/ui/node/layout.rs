@@ -10,6 +10,8 @@ use super::text::{Fonts, Measure};
 use super::{Align, Node};
 
 pub const GAP: f64 = 8.0;
+/// The space under a `Strip`'s cells for its scroll indicator.
+pub const STRIP_BAR: f64 = 9.0;
 pub const CARD_PADDING: f64 = 12.0;
 pub const BUTTON_H: f64 = 34.0;
 pub const BUTTON_VERTICAL_H: f64 = 66.0;
@@ -174,6 +176,24 @@ fn lay<'a>(node: &'a Node, x: f64, y: f64, w: f64, fit: bool, cx: &mut LayoutCx<
             }
             let height = if laid.is_empty() { 0.0 } else { cy - gap - y };
             Laid { node, bounds: Bounds::new(x, y, w, height), children: laid, parts: Vec::new() }
+        }
+        Node::Strip { id, cell, gap, children } => {
+            let gap = gap.map_or(GAP, |g| g.get());
+            let cell = cell.get().max(1.0);
+            let pitch = cell + gap;
+            let n = children.len();
+            let content_w = if n == 0 { 0.0 } else { n as f64 * pitch - gap };
+            let overflow = content_w > w + 0.5;
+            let offset = if overflow { cx.scroll.get(id).copied().unwrap_or(0.0).clamp(0.0, content_w - w) } else { 0.0 };
+            // Only the cells in view are laid out.
+            let first = ((offset / pitch).floor() as usize).min(n);
+            let last = (((offset + w) / pitch).ceil() as usize).min(n);
+            let laid: Vec<Laid> = (first..last).map(|i| lay(&children[i], x + i as f64 * pitch - offset, y, cell, false, cx)).collect();
+            let cells_h = laid.iter().map(|c| c.bounds.h).fold(0.0, f64::max);
+            // Room under the cells for the scroll indicator.
+            let height = cells_h + if overflow { STRIP_BAR } else { 0.0 };
+            let width = if fit && !overflow { content_w } else { w };
+            Laid { node, bounds: Bounds::new(x, y, width, height), children: laid, parts: vec![Bounds::new(x - offset, y, content_w, cells_h)] }
         }
         Node::Card { padding, child, .. } => {
             let p = padding.map_or(CARD_PADDING, |p| p.get());
@@ -421,6 +441,26 @@ mod tests {
         let (label, button) = (&laid.children[0], &laid.children[1]);
         assert!(label.bounds.w < 200.0 - button.bounds.w);
         assert!(button.bounds.x + button.bounds.w <= 200.0 + 0.001);
+    }
+
+    #[test]
+    fn a_strip_lays_out_only_the_cells_in_view() {
+        let cells: Vec<Node> = (0..100).map(|i| Node::label(format!("{i}"))).collect();
+        let strip = Node::Strip { id: "h".into(), cell: Num(40.0), gap: Some(Num(10.0)), children: cells };
+        let fonts = Fonts::new(&UiConfig::default());
+        let mut measure = FixedMeasure;
+        let mut scroll = HashMap::new();
+        scroll.insert("h".to_string(), 125.0);
+        let laid = layout(&strip, 0.0, 0.0, 200.0, &mut LayoutCx { measure: &mut measure, fonts: &fonts, scroll: &scroll });
+        // 100 cells of 40 with gaps of 10; the view is 125..325, cells 2..=6.
+        assert_eq!(laid.parts[0].w, 4990.0);
+        assert_eq!(laid.children.len(), 5);
+        assert_eq!(laid.children[0].bounds.x, 2.0 * 50.0 - 125.0);
+        assert_eq!(laid.bounds.w, 200.0);
+        // Scrolled past the end, it stops at the last cell.
+        scroll.insert("h".to_string(), 1e9);
+        let laid = layout(&strip, 0.0, 0.0, 200.0, &mut LayoutCx { measure: &mut measure, fonts: &fonts, scroll: &scroll });
+        assert_eq!(laid.parts[0].x, 200.0 - 4990.0);
     }
 
     #[test]

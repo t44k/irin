@@ -16,6 +16,7 @@ mod protocols;
 mod render;
 mod secret;
 mod services;
+mod screenshot;
 mod spawn;
 mod state;
 mod theme;
@@ -78,6 +79,10 @@ fn main() {
 fn validate(path: Option<&String>) -> anyhow::Result<()> {
     let path = path.map(PathBuf::from).unwrap_or_else(config::default_path);
     let config = Config::load(&path, None)?;
+    // lebedia runs with these left out; here they're errors.
+    if !config.compiled.problems.is_empty() {
+        anyhow::bail!("{}:\n  {}", path.display(), config.compiled.problems.join("\n  "));
+    }
     println!(
         "{}: ok ({} binds, {} window rules, {} gestures)",
         path.display(),
@@ -140,7 +145,12 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let config_path = options.config.unwrap_or_else(config::default_path);
     config::ensure_exists(&config_path);
     let config = match Config::load(&config_path, mod_override) {
-        Ok(config) => config,
+        Ok(config) => {
+            if !config.compiled.problems.is_empty() {
+                spawn::notify("lebedia: left out of the config", &config.compiled.problems.join("\n"));
+            }
+            config
+        }
         Err(err) => {
             warn!("{err:#}; using the built-in default config");
             spawn::notify("lebedia: config error", &format!("{err:#}"));

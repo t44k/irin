@@ -342,6 +342,11 @@ impl State {
         match Config::load(&self.lebedia.config_path, self.lebedia.mod_override) {
             Ok(config) => {
                 info!("config reloaded");
+                // An action this build doesn't know (a config ahead of the running lebedia)
+                // leaves out just that bind.
+                if !config.compiled.problems.is_empty() {
+                    crate::spawn::notify("lebedia: left out of the config", &config.compiled.problems.join("\n"));
+                }
                 self.lebedia.apply_config(config);
                 self.backend.config_changed(&mut self.lebedia);
             }
