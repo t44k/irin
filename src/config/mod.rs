@@ -1153,7 +1153,7 @@ mod tests {
     #[test]
     fn mod_override_applies() {
         let config = Config::parse(DEFAULT_CONFIG, Some(ModKey::Alt)).unwrap();
-        let close = config.compiled.binds.iter().find(|b| b.action == Action::Close).unwrap();
+        let close = config.compiled.binds.iter().find(|b| b.action == Action::Close(None)).unwrap();
         assert!(close.combo.mods.alt && !close.combo.mods.logo);
         // `Mod+Right` and `Mod+Alt+Right` both become Alt+Right: the plain bind wins.
         let right = config

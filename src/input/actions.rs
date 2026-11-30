@@ -26,8 +26,8 @@ impl State {
         }
         match action {
             Action::Spawn(cmd) => crate::spawn::spawn_shell(lb, &cmd),
-            Action::Close => {
-                if let Some(id) = lb.focused_window() {
+            Action::Close(id) => {
+                if let Some(id) = id.map(crate::wm::WindowId).or_else(|| lb.focused_window()) {
                     lb.close_window(id);
                 }
             }

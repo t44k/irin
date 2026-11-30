@@ -174,7 +174,8 @@ pub enum NotifyAction {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Spawn(String),
-    Close,
+    /// The focused window, or the one with this id (as `lebedia msg windows` lists them).
+    Close(Option<u64>),
     Quit,
     Reload,
     Focus(Direction),
@@ -267,8 +268,13 @@ impl Action {
                 Action::Spawn(rest.to_string())
             }
             "close" | "killactive" => {
-                no_args()?;
-                Action::Close
+                if args.len() > 1 {
+                    bail!("`close` takes at most a window id");
+                }
+                Action::Close(match arg(0) {
+                    Some(id) => Some(id.parse().with_context(|| format!("`{id}` is not a window id"))?),
+                    None => None,
+                })
             }
             "quit" | "exit" => {
                 no_args()?;
@@ -568,6 +574,9 @@ mod tests {
         assert!(Action::parse("workspace 0").is_err());
         assert!(Action::parse("move-to-workspace 2 loud").is_err());
         assert_eq!(Action::parse("pin").unwrap(), Action::Pin);
+        assert_eq!(Action::parse("close").unwrap(), Action::Close(None));
+        assert_eq!(Action::parse("close 12").unwrap(), Action::Close(Some(12)));
+        assert!(Action::parse("close firefox").is_err());
         assert!(Action::parse("pin now").is_err());
     }
 

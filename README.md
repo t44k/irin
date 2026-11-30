@@ -72,7 +72,8 @@ Actions:
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
-- **Windows and workspaces:** `spawn <cmd>`, `close`, `quit`, `reload`, `fullscreen`,
+- **Windows and workspaces:** `spawn <cmd>`, `close [id]` (the focused window, or one from
+  `lebedia msg windows`), `quit`, `reload`, `fullscreen`,
   `maximize`, `toggle-floating`, `pin` (in every set and workspace, or back into the set),
   `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-special [name]`, `move-to-special [name]`, `focus-output <dir|next|name>`,
