@@ -1,6 +1,6 @@
-//! Window surfaces with rounded corners: the surface is drawn through a texture shader that
-//! masks everything outside the window's rounded geometry. The corners are removed from the
-//! opaque regions so damage tracking still culls correctly.
+//! Window surfaces with rounded corners, or cut off at their tile: the surface is drawn through
+//! a texture shader that masks everything outside the window's (rounded) geometry. What's
+//! masked is removed from the opaque regions so damage tracking still culls correctly.
 
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
@@ -31,7 +31,8 @@ impl ClippedSurfaceElement {
         ClippedSurfaceElement { inner, program, geometry, radii, scale }
     }
 
-    /// Whether this element reaches into a rounded corner (otherwise it can be drawn as is).
+    /// Whether this element reaches past the geometry or into a rounded corner (otherwise it can
+    /// be drawn as is).
     pub fn needs_clipping(
         element: &WaylandSurfaceRenderElement<GlesRenderer>,
         geometry: Rectangle<i32, Physical>,
@@ -39,7 +40,7 @@ impl ClippedSurfaceElement {
         scale: f64,
     ) -> bool {
         let elem = element.geometry(Scale::from(scale));
-        corners(geometry, radii, scale).into_iter().any(|corner| corner.overlaps(elem))
+        !geometry.contains_rect(elem) || corners(geometry, radii, scale).into_iter().any(|corner| corner.overlaps(elem))
     }
 
     fn uniforms(&self, dst: Rectangle<i32, Physical>) -> Vec<Uniform<'static>> {
@@ -124,7 +125,8 @@ impl Element for ClippedSurfaceElement {
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let elem_loc = self.inner.geometry(scale).loc;
-        // Corners relative to the element.
+        // The geometry and its corners relative to the element.
+        let inside = Rectangle::new(self.geometry.loc - elem_loc, self.geometry.size);
         let cut: Vec<Rectangle<i32, Physical>> = corners(self.geometry, self.radii, self.scale)
             .into_iter()
             .map(|c| Rectangle::new(c.loc - elem_loc, c.size))
@@ -132,6 +134,7 @@ impl Element for ClippedSurfaceElement {
         self.inner
             .opaque_regions(scale)
             .iter()
+            .filter_map(|region| region.intersection(inside))
             .flat_map(|region| region.subtract_rects(cut.iter().copied()))
             .collect()
     }

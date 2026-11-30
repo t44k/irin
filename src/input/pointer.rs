@@ -185,7 +185,9 @@ impl Lebedia {
     fn window_hit(&self, id: WindowId, pos: Point<f64, Logical>) -> Option<PointerHit> {
         let mapped = self.window(id)?;
         let placement = self.placement(id)?;
-        let (surface, origin) = window_surface_under(&mapped.window, placement.rect.loc, pos)?;
+        // A tile drawn past its edge (an app that won't get that small) is cut off there.
+        let bounds = (!mapped.floating).then_some(placement.rect);
+        let (surface, origin) = window_surface_under(&mapped.window, placement.rect.loc, pos, bounds)?;
         Some(PointerHit::Surface { surface, origin, owner: HitOwner::Window(id) })
     }
 

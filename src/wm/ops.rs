@@ -1443,16 +1443,17 @@ pub fn toplevel_ids(window: &Window) -> (String, String) {
 }
 
 /// Finds the topmost surface of `window` under `pos`, with the window's geometry origin at
-/// `origin` (global logical). Returns the surface and its origin.
+/// `origin` (global logical). Returns the surface and its origin. Outside `bounds` only its
+/// popups count (a tiled window is cut off at its tile).
 pub fn window_surface_under(
     window: &Window,
     origin: Point<f64, Logical>,
     pos: Point<f64, Logical>,
+    bounds: Option<Rectangle<f64, Logical>>,
 ) -> Option<(WlSurface, Point<f64, Logical>)> {
     let tree_origin = origin - window.geometry().loc.to_f64();
-    window
-        .surface_under(pos - tree_origin, WindowSurfaceType::ALL)
-        .map(|(surface, loc)| (surface, tree_origin + loc.to_f64()))
+    let kinds = if bounds.is_none_or(|b| b.contains(pos)) { WindowSurfaceType::ALL } else { WindowSurfaceType::POPUP };
+    window.surface_under(pos - tree_origin, kinds).map(|(surface, loc)| (surface, tree_origin + loc.to_f64()))
 }
 
 #[cfg(test)]

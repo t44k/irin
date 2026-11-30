@@ -812,8 +812,19 @@ impl Lebedia {
         let under_bar = self
             .workspace(mapped.workspace)
             .is_some_and(|w| w.titlebars.iter().any(|t| t.tabs.get(t.active) == Some(&id)));
-        let radii = if under_bar { [0.0, 0.0, radius, radius] } else { [radius; 4] };
-        let clip = open >= 1.0 && !fullscreen && mapped.border && radius > 0.0;
+        let rounded = mapped.border && radius > 0.0;
+        let radii = match (rounded, under_bar) {
+            (false, _) => [0.0; 4],
+            (true, true) => [0.0, 0.0, radius, radius],
+            (true, false) => [radius; 4],
+        };
+        // An app that won't get as small as its tile (a minimum size) is cut off at the tile's
+        // edge, where its border is, rather than drawn over its neighbour.
+        let geo_size = window_geo.size.to_f64();
+        let shown_size: Size<f64, Logical> = (geo_size.w.min(rect.size.w.round()), geo_size.h.min(rect.size.h.round())).into();
+        let overflows = shown_size != geo_size && !mapped.floating;
+        let shown_size = if overflows { shown_size } else { geo_size };
+        let clip = open >= 1.0 && !fullscreen && (rounded || overflows);
         if clip && let Some(shaders) = shaders && let Some(surface) = mapped.window.wl_surface() {
             // Popups go on top, unclipped.
             for (popup, popup_offset) in smithay::desktop::PopupManager::popups_for_surface(&surface) {
@@ -824,8 +835,8 @@ impl Lebedia {
                         .map(OutputElements::Surface),
                 );
             }
-            let geometry: Rectangle<i32, Physical> = Rectangle::new(rect.loc - output_loc, window_geo.size.to_f64())
-                .to_physical_precise_round(scale);
+            let geometry: Rectangle<i32, Physical> =
+                Rectangle::new(rect.loc - output_loc, shown_size).to_physical_precise_round(scale);
             let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
                 render_elements_from_surface_tree(renderer, &surface, loc, scale, alpha, Kind::Unspecified);
             for element in surfaces {
@@ -877,7 +888,7 @@ impl Lebedia {
             });
             let placed = backdrop::Placed {
                 surface_loc: loc,
-                area: Rectangle::new(rect.loc - output_loc, window_geo.size.to_f64()).to_physical_precise_round(scale),
+                area: Rectangle::new(rect.loc - output_loc, shown_size).to_physical_precise_round(scale),
                 // Rounded like the window (not while it opens: it isn't clipped then).
                 radii: if clip { radii.map(|r| (r * scale) as f32) } else { [0.0; 4] },
                 zoom,
