@@ -196,9 +196,10 @@ rail = { curve = "easy", ms = 200 }
 quick = { bezier = [0.15, 0.0, 0.1, 1.0] }
 easy = { spring = { mass = 1.0, stiffness = 2000.0, damping = 70.0 } }
 
-# The scratchboard (Mod+S).
+# The scratchboard (Mod+S). `autostart` apps start with lebedia and open here, out of sight.
 [[special]]
 name = "special"
+# autostart = ["Telegram", "slack -s"]
 
 # A dropdown console covering the top half of the screen (Mod+grave).
 [[special]]

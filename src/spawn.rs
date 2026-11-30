@@ -11,11 +11,13 @@ use tracing::{debug, warn};
 
 use crate::state::Lebedia;
 
-pub fn spawn_shell(lb: &Lebedia, cmd: &str) {
-    spawn(lb, "/bin/sh", &["-c", cmd]);
+/// Runs `cmd` with `sh -c`. Returns the child's pid, which is also its session id: what it starts
+/// shares that session unless it leaves it.
+pub fn spawn_shell(lb: &Lebedia, cmd: &str) -> Option<u32> {
+    spawn(lb, "/bin/sh", &["-c", cmd])
 }
 
-pub fn spawn(lb: &Lebedia, program: &str, args: &[&str]) {
+pub fn spawn(lb: &Lebedia, program: &str, args: &[&str]) -> Option<u32> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     for (key, value) in session_env(lb) {
@@ -35,10 +37,38 @@ pub fn spawn(lb: &Lebedia, program: &str, args: &[&str]) {
     }
     match command.spawn() {
         Ok(child) => {
-            debug!(pid = child.id(), "spawned {program} {args:?}");
+            let pid = child.id();
+            debug!(pid, "spawned {program} {args:?}");
             reap_later(lb, child);
+            Some(pid)
         }
-        Err(err) => warn!("couldn't spawn {program} {args:?}: {err}"),
+        Err(err) => {
+            warn!("couldn't spawn {program} {args:?}: {err}");
+            None
+        }
+    }
+}
+
+/// The session id in a `/proc/<pid>/stat` line: the fourth field after the `(comm)` (which may
+/// hold spaces and parentheses itself).
+pub fn parse_session_id(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(3)?.parse().ok()
+}
+
+/// The session a process belongs to.
+pub fn session_of(pid: u32) -> Option<u32> {
+    parse_session_id(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn session_ids_from_proc_stat() {
+        let stat = "4242 (Web Content (x)) S 4100 4242 4100 0 -1 4194560 100 0 0 0";
+        assert_eq!(super::parse_session_id(stat), Some(4100));
+        assert_eq!(super::parse_session_id("1 (init) S 0 1 1 0"), Some(1));
+        assert_eq!(super::parse_session_id("garbage"), None);
     }
 }
 

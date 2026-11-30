@@ -501,8 +501,18 @@ impl Lebedia {
         // A pinned window is pinned as it opens: floating above the sets, or tiled in a band.
         let floating = floating.unwrap_or(pip || is_dialog || fixed);
 
-        // A pending `spawn_on_empty` claims the next window (within a few seconds).
+        // A window of a special workspace's autostart command goes there, quietly.
         let now = std::time::Instant::now();
+        self.pending_autostart.retain(|(_, _, at)| now.duration_since(*at) < AUTOSTART_CLAIM);
+        if target_ws.is_none()
+            && !self.pending_autostart.is_empty()
+            && let Some(session) = client_pid(window, &self.display_handle).and_then(crate::spawn::session_of)
+            && let Some((_, name, _)) = self.pending_autostart.iter().find(|(s, _, _)| *s == session)
+        {
+            target_ws = Some(RuleWorkspace::Special(name.clone()));
+            silent = true;
+        }
+        // A pending `spawn_on_empty` claims the next window (within a few seconds).
         self.pending_spawn_targets.retain(|(_, at)| now.duration_since(*at).as_secs() < 10);
         let workspace = match target_ws {
             Some(RuleWorkspace::Index(index)) => self.regular_workspace(index),
@@ -594,11 +604,7 @@ impl Lebedia {
         } else {
             None
         };
-        let pid = window
-            .wl_surface()
-            .and_then(|s| s.client())
-            .and_then(|c| c.get_credentials(&self.display_handle).ok())
-            .and_then(|c| u32::try_from(c.pid).ok());
+        let pid = client_pid(&window, &self.display_handle);
         debug!(?id, %app_id, %title, "mapping window");
         self.windows.push(Mapped {
             id,
@@ -1445,6 +1451,15 @@ pub fn toplevel_ids(window: &Window) -> (String, String) {
         let data = states.data_map.get::<XdgToplevelSurfaceData>().unwrap().lock().unwrap();
         (data.app_id.clone().unwrap_or_default(), data.title.clone().unwrap_or_default())
     })
+}
+
+/// How long a special workspace's autostart command claims the windows it opens.
+const AUTOSTART_CLAIM: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The process behind a window's client.
+fn client_pid(window: &Window, display: &smithay::reexports::wayland_server::DisplayHandle) -> Option<u32> {
+    let client = window.wl_surface()?.client()?;
+    u32::try_from(client.get_credentials(display).ok()?.pid).ok()
 }
 
 /// Finds the topmost surface of `window` under `pos`, with the window's geometry origin at

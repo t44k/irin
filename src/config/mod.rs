@@ -797,6 +797,8 @@ pub struct SpecialConfig {
     pub name: String,
     /// Command spawned (into this special workspace) when it is shown while empty.
     pub spawn_on_empty: Option<String>,
+    /// Commands started with lebedia whose windows open here, without showing it.
+    pub autostart: Vec<String>,
     /// Fraction of the work area height the workspace covers, anchored at the top.
     pub height: f64,
     pub gaps: Option<f64>,
@@ -814,6 +816,7 @@ impl Default for SpecialConfig {
         SpecialConfig {
             name: action::DEFAULT_SPECIAL.into(),
             spawn_on_empty: None,
+            autostart: Vec::new(),
             height: 1.0,
             gaps: None,
             border: true,

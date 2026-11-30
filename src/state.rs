@@ -218,6 +218,9 @@ pub struct Lebedia {
     pub focus_by_pointer: bool,
     /// Special workspaces waiting for the window their `spawn_on_empty` command opens.
     pub pending_spawn_targets: Vec<(WorkspaceId, std::time::Instant)>,
+    /// Commands a special workspace starts with lebedia (`[[special]] autostart`): their session
+    /// (the spawned shell's pid), the special workspace and when; their windows open there.
+    pub pending_autostart: Vec<(u32, String, std::time::Instant)>,
     pub ipc_subscribers: Vec<std::os::unix::net::UnixStream>,
     pub ipc_last_snapshot: Option<serde_json::Value>,
 }
@@ -532,6 +535,7 @@ impl Lebedia {
             followed_focus: None,
             focus_by_pointer: false,
             pending_spawn_targets: Vec::new(),
+            pending_autostart: Vec::new(),
             ipc_subscribers: Vec::new(),
             ipc_last_snapshot: None,
         };

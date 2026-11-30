@@ -237,6 +237,15 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         for cmd in state.lebedia.config.autostart.clone() {
             spawn::spawn_shell(&state.lebedia, &cmd);
         }
+        // Started into a special workspace (the scratchboard), without showing it.
+        let now = std::time::Instant::now();
+        for special in state.lebedia.config.special.clone() {
+            for cmd in &special.autostart {
+                if let Some(session) = spawn::spawn_shell(&state.lebedia, cmd) {
+                    state.lebedia.pending_autostart.push((session, special.name.clone(), now));
+                }
+            }
+        }
     }
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;

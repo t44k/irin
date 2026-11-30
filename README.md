@@ -29,7 +29,7 @@ still work through the usual protocols.
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, the menu island, the launcher, tab bars and the lock screen | done |
 | Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
 | leblaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
-| Workspaces, the scratchboard and other special workspaces, floating windows, fullscreen, maximize | done |
+| Workspaces, the scratchboard and other special workspaces (with their own `autostart` apps, whose windows open there out of sight), floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
 | Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
