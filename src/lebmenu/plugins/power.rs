@@ -8,7 +8,7 @@ use crate::config::Action;
 use crate::lebmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolSpec, ToolView, WidgetInput, WidgetSpec, WidgetView};
 use crate::power::KeepAwake;
 use crate::services::ServiceCmd;
-use crate::services::state::{ChargeState, duration_label};
+use crate::services::state::{ChargeState, duration_label, short_duration_label};
 use crate::theme::Role;
 use crate::ui::node::{Align, Node, Num, TextStyle, UiEvent};
 
@@ -72,6 +72,8 @@ struct Battery {
     charging: bool,
     /// What it's doing and for how long, when UPower knows.
     detail: Option<String>,
+    /// Seconds until empty while discharging, or until full while charging, when UPower knows.
+    time: Option<u64>,
     rate: Option<f64>,
     health: Option<f64>,
 }
@@ -91,12 +93,17 @@ fn battery(cx: &Cx<'_>) -> Option<Battery> {
             percent: b.percent.round().clamp(0.0, 100.0) as u8,
             charging: matches!(b.state, ChargeState::Charging | ChargeState::Full | ChargeState::NotCharging),
             detail: Some(detail),
+            time: match b.state {
+                ChargeState::Discharging if b.time_to_empty > 0 => Some(b.time_to_empty),
+                ChargeState::Charging if b.time_to_full > 0 => Some(b.time_to_full),
+                _ => None,
+            },
             rate: (b.rate > 0.05).then_some(b.rate),
             health: b.health,
         });
     }
     let b = cx.sysinfo.battery?;
-    Some(Battery { percent: b.percent, charging: b.charging, detail: None, rate: None, health: None })
+    Some(Battery { percent: b.percent, charging: b.charging, detail: None, time: None, rate: None, health: None })
 }
 
 pub struct Power {
@@ -131,7 +138,12 @@ impl Plugin for Power {
             "battery" => {
                 let b = battery(cx)?;
                 let glyphs: &[&str] = if b.charging { &CHARGING } else { &BATTERY };
-                let view = WidgetView::glyph(ramp(glyphs, b.percent)).with_percent(b.percent);
+                let mut view = WidgetView::glyph(ramp(glyphs, b.percent)).with_percent(b.percent);
+                // Charging or discharging, the time until full or empty ("6h", "42m") instead of
+                // the percent, once UPower has worked it out.
+                if let Some(secs) = b.time {
+                    view = WidgetView { reserve: Some("00m".into()), ..view.with_text(short_duration_label(secs)) };
+                }
                 Some(if b.percent <= 15 && !b.charging { view.with_color(Role::Error) } else { view })
             }
             "power-profile" => {

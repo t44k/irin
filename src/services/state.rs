@@ -378,6 +378,14 @@ pub fn duration_label(secs: u64) -> String {
     }
 }
 
+/// "12h" (whole hours, rounded down) or "42m" under an hour, for the menubar.
+pub fn short_duration_label(secs: u64) -> String {
+    match secs / 3600 {
+        0 => format!("{}m", secs / 60),
+        h => format!("{h}h"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +395,10 @@ mod tests {
         assert_eq!(duration_label(45_833), "12 h 43 min");
         assert_eq!(duration_label(3600), "1 h");
         assert_eq!(duration_label(59), "0 min");
+        assert_eq!(short_duration_label(12 * 3600 + 59 * 60), "12h", "hours round down");
+        assert_eq!(short_duration_label(6 * 3600), "6h");
+        assert_eq!(short_duration_label(42 * 60 + 30), "42m");
+        assert_eq!(short_duration_label(59), "0m");
         assert_eq!(ChargeState::from_upower(4), ChargeState::Full);
         let fixture: ServicesState = serde_json::from_str(
             r#"{"battery":{"percent":73,"state":"discharging","time_to_empty":45833,"rate":4.5,"health":98.9},
