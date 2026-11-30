@@ -19,16 +19,39 @@ impl TileId {
     }
 }
 
+/// How far a tile placed on a chosen side of another reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// Halves the tile it's placed beside.
+    Half,
+    /// Goes on the line between that tile and its neighbour on that side, and the three share
+    /// their combined width (or height) equally.
+    Share,
+}
+
+/// Where the next tile goes next to a given one (`place`), instead of the automatic split.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub side: Direction,
+    pub reach: Reach,
+}
+
 pub trait Tiling: std::fmt::Debug {
     fn name(&self) -> &'static str;
     /// Tiles in a stable order (used for cycling).
     fn tiles(&self) -> Vec<TileId>;
     /// Adds `tile`, splitting `near` (usually the focused tile) when given.
-    fn insert(&mut self, tile: TileId, near: Option<TileId>, area: Rect);
+    fn insert(&mut self, tile: TileId, near: Option<TileId>, area: Rect) {
+        self.insert_at(tile, near, area, None);
+    }
+    /// Adds `tile` next to `near` as `place` says, or as `insert` does without one.
+    fn insert_at(&mut self, tile: TileId, near: Option<TileId>, area: Rect, place: Option<Placement>);
     fn remove(&mut self, tile: TileId);
     fn arrange(&self, area: Rect, gap: f64) -> Vec<(TileId, Rect)>;
-    /// Where a tile inserted next to `near` would go.
-    fn predict(&self, near: Option<TileId>, area: Rect, gap: f64) -> Rect;
+    /// Where `insert_at` would put a tile.
+    fn predict_at(&self, near: Option<TileId>, area: Rect, gap: f64, place: Option<Placement>) -> Rect;
+    /// Whether `Reach::Share` toward `side` of `tile` has a neighbour line to go on.
+    fn can_share(&self, tile: TileId, side: Direction) -> bool;
     fn swap(&mut self, a: TileId, b: TileId);
     /// Moves the edge of `tile` facing `dir` by `delta` logical px (positive grows the tile).
     fn resize(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool;
@@ -155,6 +178,37 @@ impl Node {
         }
     }
 
+    /// The child choices (true: `a`) down to the innermost split on that axis that has
+    /// `target` on side `side_a`: the line along that edge of the tile.
+    fn edge_path(&self, target: TileId, horizontal: bool, side_a: bool) -> Option<Vec<bool>> {
+        let Node::Split { horizontal: h, a, b, .. } = self else { return None };
+        let in_a = if a.contains(target) {
+            true
+        } else if b.contains(target) {
+            false
+        } else {
+            return None;
+        };
+        let child = if in_a { a } else { b };
+        if let Some(mut path) = child.edge_path(target, horizontal, side_a) {
+            path.insert(0, in_a);
+            return Some(path);
+        }
+        (*h == horizontal && in_a == side_a).then(Vec::new)
+    }
+
+    /// The node at `path`, and its rect in `area` (no gaps).
+    fn at(&mut self, path: &[bool], area: Rect) -> (&mut Node, Rect) {
+        let mut node = self;
+        let mut rect = area;
+        for &in_a in path {
+            let Node::Split { horizontal, ratio, a, b } = node else { break };
+            let (ra, rb) = split_rect(rect, *horizontal, *ratio, 0.0);
+            (node, rect) = if in_a { (a.as_mut(), ra) } else { (b.as_mut(), rb) };
+        }
+        (node, rect)
+    }
+
     /// Which child of this split is a gap: `Some(true)` for `a`.
     fn gap_side(&self) -> Option<bool> {
         match self {
@@ -245,7 +299,7 @@ impl Tiling for Dwindle {
         out
     }
 
-    fn insert(&mut self, tile: TileId, near: Option<TileId>, area: Rect) {
+    fn insert_at(&mut self, tile: TileId, near: Option<TileId>, area: Rect, place: Option<Placement>) {
         let Some(root) = &mut self.root else {
             self.root = Some(Node::Leaf(tile));
             return;
@@ -256,8 +310,14 @@ impl Tiling for Dwindle {
             leaves.last().copied()
         });
         let Some(target) = target else { return };
-        if root.fill_gap_beside(target, tile) {
-            return;
+        match place {
+            Some(Placement { side, reach: Reach::Share }) if share(root, target, tile, side, area) => return,
+            Some(Placement { side, .. }) => {
+                root.replace_leaf(target, &mut |old| half(old, tile, side));
+                return;
+            }
+            None if root.fill_gap_beside(target, tile) => return,
+            None => (),
         }
         let mut rects = Vec::new();
         root.arrange(area, 0.0, &mut rects);
@@ -285,11 +345,16 @@ impl Tiling for Dwindle {
         out
     }
 
-    fn predict(&self, near: Option<TileId>, area: Rect, gap: f64) -> Rect {
-        // Exactly what `insert` would do, on a copy.
+    fn predict_at(&self, near: Option<TileId>, area: Rect, gap: f64, place: Option<Placement>) -> Rect {
+        // Exactly what `insert_at` would do, on a copy.
         let mut probe = self.clone();
-        probe.insert(PROBE, near, area);
+        probe.insert_at(PROBE, near, area, place);
         probe.arrange(area, gap).into_iter().find(|(id, _)| *id == PROBE).map_or(area, |(_, r)| r)
+    }
+
+    fn can_share(&self, tile: TileId, side: Direction) -> bool {
+        let (horizontal, side_a) = line_of(side);
+        self.root.as_ref().is_some_and(|root| root.edge_path(tile, horizontal, side_a).is_some())
     }
 
     fn swap(&mut self, a: TileId, b: TileId) {
@@ -383,6 +448,64 @@ impl Tiling for Dwindle {
         });
         changed
     }
+}
+
+/// The axis of a split line on `side` of a tile, and whether the tile is in the split's first
+/// child (it is for a line on its right or bottom).
+fn line_of(side: Direction) -> (bool, bool) {
+    (matches!(side, Direction::Left | Direction::Right), matches!(side, Direction::Right | Direction::Down))
+}
+
+/// `old` halved, with `tile` on `side` of it.
+fn half(old: TileId, tile: TileId, side: Direction) -> Node {
+    let (horizontal, old_first) = line_of(side);
+    let (a, b) = if old_first { (old, tile) } else { (tile, old) };
+    Node::Split { horizontal, ratio: 0.5, a: Box::new(Node::Leaf(a)), b: Box::new(Node::Leaf(b)) }
+}
+
+/// Puts `tile` on the line along `side` of `target`, the three of them (with the neighbour
+/// across the line) sharing their combined extent equally. False when there's no such line.
+fn share(root: &mut Node, target: TileId, tile: TileId, side: Direction, area: Rect) -> bool {
+    let (horizontal, target_in_a) = line_of(side);
+    let Some(path) = root.edge_path(target, horizontal, target_in_a) else { return false };
+    let mut rects = Vec::new();
+    root.arrange(area, 0.0, &mut rects);
+    let Some(&(_, t_rect)) = rects.iter().find(|(id, _)| *id == target) else { return false };
+    let extent = |r: &Rect| if horizontal { r.size.w } else { r.size.h };
+    let (node, rect) = root.at(&path, area);
+    let Node::Split { ratio, a, b, .. } = node else { return false };
+    let (ra, rb) = split_rect(rect, horizontal, *ratio, 0.0);
+    // The neighbour: the tile across the line among the other side's (a gap counts whole).
+    let (other, other_rect) = if target_in_a { (b.as_ref(), rb) } else { (a.as_ref(), ra) };
+    let mut across = Vec::new();
+    other.arrange(other_rect, 0.0, &mut across);
+    across.push((target, t_rect));
+    let n_w = neighbor(&across, target, side)
+        .and_then(|n| across.iter().find(|(id, _)| *id == n))
+        .map_or(extent(&other_rect), |(_, r)| extent(r));
+    let t_w = extent(&t_rect);
+    let third = (n_w + t_w) / 3.0;
+    let e = extent(&rect);
+    if e <= 0.0 {
+        return false;
+    }
+    // Each side changes by what its tile at the line changes by (exactly, when that side is one
+    // column; spread over its columns otherwise).
+    let (line_a, line_b) = if target_in_a { (t_w, n_w) } else { (n_w, t_w) };
+    let wa = extent(&ra) - line_a + third;
+    let wb = extent(&rb) - line_b + third;
+    let (a_old, b_old) = (std::mem::replace(a.as_mut(), Node::Gap), std::mem::replace(b.as_mut(), Node::Gap));
+    let new = Box::new(Node::Leaf(tile));
+    *node = if target_in_a {
+        // [A | new] | B
+        let inner = Node::Split { horizontal, ratio: wa / (wa + third), a: Box::new(a_old), b: new };
+        Node::Split { horizontal, ratio: (wa + third) / e, a: Box::new(inner), b: Box::new(b_old) }
+    } else {
+        // A | [new | B]
+        let inner = Node::Split { horizontal, ratio: third / (third + wb), a: new, b: Box::new(b_old) };
+        Node::Split { horizontal, ratio: wa / e, a: Box::new(a_old), b: Box::new(inner) }
+    };
+    true
 }
 
 /// The tile (or window) in direction `dir` from `from`: the nearest one past that edge,
@@ -506,7 +629,7 @@ mod tests {
         let mut d = Dwindle::default();
         let (a, b) = (TileId(1), TileId(2));
         d.insert(a, None, area());
-        let predicted = d.predict(Some(a), area(), 8.0);
+        let predicted = d.predict_at(Some(a), area(), 8.0, None);
         d.insert(b, Some(a), area());
         assert_eq!(rect_of(&d.arrange(area(), 8.0), b), predicted);
     }
@@ -598,7 +721,7 @@ mod tests {
         assert_eq!(d.arrange(area(), 0.0), vec![(b, area())]);
         d.remove(b);
         assert!(d.tiles().is_empty());
-        assert_eq!(d.predict(None, area(), 8.0), area());
+        assert_eq!(d.predict_at(None, area(), 8.0, None), area());
     }
 
     #[test]
@@ -607,7 +730,7 @@ mod tests {
         let (a, c) = (TileId(1), TileId(3));
         d.insert(a, None, area());
         assert!(d.open_gap(a, Direction::Left, 600.0, area()));
-        let predicted = d.predict(Some(a), area(), 8.0);
+        let predicted = d.predict_at(Some(a), area(), 8.0, None);
         d.insert(c, Some(a), area());
         let rects = d.arrange(area(), 8.0);
         assert_eq!(rect_of(&rects, c), predicted);
@@ -623,9 +746,94 @@ mod tests {
         let ids: Vec<TileId> = (1..=5).map(TileId).collect();
         d.insert(ids[0], None, square);
         for w in ids.windows(2) {
-            let predicted = d.predict(Some(w[0]), square, 10.0);
+            let predicted = d.predict_at(Some(w[0]), square, 10.0, None);
             d.insert(w[1], Some(w[0]), square);
             assert_eq!(rect_of(&d.arrange(square, 10.0), w[1]), predicted);
+        }
+    }
+
+    fn place(side: Direction, reach: Reach) -> Option<Placement> {
+        Some(Placement { side, reach })
+    }
+
+    #[test]
+    fn half_goes_on_the_chosen_side() {
+        for (side, expect) in [
+            (Direction::Left, rect(0.0, 0.0, 800.0, 1000.0)),
+            (Direction::Right, rect(800.0, 0.0, 800.0, 1000.0)),
+            (Direction::Up, rect(0.0, 0.0, 1600.0, 500.0)),
+            (Direction::Down, rect(0.0, 500.0, 1600.0, 500.0)),
+        ] {
+            let mut d = Dwindle::default();
+            let (a, b) = (TileId(1), TileId(2));
+            d.insert(a, None, area());
+            let p = place(side, Reach::Half);
+            assert_eq!(d.predict_at(Some(a), area(), 0.0, p), expect, "{side:?}");
+            d.insert_at(b, Some(a), area(), p);
+            assert_eq!(rect_of(&d.arrange(area(), 0.0), b), expect, "{side:?}");
+        }
+    }
+
+    #[test]
+    fn share_takes_an_equal_third_with_the_neighbour() {
+        let (a, b, n) = (TileId(1), TileId(2), TileId(3));
+        let two = || {
+            let mut d = Dwindle::default();
+            d.insert(a, None, area());
+            d.insert(b, Some(a), area());
+            d
+        };
+        // A | B, B focused, to its left: A | new | B in thirds.
+        let mut d = two();
+        assert!(d.can_share(b, Direction::Left));
+        assert!(!d.can_share(b, Direction::Right), "B is at the edge");
+        assert!(!d.can_share(b, Direction::Up));
+        let p = place(Direction::Left, Reach::Share);
+        let predicted = d.predict_at(Some(b), area(), 8.0, p);
+        d.insert_at(n, Some(b), area(), p);
+        let rects = d.arrange(area(), 0.0);
+        let third = 1600.0 / 3.0;
+        assert!((rect_of(&rects, a).size.w - third).abs() < 1.0);
+        assert!((rect_of(&rects, n).loc.x - third).abs() < 1.0);
+        assert!((rect_of(&rects, n).size.w - third).abs() < 1.0);
+        assert!((rect_of(&rects, b).size.w - third).abs() < 1.0);
+        assert_eq!(rect_of(&d.arrange(area(), 8.0), n), predicted);
+        // Mirrored: A focused, to its right.
+        let mut d = two();
+        d.insert_at(n, Some(a), area(), place(Direction::Right, Reach::Share));
+        let rects = d.arrange(area(), 0.0);
+        assert!((rect_of(&rects, n).loc.x - third).abs() < 1.0);
+        assert!((rect_of(&rects, b).loc.x - 2.0 * third).abs() < 1.0);
+        // Unequal: 1200 | 400 shares 1600 as thirds too.
+        let mut d = two();
+        d.resize(a, Direction::Right, 400.0, area());
+        d.insert_at(n, Some(b), area(), place(Direction::Left, Reach::Share));
+        let rects = d.arrange(area(), 0.0);
+        for id in [a, n, b] {
+            assert!((rect_of(&rects, id).size.w - third).abs() < 1.0, "{id:?}");
+        }
+        // Nothing to share with: halves instead.
+        let mut d = Dwindle::default();
+        d.insert(a, None, area());
+        assert!(!d.can_share(a, Direction::Left));
+        d.insert_at(n, Some(a), area(), place(Direction::Left, Reach::Share));
+        assert_eq!(rect_of(&d.arrange(area(), 0.0), n), rect(0.0, 0.0, 800.0, 1000.0));
+    }
+
+    #[test]
+    fn share_spans_the_line_and_keeps_far_columns() {
+        // A | B | C (C split from B): sharing left of C only changes B and C.
+        let (a, b, c, n) = (TileId(1), TileId(2), TileId(3), TileId(4));
+        let mut d = Dwindle::default();
+        d.insert(a, None, area());
+        d.insert(b, Some(a), area());
+        // b is 800x1000: force a side-by-side split of it.
+        d.insert_at(c, Some(b), area(), place(Direction::Right, Reach::Half));
+        d.insert_at(n, Some(c), area(), place(Direction::Left, Reach::Share));
+        let rects = d.arrange(area(), 0.0);
+        assert_eq!(rect_of(&rects, a).size.w, 800.0);
+        for id in [b, n, c] {
+            assert!((rect_of(&rects, id).size.w - 800.0 / 3.0).abs() < 1.0, "{id:?}");
         }
     }
 

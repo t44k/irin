@@ -299,14 +299,19 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Ctrl+Up" = { action = "resize up", repeat = true }
 "Mod+Ctrl+Down" = { action = "resize down", repeat = true }
 "Mod+J" = "toggle-split"
+# Where the next window opens next to the focused tile: on that side, halving it; the same
+# arrow again shares the space with the neighbour that way. Mod+Alt+BackSpace: automatic.
+"Mod+Alt+Left" = "place left"
+"Mod+Alt+Right" = "place right"
+"Mod+Alt+Up" = "place up"
+"Mod+Alt+Down" = "place down"
+"Mod+Alt+BackSpace" = "place clear"
 
 # Tab groups: group or ungroup, pop a tab out, switch tabs, join a neighbour.
 "Mod+G" = "group toggle"
 "Mod+Ctrl+G" = "group pop"
 "Mod+Tab" = "group next"
 "Mod+Shift+Tab" = "group prev"
-"Mod+Alt+Right" = "group next"
-"Mod+Alt+Left" = "group prev"
 "Mod+Alt+Shift+Left" = "group add left"
 "Mod+Alt+Shift+Right" = "group add right"
 "Mod+Alt+Shift+Up" = "group add up"

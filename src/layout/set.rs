@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::tiling::{Rect, TileId, Tiling, new_tiling, neighbor};
+use super::tiling::{Placement, Rect, TileId, Tiling, new_tiling, neighbor};
 use crate::config::action::Direction;
 use crate::wm::WindowId;
 
@@ -24,9 +24,15 @@ pub struct Tile {
     pub windows: Vec<WindowId>,
     pub active: usize,
     pub grouped: bool,
+    /// Where the next window added next to this tile goes (`place`); used up by it.
+    pub place: Option<Placement>,
 }
 
 impl Tile {
+    pub fn new(id: TileId, window: WindowId) -> Tile {
+        Tile { id, windows: vec![window], active: 0, grouped: false, place: None }
+    }
+
     pub fn active_window(&self) -> Option<WindowId> {
         self.windows.get(self.active).copied()
     }
@@ -96,11 +102,14 @@ impl Set {
         self.tiling.tiles().into_iter().filter_map(|id| self.tile(id)).collect()
     }
 
-    /// Adds a window as a new tile next to the focused one, or as a tab of the focused tile when
-    /// that tile is a group and `join_groups` is set.
+    /// Adds a window as a new tile next to the focused one (where its `place` says, using it
+    /// up), or as a tab of the focused tile when that tile is a group, `join_groups` is set and
+    /// no place was chosen.
     pub fn add_tiled(&mut self, window: WindowId, area: Rect, join_groups: bool) -> TileId {
         let focused = self.focused_tile();
-        if join_groups
+        let place = focused.and_then(|id| self.tile_mut(id)).and_then(|t| t.place.take());
+        if place.is_none()
+            && join_groups
             && let Some(tile) = focused.and_then(|id| self.tile_mut(id))
             && tile.grouped
         {
@@ -109,9 +118,24 @@ impl Set {
             return tile.id;
         }
         let id = TileId::new();
-        self.tiling.insert(id, focused, area);
-        self.tiles.push(Tile { id, windows: vec![window], active: 0, grouped: false });
+        self.tiling.insert_at(id, focused, area, place);
+        self.tiles.push(Tile::new(id, window));
         id
+    }
+
+    /// The rect a window added with `add_tiled` would get (for a tab: its tile's).
+    pub fn predict_new(&self, area: Rect, gap: f64, join_groups: bool) -> Rect {
+        let focused = self.focused_tile();
+        let tile = focused.and_then(|id| self.tile(id));
+        let place = tile.and_then(|t| t.place);
+        if place.is_none()
+            && join_groups
+            && tile.is_some_and(|t| t.grouped)
+            && let Some((_, rect)) = self.tiling.arrange(area, gap).into_iter().find(|(id, _)| Some(*id) == focused)
+        {
+            return rect;
+        }
+        self.tiling.predict_at(focused, area, gap, place)
     }
 
     pub fn add_floating(&mut self, window: WindowId) {
@@ -208,7 +232,7 @@ impl Set {
         for w in rest {
             let new = TileId::new();
             self.tiling.insert(new, Some(near), area);
-            self.tiles.push(Tile { id: new, windows: vec![w], active: 0, grouped: false });
+            self.tiles.push(Tile::new(new, w));
             near = new;
         }
         true
@@ -242,7 +266,7 @@ impl Set {
         tile.active = tile.active.min(tile.windows.len() - 1);
         let new = TileId::new();
         self.tiling.insert(new, Some(from), area);
-        self.tiles.push(Tile { id: new, windows: vec![window], active: 0, grouped: false });
+        self.tiles.push(Tile::new(new, window));
         self.focus = Some(window);
         true
     }

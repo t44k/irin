@@ -539,7 +539,7 @@ impl Lebedia {
             (Some(_), false, false) => self.workspace(target.workspace).map(|ws| {
                 let stage = self.tiling_rect(target.workspace);
                 let set = if target.new_set { ws.strip.sets.last().unwrap_or(ws.set()) } else { ws.set() };
-                let rect = set.tiling.predict(set.focused_tile(), stage, self.config.layout.gaps_in);
+                let rect = set.predict_new(stage, self.config.layout.gaps_in, self.config.layout.groups.join);
                 Size::from((rect.size.w.round() as i32, rect.size.h.round() as i32))
             }),
             (None, _, _) => None,

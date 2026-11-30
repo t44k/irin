@@ -64,7 +64,9 @@ Actions:
   stage's edge the one behind it; a tile with no other tile in its row or column shrinks and
   leaves empty space, which the next window opened beside it fills, and which a window pinned
   from there leaves free in every set; a floating window's edges move within the work area),
-  `toggle-split`, `layout <name>`.
+  `toggle-split`, `layout <name>`, `place <dir|clear>` (where the next window opens next to
+  the focused tile: on that side, halving it; the same side again toggles to sharing the
+  space equally with the neighbour that way; `clear` goes back to the automatic split).
 - **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
 - **Shell:** `launcher [toggle|open|close|type <text>]`, `menu [toggle|open|close] [page]`
   (pages: home, power, wifi, bluetooth, media, weather, settings, external plugin ids),
@@ -88,7 +90,8 @@ The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the control
 Mod+Shift+J back to the last set, Mod+1–9 stage a set (Shift moves the window there, Alt moves
 and follows), Mod+N moves the window to a new set, Mod+Left/Right focus and Mod+Shift+arrows
 swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G groups and Mod+Ctrl+G pops a
-tab, Mod+Tab or Mod+Alt+Left/Right switch tabs, Mod+P pins the window to every set,
+tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next window opens (Mod+Alt+BackSpace
+back to automatic), Mod+P pins the window to every set,
 Mod+Ctrl+1–9 switch workspaces, and the media keys change volume and brightness and control the
 playing media player.
 

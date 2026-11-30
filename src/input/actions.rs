@@ -49,6 +49,7 @@ impl State {
             Action::ToggleSplit => lb.toggle_split(),
             Action::Layout(name) => lb.set_layout(&name),
             Action::Group(cmd) => lb.group_cmd(cmd),
+            Action::Place(cmd) => lb.place_cmd(cmd),
             Action::MoveToSet { target, silent } => lb.move_to_set(target, silent),
             Action::SetMove(dir) => lb.set_move(dir),
             Action::Workspace(target) => lb.workspace_action(&target),

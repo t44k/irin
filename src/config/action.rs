@@ -88,6 +88,15 @@ pub enum GroupCmd {
     Add(Direction),
 }
 
+/// What `place …` does: chooses where the next window opens next to the focused tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceCmd {
+    /// On that side: halving the tile, or (asked again) sharing with the neighbour that way.
+    Side(Direction),
+    /// Back to the automatic split.
+    Clear,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetTarget {
     /// 1-based position in the strip; past the end means the empty set.
@@ -186,6 +195,8 @@ pub enum Action {
     ToggleSplit,
     Layout(String),
     Group(GroupCmd),
+    /// `place <dir>|clear`: where the next window opens next to the focused tile.
+    Place(PlaceCmd),
     MoveToSet { target: SetTarget, silent: bool },
     /// Moves the staged set up or down in the strip.
     SetMove(Direction),
@@ -317,6 +328,15 @@ impl Action {
                 "add" => GroupCmd::Add(Direction::parse(need(1)?)?),
                 other => bail!("unknown group command `{other}` (toggle, pop, next, prev, add <dir>)"),
             }),
+            "place" => {
+                if args.len() > 1 {
+                    bail!("`place` takes one argument");
+                }
+                Action::Place(match need(0)? {
+                    "clear" | "auto" => PlaceCmd::Clear,
+                    dir => PlaceCmd::Side(Direction::parse(dir)?),
+                })
+            }
             "move-to-set" => {
                 let target = match need(0)? {
                     "next" => SetTarget::Next,
@@ -599,6 +619,11 @@ mod tests {
             Action::MoveToSet { target: SetTarget::Index(3), silent: false }
         );
         assert_eq!(Action::parse("group add left").unwrap(), Action::Group(GroupCmd::Add(Direction::Left)));
+        assert_eq!(Action::parse("place up").unwrap(), Action::Place(PlaceCmd::Side(Direction::Up)));
+        assert_eq!(Action::parse("place clear").unwrap(), Action::Place(PlaceCmd::Clear));
+        assert!(Action::parse("place").is_err());
+        assert!(Action::parse("place sideways").is_err());
+        assert!(Action::parse("place left right").is_err());
         assert_eq!(Action::parse("resize right").unwrap(), Action::Resize { dir: Direction::Right, px: 40 });
         assert_eq!(Action::parse("resize up 80").unwrap(), Action::Resize { dir: Direction::Up, px: 80 });
         assert_eq!(Action::parse("set-move down").unwrap(), Action::SetMove(Direction::Down));

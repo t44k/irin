@@ -2,10 +2,10 @@
 
 use super::ops::remembered_focus;
 use super::{FocusTarget, WindowId, WorkspaceId};
-use crate::config::action::{Direction, GroupCmd, SetTarget, StageCmd};
+use crate::config::action::{Direction, GroupCmd, PlaceCmd, SetTarget, StageCmd};
 use crate::layout::pin;
 use crate::layout::set::Tile;
-use crate::layout::tiling::{Rect, neighbor, new_tiling};
+use crate::layout::tiling::{Placement, Reach, Rect, neighbor, new_tiling};
 use crate::state::Lebedia;
 
 impl Lebedia {
@@ -244,6 +244,40 @@ impl Lebedia {
         let Some(tile) = set.tile_of(id) else { return };
         if set.tiling.toggle_split(tile) {
             self.arrange_workspace(ws);
+        }
+    }
+
+    /// `place`: where the next window opens next to the staged set's focused tile (the one it
+    /// would split). Another side halves the tile on that side; the same side again toggles to
+    /// sharing with the neighbour that way, when there is one, and back.
+    pub fn place_cmd(&mut self, cmd: PlaceCmd) {
+        let Some(ws) = self.action_workspace() else { return };
+        let Some(workspace) = self.workspace_mut(ws) else { return };
+        let set = workspace.set_mut();
+        let Some(id) = set.focused_tile() else { return };
+        let place = match cmd {
+            PlaceCmd::Clear => None,
+            PlaceCmd::Side(side) => {
+                let current = set.tile(id).and_then(|t| t.place);
+                let reach = match current {
+                    Some(Placement { side: s, reach: Reach::Half }) if s == side && set.tiling.can_share(id, side) => {
+                        Reach::Share
+                    }
+                    _ => Reach::Half,
+                };
+                Some(Placement { side, reach })
+            }
+        };
+        if let Some(tile) = set.tile_mut(id) {
+            tile.place = place;
+        }
+        self.placement_changed(ws);
+    }
+
+    /// A tile's `place` changed: the indicator shows the new spot.
+    fn placement_changed(&mut self, ws: WorkspaceId) {
+        if let Some(output) = self.showing_output(ws) {
+            self.queue_redraw(&output);
         }
     }
 
