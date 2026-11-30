@@ -58,6 +58,12 @@ render_elements! {
     Backdrop = backdrop::BackdropElement,
 }
 
+/// How much more detailed than a strip slot a preview's offscreen copy is (its mipmaps filter
+/// the rest).
+const PREVIEW_DETAIL: f64 = 2.0;
+/// How many times less often the preview of a window that's live on the stage is refreshed.
+const LIVE_PREVIEW_SLOWER: u32 = 3;
+
 /// Render state that outlives a frame: cached border elements (stable ids keep damage
 /// tracking precise) and per-output thumbnail refresh timers.
 #[derive(Default)]
@@ -923,12 +929,14 @@ impl Lebedia {
         )));
     }
 
-    /// Refreshes the offscreen copies behind visible thumbnails.
+    /// Refreshes the offscreen copies behind visible thumbnails: about as detailed as a strip slot
+    /// shows them, at full size only for windows morphing between strip and stage.
     fn update_thumbnails(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64) {
         let fps = self.config.layout.stage.thumbnail_fps.max(1);
         let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
         let now: Duration = self.clock.now().into();
-        let mut wanted = Vec::new();
+        // (window, scale of its copy, live on the stage)
+        let mut wanted: Vec<(WindowId, f64, bool)> = Vec::new();
         let mut slides = self.visible_workspaces_on(output);
         if let Some(slide) = self.animations.workspace_slide(output) {
             slides.push(slide.from);
@@ -939,22 +947,36 @@ impl Lebedia {
         }
         for ws in slides {
             let Some(workspace) = self.workspace(ws) else { continue };
+            // A maximized or fullscreen window covers the strip: no previews to draw.
+            let set = workspace.set();
+            let strip_shown = !workspace.slots.is_empty() && set.fullscreen.or(set.maximized).is_none();
+            // A preview is at most a slot wide; its copy twice that, for the mipmaps to filter.
+            let preview = workspace
+                .slots
+                .first()
+                .map_or(1.0, |s| (PREVIEW_DETAIL * s.slot.size.w / workspace.stage.size.w.max(1.0)).min(1.0));
             for p in &workspace.placements {
-                if p.strip().is_some() || self.animations.is_moving(p.id) {
-                    wanted.push(p.id);
+                if self.animations.is_moving(p.id) {
+                    wanted.push((p.id, scale, p.is_live()));
+                } else if strip_shown && p.strip().is_some() {
+                    wanted.push((p.id, scale * preview, p.is_live()));
                 }
             }
-            if !workspace.slots.is_empty() {
-                wanted.extend(workspace.pinned_tiles.iter().map(|p| p.id));
+            if strip_shown {
+                wanted.extend(workspace.pinned_tiles.iter().map(|p| (p.id, scale * preview, true)));
             }
         }
 
         let mut retry_in: Option<Duration> = None;
-        for id in wanted {
+        for (id, scale, live) in wanted {
+            // A window shown live next to its preview updates that preview less often.
+            let interval = if live { interval * LIVE_PREVIEW_SLOWER } else { interval };
             let Some(mapped) = self.window_mut(id) else { continue };
             let due = match &mapped.thumbnail {
                 None => true,
-                Some(t) if t.commits == mapped.commits && (t.scale - scale).abs() < 1e-6 => false,
+                // Another size (a morph starting or ending): now.
+                Some(t) if (t.scale - scale).abs() > 1e-6 => true,
+                Some(t) if t.commits == mapped.commits => false,
                 Some(t) => {
                     let since = now.saturating_sub(t.rendered_at);
                     if since >= interval {
