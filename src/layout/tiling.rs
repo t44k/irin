@@ -508,6 +508,22 @@ fn share(root: &mut Node, target: TileId, tile: TileId, side: Direction, area: R
     true
 }
 
+/// The tile one enters a set at, coming from above (`from_top`) or below: among those at the top
+/// (or bottom) edge, the one nearest to `near_x` horizontally (or the leftmost).
+pub fn edge_tile<T: Copy>(rects: &[(T, Rect)], from_top: bool, near_x: Option<f64>) -> Option<T> {
+    let edge = |r: &Rect| if from_top { r.loc.y } else { -(r.loc.y + r.size.h) };
+    let best = rects.iter().map(|(_, r)| edge(r)).min_by(f64::total_cmp)?;
+    let distance = |r: &Rect| match near_x {
+        Some(x) => (r.loc.x + r.size.w / 2.0 - x).abs(),
+        None => r.loc.x,
+    };
+    rects
+        .iter()
+        .filter(|(_, r)| edge(r) <= best + 1.0)
+        .min_by(|a, b| distance(&a.1).total_cmp(&distance(&b.1)))
+        .map(|(id, _)| *id)
+}
+
 /// The tile (or window) in direction `dir` from `from`: the nearest one past that edge,
 /// preferring ones that overlap on the other axis.
 pub fn neighbor<T: Copy + PartialEq>(rects: &[(T, Rect)], from: T, dir: Direction) -> Option<T> {
@@ -835,6 +851,21 @@ mod tests {
         for id in [b, n, c] {
             assert!((rect_of(&rects, id).size.w - 800.0 / 3.0).abs() < 1.0, "{id:?}");
         }
+    }
+
+    #[test]
+    fn sets_are_entered_at_the_edge_nearest_where_focus_was() {
+        // a | b over c (full width): a and b at the top, c at the bottom.
+        let rects = [
+            (1, rect(0.0, 0.0, 800.0, 500.0)),
+            (2, rect(800.0, 0.0, 800.0, 500.0)),
+            (3, rect(0.0, 500.0, 1600.0, 500.0)),
+        ];
+        assert_eq!(edge_tile(&rects, true, Some(1200.0)), Some(2));
+        assert_eq!(edge_tile(&rects, true, Some(100.0)), Some(1));
+        assert_eq!(edge_tile(&rects, true, None), Some(1));
+        assert_eq!(edge_tile(&rects, false, Some(1200.0)), Some(3));
+        assert_eq!(edge_tile::<u8>(&[], true, None), None);
     }
 
     #[test]

@@ -251,9 +251,10 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Print" = 'spawn grim -g "$(slurp)" - | wl-copy'
 "Shift+Print" = "spawn grim - | wl-copy"
 
-# The strip: walk it, jump back to the last set, reorder it, start a new set.
-"Mod+Up" = "stage cycle-prev"
-"Mod+Down" = "stage cycle-next"
+# The strip: walk it (the tiles of a set, then on to the set above or below), jump back to
+# the last set, reorder it, start a new set.
+"Mod+Up" = "focus-or-set up"
+"Mod+Down" = "focus-or-set down"
 "Mod+Shift+J" = "stage toggle-last"
 "Mod+Ctrl+Shift+Up" = "set-move up"
 "Mod+Ctrl+Shift+Down" = "set-move down"

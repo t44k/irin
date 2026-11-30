@@ -60,7 +60,8 @@ Actions:
 - **Sets:** `stage <cycle-next|cycle-prev|toggle-last|select N>` (N past the end picks the empty
   set), `move-to-set <N|next|prev|new> [silent]`, `set-move <up|down>`.
 - **Tiles of the staged set:** `focus <dir|next|prev>` (past the edge, focus moves to the next
-  output), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
+  output), `focus-or-set <up|down>` (past the edge, the set above or below, entered at the
+  tile nearest that edge), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
   stage's edge the one behind it; a tile with no other tile in its row or column shrinks and
   leaves empty space, which the next window opened beside it fills, and which a window pinned
   from there leaves free in every set; a floating window's edges move within the work area),
@@ -87,7 +88,8 @@ Actions:
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
 The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the control center
-(Mod+Alt+C its home page, Mod+Z settings), Mod+Up/Down walk the strip,
+(Mod+Alt+C its home page, Mod+Z settings), Mod+Up/Down walk the tiles and on through the strip's
+sets,
 Mod+Shift+J back to the last set, Mod+1–9 stage a set (Shift moves the window there, Alt moves
 and follows), Mod+N moves the window to a new set, Mod+Left/Right focus and Mod+Shift+arrows
 swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G groups and Mod+Ctrl+G pops a

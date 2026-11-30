@@ -191,6 +191,8 @@ pub enum Action {
     Quit,
     Reload,
     Focus(Direction),
+    /// `focus-or-set up|down`: the tile that way, or past the set's edge the set that way.
+    FocusOrSet(Direction),
     FocusNext,
     FocusPrev,
     Move(Direction),
@@ -302,6 +304,10 @@ impl Action {
                 "next" => Action::FocusNext,
                 "prev" | "previous" => Action::FocusPrev,
                 dir => Action::Focus(Direction::parse(dir)?),
+            },
+            "focus-or-set" => match Direction::parse(need(0)?)? {
+                dir @ (Direction::Up | Direction::Down) => Action::FocusOrSet(dir),
+                _ => bail!("`focus-or-set` goes up or down (the strip's sets are stacked)"),
             },
             "move" => Action::Move(Direction::parse(need(0)?)?),
             "resize" => {
@@ -627,6 +633,8 @@ mod tests {
         assert_eq!(Action::parse("place up").unwrap(), Action::Place(PlaceCmd::Side(Direction::Up)));
         assert_eq!(Action::parse("place clear").unwrap(), Action::Place(PlaceCmd::Clear));
         assert_eq!(Action::parse("place show").unwrap(), Action::Place(PlaceCmd::Show));
+        assert_eq!(Action::parse("focus-or-set down").unwrap(), Action::FocusOrSet(Direction::Down));
+        assert!(Action::parse("focus-or-set left").is_err());
         assert!(Action::parse("place").is_err());
         assert!(Action::parse("place sideways").is_err());
         assert!(Action::parse("place left right").is_err());

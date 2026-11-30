@@ -5,7 +5,7 @@ use super::{FocusTarget, WindowId, WorkspaceId};
 use crate::config::action::{Direction, GroupCmd, PlaceCmd, SetTarget, StageCmd};
 use crate::layout::pin;
 use crate::layout::set::Tile;
-use crate::layout::tiling::{Placement, Reach, Rect, neighbor, new_tiling};
+use crate::layout::tiling::{Placement, Reach, Rect, edge_tile, neighbor, new_tiling};
 use crate::state::Lebedia;
 
 impl Lebedia {
@@ -88,6 +88,30 @@ impl Lebedia {
             }
             None => false,
         }
+    }
+
+    /// Focuses the tile above or below (`focus_dir`); past the set's edge, stages the set above or
+    /// below (as `stage cycle-prev|next`) and focuses its tile at the edge it was entered from,
+    /// nearest to where the focus was, so walking on visits every tile of every set.
+    pub fn focus_or_set(&mut self, dir: Direction) {
+        if self.focus_dir(dir) {
+            return;
+        }
+        let Some(ws) = self.action_workspace() else { return };
+        let near_x = self.focused_window().and_then(|id| self.placement(id)).map(|p| p.rect.loc.x + p.rect.size.w / 2.0);
+        let down = dir == Direction::Down;
+        let gap = self.config.layout.gaps_in;
+        let Some(workspace) = self.workspace_mut(ws) else { return };
+        if !workspace.strip.cycle(down) {
+            return;
+        }
+        let area = workspace.tiling_area;
+        let set = workspace.set_mut();
+        let rects = set.tiling.arrange(area, gap);
+        if let Some(id) = edge_tile(&rects, down, near_x).and_then(|t| set.tile(t)).and_then(Tile::active_window) {
+            set.focus = Some(id);
+        }
+        self.after_set_change(ws);
     }
 
     /// Cycles focus through the staged set: tiles in order, pinned tiles, then floating windows.
