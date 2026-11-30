@@ -2,10 +2,11 @@
 //! for the signal when the kernel has no /proc/net/wireless). Everything is read on a worker
 //! thread, so a slow battery or `iw` read never stalls the compositor.
 
+use std::collections::VecDeque;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::calloop::channel;
@@ -55,6 +56,114 @@ pub struct SysInfo {
     pub swap: Option<(u64, u64)>,
     /// The CPU package temperature in °C.
     pub temperature: Option<f64>,
+    /// GPU load over the last sampling interval, 0..=1, from the driver's idle counters.
+    pub gpu: Option<f64>,
+    /// The last few minutes of loads, for the system page's graphs.
+    pub history: History,
+}
+
+/// Samples kept for the graphs: three minutes at one every two seconds.
+pub const HISTORY: usize = 90;
+
+/// Recent loads, 0..=1, oldest first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct History {
+    pub cpu: VecDeque<f32>,
+    pub gpu: VecDeque<f32>,
+    pub memory: VecDeque<f32>,
+}
+
+impl History {
+    fn push(list: &mut VecDeque<f32>, value: Option<f64>) {
+        if let Some(value) = value {
+            if list.len() == HISTORY {
+                list.pop_front();
+            }
+            list.push_back(value.clamp(0.0, 1.0) as f32);
+        }
+    }
+
+    fn record(&mut self, info: &SysInfo) {
+        Self::push(&mut self.cpu, info.cpu);
+        Self::push(&mut self.gpu, info.gpu);
+        Self::push(&mut self.memory, info.memory.filter(|(_, total)| *total > 0).map(|(used, total)| used as f64 / total as f64));
+    }
+}
+
+/// Where the GPU says how busy it is.
+#[derive(Debug, Clone, PartialEq)]
+enum GpuSource {
+    /// A counter of milliseconds spent idle: xe's render GT `gtidle/idle_residency_ms`, i915's
+    /// `rc6_residency_ms`.
+    IdleMs(PathBuf),
+    /// amdgpu's `gpu_busy_percent`.
+    BusyPercent(PathBuf),
+}
+
+/// The first GPU under `root` (`/sys/class/drm`) that tells its load.
+fn find_gpu(root: &Path) -> Option<GpuSource> {
+    let mut cards: Vec<PathBuf> = fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("card") && !n.contains('-')))
+        .collect();
+    cards.sort();
+    for card in cards {
+        let busy = card.join("device/gpu_busy_percent");
+        if busy.is_file() {
+            return Some(GpuSource::BusyPercent(busy));
+        }
+        // xe: the render/compute GT (named "gt0-rc"); the media GT idles through video.
+        let gts = fs::read_dir(card.join("device")).into_iter().flatten().flatten().map(|e| e.path());
+        let tiles = gts.filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("tile")));
+        for tile in tiles {
+            let mut gts: Vec<PathBuf> = fs::read_dir(&tile).into_iter().flatten().flatten().map(|e| e.path().join("gtidle")).collect();
+            gts.sort();
+            let render = gts.iter().find(|g| fs::read_to_string(g.join("name")).is_ok_and(|n| n.trim().ends_with("-rc")));
+            if let Some(gt) = render.or(gts.iter().find(|g| g.join("idle_residency_ms").is_file())) {
+                return Some(GpuSource::IdleMs(gt.join("idle_residency_ms")));
+            }
+        }
+        for rc6 in ["gt/gt0/rc6_residency_ms", "power/rc6_residency_ms"] {
+            if card.join(rc6).is_file() {
+                return Some(GpuSource::IdleMs(card.join(rc6)));
+            }
+        }
+    }
+    None
+}
+
+/// The busy share between two readings of an idle counter: `(idle ms, wall-clock ms)`.
+fn busy_between(before: (f64, f64), now: (f64, f64)) -> Option<f64> {
+    let wall = now.1 - before.1;
+    let idle = now.0 - before.0;
+    (wall > 0.0 && idle >= 0.0).then(|| (1.0 - idle / wall).clamp(0.0, 1.0))
+}
+
+/// Turns the GPU's counters into a load figure.
+#[derive(Debug, Default)]
+pub struct GpuSampler {
+    source: Option<Option<GpuSource>>,
+    last: Option<(f64, f64)>,
+    start: Option<Instant>,
+}
+
+impl GpuSampler {
+    pub fn sample(&mut self) -> Option<f64> {
+        let source = self.source.get_or_insert_with(|| find_gpu(Path::new("/sys/class/drm"))).as_ref()?;
+        let read = |path: &Path| -> Option<f64> { fs::read_to_string(path).ok()?.trim().parse().ok() };
+        match source {
+            GpuSource::BusyPercent(path) => read(path).map(|p| (p / 100.0).clamp(0.0, 1.0)),
+            GpuSource::IdleMs(path) => {
+                let start = *self.start.get_or_insert_with(Instant::now);
+                let now = (read(path)?, start.elapsed().as_secs_f64() * 1000.0);
+                let load = self.last.and_then(|before| busy_between(before, now));
+                self.last = Some(now);
+                load
+            }
+        }
+    }
 }
 
 /// Turns successive /proc/stat readings into a load figure.
@@ -205,15 +314,20 @@ pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
     let spawned = std::thread::Builder::new().name("lebedia-status".into()).spawn(move || {
         crate::priority::background();
         let mut cpu = CpuSampler::default();
+        let mut gpu = GpuSampler::default();
         let mut info = SysInfo::default();
         for tick in 0u64.. {
             if let Some(load) = cpu.sample() {
                 info.cpu = Some(load);
             }
+            info.gpu = gpu.sample();
             let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
             info.memory = parse_meminfo(&meminfo);
             info.swap = parse_swap(&meminfo);
             info.temperature = read_temperature(Path::new("/sys/class/thermal"));
+            let mut history = std::mem::take(&mut info.history);
+            history.record(&info);
+            info.history = history;
             if tick % 3 == 0 {
                 info.wifi = read_wifi();
             }
@@ -274,6 +388,44 @@ mod tests {
 
     const STAT_A: &str = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 50 0 25 400 25 0 0 0 0 0\n";
     const STAT_B: &str = "cpu  160 0 70 900 70 0 0 0 0 0\ncpu0 80 0 35 450 35 0 0 0 0 0\n";
+
+    #[test]
+    fn gpu_load_from_idle_counters() {
+        assert_eq!(busy_between((1000.0, 0.0), (1800.0, 1000.0)), Some(0.19999999999999996));
+        assert_eq!(busy_between((1000.0, 0.0), (2000.0, 1000.0)), Some(0.0));
+        assert_eq!(busy_between((1000.0, 0.0), (1000.0, 1000.0)), Some(1.0));
+        assert_eq!(busy_between((1000.0, 0.0), (900.0, 1000.0)), None, "a counter that went back");
+        assert_eq!(busy_between((1000.0, 5.0), (1000.0, 5.0)), None);
+    }
+
+    #[test]
+    fn xe_render_gt_is_found() {
+        let dir = std::env::temp_dir().join(format!("lebedia-gpu-{}", std::process::id()));
+        let gt = |n: &str, name: &str| {
+            let p = dir.join(format!("card0/device/tile0/{n}/gtidle"));
+            fs::create_dir_all(&p).unwrap();
+            fs::write(p.join("name"), format!("{name}\n")).unwrap();
+            fs::write(p.join("idle_residency_ms"), "5\n").unwrap();
+        };
+        gt("gt1", "gt1-mc");
+        gt("gt0", "gt0-rc");
+        fs::create_dir_all(dir.join("card0-eDP-1")).unwrap();
+        let found = find_gpu(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(found, Some(GpuSource::IdleMs(dir.join("card0/device/tile0/gt0/gtidle/idle_residency_ms"))));
+    }
+
+    #[test]
+    fn history_keeps_the_last_minutes() {
+        let mut h = History::default();
+        for i in 0..(HISTORY + 5) {
+            h.record(&SysInfo { cpu: Some(i as f64 / 1000.0), memory: Some((1, 4)), ..SysInfo::default() });
+        }
+        assert_eq!(h.cpu.len(), HISTORY);
+        assert_eq!(h.cpu.back().copied(), Some((HISTORY + 4) as f32 / 1000.0));
+        assert_eq!(h.memory.back().copied(), Some(0.25));
+        assert!(h.gpu.is_empty());
+    }
 
     #[test]
     fn cpu_load_from_deltas() {

@@ -221,6 +221,18 @@ pub enum Node {
         #[serde(default)]
         color: Option<String>,
     },
+    /// Recent values (0..1, oldest first) as a filled line, the newest at the right; `span`
+    /// values fill the width (all of them by default).
+    Graph {
+        values: Vec<Num>,
+        #[serde(default)]
+        color: Option<String>,
+        /// Logical pixels (64 by default).
+        #[serde(default)]
+        height: Option<Num>,
+        #[serde(default)]
+        span: Option<u32>,
+    },
     List { id: String, items: Vec<Item> },
     /// A text field; its text lives in the panel and arrives with `UiEvent::Submit`.
     Input {

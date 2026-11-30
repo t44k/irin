@@ -296,6 +296,48 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
                 let _ = cr.fill();
             }
         }
+        Node::Graph { values, color, span, .. } => {
+            let r = look.radius.min(b.h / 4.0);
+            rounded_rect(cr, b.x, b.y, b.w, b.h, [r; 4]);
+            set_color(cr, look.role(Role::SurfaceContainerHighest));
+            let _ = cr.fill();
+            // Quarter lines.
+            set_color(cr, look.colors.fg.with_alpha(0.08));
+            cr.set_line_width(1.0);
+            for q in 1..4 {
+                let y = (b.y + b.h * f64::from(q) / 4.0).round() + 0.5;
+                cr.move_to(b.x + r, y);
+                cr.line_to(b.x + b.w - r, y);
+            }
+            let _ = cr.stroke();
+            let n = span.map_or(values.len(), |s| s as usize).max(values.len()).max(2);
+            if values.len() >= 2 {
+                let line = look.paint(color.as_ref(), look.colors.accent);
+                let step = b.w / (n - 1) as f64;
+                let x0 = b.x + b.w - step * (values.len() - 1) as f64;
+                let y_of = |v: &super::Num| b.y + 2.0 + (b.h - 4.0) * (1.0 - f64::from(v.get()).clamp(0.0, 1.0));
+                let _ = cr.save();
+                rounded_rect(cr, b.x, b.y, b.w, b.h, [r; 4]);
+                cr.clip();
+                cr.move_to(x0, b.y + b.h);
+                for (i, v) in values.iter().enumerate() {
+                    cr.line_to(x0 + step * i as f64, y_of(v));
+                }
+                cr.line_to(b.x + b.w, b.y + b.h);
+                cr.close_path();
+                set_color(cr, line.with_alpha(0.22));
+                let _ = cr.fill();
+                for (i, v) in values.iter().enumerate() {
+                    let (x, y) = (x0 + step * i as f64, y_of(v));
+                    if i == 0 { cr.move_to(x, y) } else { cr.line_to(x, y) }
+                }
+                set_color(cr, line);
+                cr.set_line_width(1.5);
+                cr.set_line_join(cairo::LineJoin::Round);
+                let _ = cr.stroke();
+                let _ = cr.restore();
+            }
+        }
         Node::List { id, items } => {
             for (item, row) in items.iter().zip(&laid.parts) {
                 let key = format!("item:{id}:{}", item.key);

@@ -1,7 +1,16 @@
-//! System load: CPU (with memory and swap in a second bar), memory and temperature widgets.
+//! System load: CPU (with memory and swap in a second bar), memory and temperature widgets, and
+//! a page with the last few minutes of CPU, GPU and memory load as graphs.
 
-use crate::lebmenu::plugin::{Cx, Ink, Plugin, PluginInfo, WidgetSpec, WidgetView};
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use crate::lebmenu::plugin::{Cx, Effect, Ink, Plugin, PluginInfo, WidgetSpec, WidgetView};
 use crate::theme::Role;
+use crate::ui::node::{Align, Node, Num, TextStyle};
+use crate::ui::sysinfo::HISTORY;
+
+/// How often the page redraws while it shows (the samples come every two seconds).
+const REFRESH: Duration = Duration::from_secs(2);
 
 const CPU: &str = "\u{f4bc}";
 const MEMORY: &str = "\u{f035b}";
@@ -9,6 +18,7 @@ const TEMPERATURE: &str = "\u{f050f}";
 
 pub struct System {
     info: PluginInfo,
+    visible: bool,
 }
 
 impl System {
@@ -18,13 +28,14 @@ impl System {
                 id: "system".into(),
                 title: "System".into(),
                 glyph: CPU.into(),
-                page: false,
+                page: true,
                 widgets: vec![
                     WidgetSpec::new("cpu", "CPU load"),
                     WidgetSpec::new("memory", "Memory"),
                     WidgetSpec::new("temperature", "CPU temperature"),
                 ],
             },
+            visible: false,
         }
     }
 }
@@ -42,9 +53,66 @@ fn memory_segments((used, total): (u64, u64), (swap_used, _): (u64, u64)) -> Vec
     ]
 }
 
+fn gib(bytes: u64) -> f64 {
+    bytes as f64 / (1u64 << 30) as f64
+}
+
+/// A load's card: its name and figures over its graph.
+fn load_card(title: &str, figures: String, values: &VecDeque<f32>, color: &str, note: Option<String>) -> Node {
+    let mut children = vec![
+        Node::row(vec![Node::styled(title, TextStyle::Title), Node::spacer(), Node::styled(figures, TextStyle::Body)]),
+        Node::Graph {
+            values: values.iter().map(|v| Num::from(*v)).collect(),
+            color: Some(color.into()),
+            height: Some(Num(72.0)),
+            span: Some(HISTORY as u32),
+        },
+    ];
+    children.extend(note.map(|n| Node::styled(n, TextStyle::Small)));
+    Node::card(Node::Column { gap: Some(Num(8.0)), align: Align::Default, children })
+}
+
+fn percent(load: Option<f64>) -> String {
+    load.map_or_else(|| "–".into(), |l| format!("{:.0}%", l * 100.0))
+}
+
 impl Plugin for System {
     fn info(&self) -> &PluginInfo {
         &self.info
+    }
+
+    /// CPU, GPU and memory over the last three minutes.
+    fn page(&self, cx: &Cx<'_>) -> Option<Node> {
+        let info = cx.sysinfo;
+        let h = &info.history;
+        let mut cpu = percent(info.cpu);
+        if let Some(t) = info.temperature {
+            cpu.push_str(&format!(" · {t:.0} °C"));
+        }
+        let mut children = vec![load_card("CPU", cpu, &h.cpu, "primary", None)];
+        if info.gpu.is_some() || !h.gpu.is_empty() {
+            children.push(load_card("GPU", percent(info.gpu), &h.gpu, "tertiary", None));
+        }
+        if let Some((used, total)) = info.memory {
+            let swap = info.swap.filter(|(_, total)| *total > 0).map(|(used, total)| format!("Swap {:.1} of {:.1} GB", gib(used), gib(total)));
+            children.push(load_card("Memory", format!("{:.1} of {:.1} GB", gib(used), gib(total)), &h.memory, "secondary", swap));
+        }
+        children.push(Node::styled("The last three minutes, every two seconds.", TextStyle::Small));
+        Some(Node::Column { gap: Some(Num(12.0)), align: Align::Default, children })
+    }
+
+    fn page_visible(&mut self, visible: bool, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        self.visible = visible;
+        if visible {
+            out.push(Effect::WakeIn(REFRESH));
+        }
+    }
+
+    fn tick(&mut self, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
+        if self.visible {
+            out.push(Effect::Changed);
+            out.push(Effect::WakeIn(REFRESH));
+        }
     }
 
     fn widget(&self, id: &str, cx: &Cx<'_>) -> Option<WidgetView> {

@@ -21,6 +21,7 @@ pub const SLIDER_H: f64 = 28.0;
 pub const STEPPER_H: f64 = 32.0;
 pub const STEP_BUTTON: f64 = 28.0;
 pub const PROGRESS_H: f64 = 8.0;
+pub const GRAPH_H: f64 = 64.0;
 pub const ITEM_H: f64 = 40.0;
 pub const ITEM_SUB_H: f64 = 50.0;
 pub const INPUT_H: f64 = 36.0;
@@ -102,6 +103,7 @@ fn grows(node: &Node) -> bool {
         Node::Spacer { size: None }
             | Node::Slider { .. }
             | Node::Progress { .. }
+            | Node::Graph { .. }
             | Node::Input { .. }
             | Node::Column { .. }
             | Node::List { .. }
@@ -116,6 +118,7 @@ fn min_width(node: &Node) -> f64 {
     match node {
         Node::Slider { .. } => 80.0,
         Node::Progress { .. } => 40.0,
+        Node::Graph { .. } => 80.0,
         Node::Input { .. } => 120.0,
         _ => 0.0,
     }
@@ -295,6 +298,7 @@ fn lay<'a>(node: &'a Node, x: f64, y: f64, w: f64, fit: bool, cx: &mut LayoutCx<
         }
         Node::Input { .. } => leaf(node, x, y, if fit { w.min(200.0) } else { w }, INPUT_H),
         Node::Separator => leaf(node, x, y, w, SEPARATOR_H),
+        Node::Graph { height, .. } => leaf(node, x, y, w, height.map_or(GRAPH_H, |h| f64::from(h.get()).max(8.0))),
         Node::Spacer { size } => {
             let s = size.map_or(0.0, |s| s.get());
             leaf(node, x, y, if fit { s } else { w }, s)
