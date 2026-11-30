@@ -223,7 +223,7 @@ impl Plugin for Settings {
         let mut widgets: Vec<&WidgetEntry> = cx.widgets.iter().filter(|w| !FIXED.contains(&w.id.as_str())).collect();
         widgets.sort_by_key(|w| Placement::of(config, &w.id));
         let mut menubar = vec![
-            Node::styled("Menubar", TextStyle::Title),
+            Node::styled("Menu island", TextStyle::Title),
             Node::Label {
                 text: "Top and Bottom are the two lanes; Flash shows a widget under the clock for a moment when it changes.".into(),
                 style: TextStyle::Small,
@@ -236,7 +236,7 @@ impl Plugin for Settings {
         let mut toolbar = vec![
             Node::styled("Toolbar", TextStyle::Title),
             Node::Label {
-                text: "Buttons along the bottom of the menubar while the pointer is on it.".into(),
+                text: "Buttons along the bottom of the menu island while the pointer is on it.".into(),
                 style: TextStyle::Small,
                 color: None,
                 wrap: true,

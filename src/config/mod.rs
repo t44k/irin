@@ -32,7 +32,10 @@ pub struct Config {
     pub background: BackgroundConfig,
     pub theme: ThemeConfig,
     pub ui: UiConfig,
+    /// The menu island.
     pub menu: MenuConfig,
+    /// The hub (`[panel]` before).
+    #[serde(rename = "hub", alias = "panel")]
     pub panel: PanelConfig,
     pub notifications: NotificationsConfig,
     pub lock: LockConfig,
@@ -302,12 +305,14 @@ impl OutputConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LayoutConfig {
-    /// Tiling algorithm for new sets.
+    /// Tiling algorithm for new boards.
     pub default: String,
     /// Around the work area.
     pub gaps_out: f64,
-    /// Between tiles of a set.
+    /// Between tiles of a board.
     pub gaps_in: f64,
+    /// The board rail (`[layout.stage]` before).
+    #[serde(rename = "rail", alias = "stage")]
     pub stage: StageConfig,
     pub groups: GroupsConfig,
 }
@@ -341,8 +346,11 @@ impl Default for GroupsConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StageConfig {
-    /// Strip width as a fraction of the work area.
+    /// The board rail's width as a fraction of the work area (`strip_width` before).
+    #[serde(rename = "width", alias = "strip_width")]
     pub strip_width: f64,
+    /// Around the rail's boards and the menu island (`strip_margin` before).
+    #[serde(rename = "margin", alias = "strip_margin")]
     pub strip_margin: f64,
     pub thumb_spacing: f64,
     pub thumb_rounding: f64,
@@ -731,6 +739,8 @@ pub struct Animations {
     pub windows: AnimConfig,
     pub workspaces: AnimConfig,
     pub special: AnimConfig,
+    /// Boards moving along the rail and onto the canvas (`stage` before).
+    #[serde(rename = "rail", alias = "stage")]
     pub stage: AnimConfig,
 }
 
@@ -794,7 +804,8 @@ pub struct SpecialConfig {
     pub dim: Option<f32>,
     /// Blur passes behind it; `[decoration] special_blur` by default.
     pub blur: Option<u32>,
-    /// Show the strip of sets; without it the workspace is a single tiled set.
+    /// Show the board rail; without it the workspace is a single tiled board (`strip` before).
+    #[serde(rename = "rail", alias = "strip")]
     pub strip: bool,
 }
 
@@ -901,7 +912,8 @@ pub struct WindowRuleConfig {
     /// (`["65%", "70%"]`).
     pub size: Option<[RuleLength; 2]>,
     pub fullscreen: Option<bool>,
-    /// Open in a set of its own instead of joining the current one.
+    /// Open on a board of its own instead of joining the current one (`new_set` before).
+    #[serde(rename = "new_board", alias = "new_set")]
     pub new_set: bool,
     /// Show it in every set and workspace of its output: floating above them if it floats
     /// (picture-in-picture windows do by default), else tiled in a band the sets leave free.
@@ -1124,13 +1136,13 @@ impl Config {
         }
         let stage = &self.layout.stage;
         if !(0.05..=0.5).contains(&stage.strip_width) {
-            bail!("layout.stage.strip_width must be within 0.05..=0.5");
+            bail!("layout.rail.width must be within 0.05..=0.5");
         }
         if !(0.0..89.0).contains(&stage.max_tilt) {
-            bail!("layout.stage.max_tilt must be within 0..89 degrees");
+            bail!("layout.rail.max_tilt must be within 0..89 degrees");
         }
         if stage.perspective <= 0.5 {
-            bail!("layout.stage.perspective must be greater than 0.5");
+            bail!("layout.rail.perspective must be greater than 0.5");
         }
         for name in [
             &self.animations.windows.curve,
@@ -1196,6 +1208,22 @@ pub fn ensure_exists(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_names_and_the_old_ones_both_parse() {
+        let new = "[layout.rail]\nwidth = 0.2\nmargin = 10\n[hub]\nwidth = 500\n[animations.rail]\nms = 200\ncurve = \"easy\"\n\
+                   [[special]]\nname = \"x\"\nrail = false\n[[window_rule]]\napp_id = \"a\"\nnew_board = true\n";
+        let old = "[layout.stage]\nstrip_width = 0.2\nstrip_margin = 10\n[panel]\nwidth = 500\n[animations.stage]\nms = 200\ncurve = \"easy\"\n\
+                   [[special]]\nname = \"x\"\nstrip = false\n[[window_rule]]\napp_id = \"a\"\nnew_set = true\n";
+        for text in [new, old] {
+            let config = Config::parse(text, None).unwrap();
+            assert_eq!(config.layout.stage.strip_width, 0.2);
+            assert_eq!(config.layout.stage.strip_margin, 10.0);
+            assert_eq!(config.panel.width, 500.0);
+            assert!(!config.special("x").strip);
+            assert!(config.window_rule[0].new_set);
+        }
+    }
 
     #[test]
     fn default_config_parses() {

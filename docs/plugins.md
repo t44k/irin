@@ -1,6 +1,6 @@
 # lebedia plugins
 
-Every page and menubar widget of lebmenu comes from a plugin. The built-in ones (home,
+Every hub page and menu island widget (lebmenu) comes from a plugin. The built-in ones (home,
 power, Wi-Fi, Bluetooth, media, weather, settings, …) are part of lebedia; external ones are
 programs you write in any language. They talk to lebedia with **JSON lines**: one JSON object
 per line, on the plugin's stdin and stdout. stderr goes to lebedia's log.
@@ -29,7 +29,7 @@ The program runs through `/bin/sh -c "exec …"` with the session environment
 
 | Message | Meaning |
 |---|---|
-| `{"type":"hello","api":1,"title":"Fans","glyph":"󰈐","widgets":[{"id":"rpm","title":"Fan speed"}],"page":true}` | Who it is: send this first. `page` gives it a tab in the control center. |
+| `{"type":"hello","api":1,"title":"Fans","glyph":"󰈐","widgets":[{"id":"rpm","title":"Fan speed"}],"page":true}` | Who it is: send this first. `page` gives it a tab in the hub. |
 | `{"type":"widget","id":"rpm","view":{"glyph":"󰈐","text":"2.1k","progress":40,"color":"error","bar":"primary","boxed":false,"reserve":"8.8k"}}` | A widget's look (all fields optional). `reserve` is the widest text you expect: its width is kept so other widgets don't shift (numbers are also kept at their widest seen width). `"view":null` hides it. |
 | `{"type":"tool","id":"boost","view":{"glyph":"󰓅","active":true,"badge":"2"}}` | A toolbar button's look: lit when `active`, with a small `badge`. `"view":null` hides it. Declare buttons in `hello` as `"tools":[{"id":"boost","title":"Boost","glyph":"󰓅"}]`; they're named `<id>:<tool>` in `[menu] toolbar`. |
 | `{"type":"flash","id":"rpm"}` | Shows the widget across the row under the clock for a moment. |
@@ -91,4 +91,4 @@ about 30 messages a second. Anything beyond that is dropped (and logged).
 ## Example
 
 [`examples/plugins/fan-speed`](../examples/plugins/fan-speed) (Python, standard library only)
-shows the fan speed from hwmon in the menubar and lists the fans on its page.
+shows the fan speed from hwmon in the menu island and lists the fans on its page.

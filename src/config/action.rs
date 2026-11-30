@@ -330,9 +330,9 @@ impl Action {
                 "prev" | "previous" => Action::FocusPrev,
                 dir => Action::Focus(Direction::parse(dir)?),
             },
-            "focus-or-set" => match Direction::parse(need(0)?)? {
+            "focus-or-board" | "focus-or-set" => match Direction::parse(need(0)?)? {
                 dir @ (Direction::Up | Direction::Down) => Action::FocusOrSet(dir),
-                _ => bail!("`focus-or-set` goes up or down (the strip's sets are stacked)"),
+                _ => bail!("`{verb}` goes up or down (the rail's boards are stacked)"),
             },
             "move" => Action::Move(Direction::parse(need(0)?)?),
             "resize" => {
@@ -373,15 +373,15 @@ impl Action {
                     dir => PlaceCmd::Side(Direction::parse(dir)?),
                 })
             }
-            "move-to-set" => {
+            "move-to-board" | "move-to-set" => {
                 let target = match need(0)? {
                     "next" => SetTarget::Next,
                     "prev" | "previous" => SetTarget::Prev,
                     "new" => SetTarget::New,
                     n => {
-                        let n: usize = n.parse().with_context(|| format!("bad set `{n}`"))?;
+                        let n: usize = n.parse().with_context(|| format!("bad board `{n}`"))?;
                         if n == 0 {
-                            bail!("strip positions start at 1");
+                            bail!("board positions start at 1");
                         }
                         SetTarget::Index(n)
                     }
@@ -393,9 +393,9 @@ impl Action {
                 };
                 Action::MoveToSet { target, silent }
             }
-            "set-move" => match Direction::parse(need(0)?)? {
+            "board-move" | "set-move" => match Direction::parse(need(0)?)? {
                 dir @ (Direction::Up | Direction::Down) => Action::SetMove(dir),
-                _ => bail!("`set-move` takes up or down"),
+                _ => bail!("`{verb}` takes up or down"),
             },
             "workspace" => Action::Workspace(WorkspaceTarget::parse(need(0)?)?),
             "move-to-workspace" => {
@@ -407,20 +407,22 @@ impl Action {
                 };
                 Action::MoveToWorkspace { target, silent }
             }
-            "toggle-special" => Action::ToggleSpecial(arg(0).unwrap_or(DEFAULT_SPECIAL).to_string()),
-            "move-to-special" => Action::MoveToSpecial(arg(0).unwrap_or(DEFAULT_SPECIAL).to_string()),
-            "stage" => Action::Stage(match need(0)? {
+            // The scratchboard is the default special workspace.
+            "toggle-scratchboard" | "toggle-special" => Action::ToggleSpecial(arg(0).unwrap_or(DEFAULT_SPECIAL).to_string()),
+            "move-to-scratchboard" | "move-to-special" => Action::MoveToSpecial(arg(0).unwrap_or(DEFAULT_SPECIAL).to_string()),
+            // `stage` is the old name.
+            "board" | "stage" => Action::Stage(match need(0)? {
                 "cycle-next" | "cyclenext" | "next" => StageCmd::CycleNext,
                 "cycle-prev" | "cycleprev" | "prev" => StageCmd::CyclePrev,
                 "toggle-last" | "togglelast" | "last" => StageCmd::ToggleLast,
                 "select" => {
-                    let n: usize = need(1)?.parse().context("`stage select` needs a number")?;
+                    let n: usize = need(1)?.parse().with_context(|| format!("`{verb} select` needs a number"))?;
                     if n == 0 {
-                        bail!("strip positions start at 1");
+                        bail!("board positions start at 1");
                     }
                     StageCmd::Select(n)
                 }
-                other => bail!("unknown stage command `{other}`"),
+                other => bail!("unknown `{verb}` command `{other}` (next, prev, toggle-last, select N)"),
             }),
             "fullscreen" => {
                 no_args()?;
@@ -492,7 +494,8 @@ impl Action {
                     Some(other) => bail!("unknown launcher command `{other}` (toggle, open, close, type <text>)"),
                 })
             }
-            "menu" => {
+            // The hub (`menu` is the old name).
+            "hub" | "menu" => {
                 use crate::lebmenu::panel::MenuCmd;
                 let page = || arg(1).map(str::to_string);
                 Action::Menu(match arg(0) {
@@ -500,7 +503,7 @@ impl Action {
                     Some("toggle") => MenuCmd::Toggle(page()),
                     Some("open") => MenuCmd::Open(page()),
                     Some("close") => MenuCmd::Close,
-                    Some("press") => MenuCmd::Press(arg(1).context("`menu press` needs a region, see `lebedia msg panel`")?.to_string()),
+                    Some("press") => MenuCmd::Press(arg(1).with_context(|| format!("`{verb} press` needs a region, see `lebedia msg panel`"))?.to_string()),
                     Some("type") => MenuCmd::Type(rest["type".len()..].trim_start().to_string()),
                     // `menu wifi` opens that page.
                     Some(page) => MenuCmd::Toggle(Some(page.to_string())),
@@ -670,6 +673,19 @@ mod tests {
         assert_eq!(Action::parse("place show").unwrap(), Action::Place(PlaceCmd::Show));
         assert_eq!(Action::parse("focus-or-set down").unwrap(), Action::FocusOrSet(Direction::Down));
         assert_eq!(Action::parse("clipboard pick").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Toggle)));
+        // The board vocabulary, with the old names still understood.
+        for (new, old) in [
+            ("board select 3", "stage select 3"),
+            ("board next", "stage cycle-next"),
+            ("move-to-board 2 silent", "move-to-set 2 silent"),
+            ("board-move up", "set-move up"),
+            ("focus-or-board down", "focus-or-set down"),
+            ("hub toggle wifi", "menu toggle wifi"),
+            ("toggle-scratchboard", "toggle-special"),
+            ("move-to-scratchboard", "move-to-special special"),
+        ] {
+            assert_eq!(Action::parse(new).unwrap(), Action::parse(old).unwrap(), "{new}");
+        }
         assert_eq!(Action::parse("clipboard pick remove").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Remove)));
         assert!(Action::parse("clipboard pick sideways").is_err());
         assert!(Action::parse("focus-or-set left").is_err());

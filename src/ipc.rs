@@ -346,7 +346,7 @@ pub fn client(args: &[String]) -> anyhow::Result<()> {
     let words: Vec<&str> = args.iter().skip(usize::from(json_out)).map(String::as_str).collect();
     if words.is_empty() || words[0] == "--help" {
         println!("usage: lebedia msg [--json] <action>|{}", QUERIES.join("|"));
-        println!("example: lebedia msg workspace 2; lebedia msg stage cycle-next; lebedia msg windows");
+        println!("example: lebedia msg workspace 2; lebedia msg board next; lebedia msg windows");
         return Ok(());
     }
     let joined = words.join(" ");

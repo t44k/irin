@@ -20,7 +20,7 @@ mouse_follows_focus = true
 nice = -11
 # Realtime scheduling for the event loop instead (needs RLIMIT_RTPRIO or CAP_SYS_NICE).
 realtime = false
-# Let apps maximize themselves (this hides the command center strip).
+# Let apps maximize themselves (this hides the board rail).
 allow_client_maximize = false
 cursor_theme = ""
 cursor_size = 24
@@ -62,17 +62,17 @@ dwt = true
 # scale = 1.666667
 # position = [0, 0]
 
-# The command center: windows live in sets. The staged set is tiled on the
-# right; every set has a live preview in a cover-flow strip on the left, and
-# the strip always ends with an empty set to start a new one.
+# Boards: windows live on boards. The current board is tiled on the canvas on
+# the right; every board has a live preview in the cover-flow board rail on the
+# left, and the rail always ends with an empty board to start a new one.
 [layout]
-default = "dwindle"   # how a set tiles its windows
+default = "dwindle"   # how a board tiles its windows
 gaps_out = 8          # around the work area
 gaps_in = 8           # between tiles
 
-[layout.stage]
-strip_width = 0.18
-strip_margin = 14
+[layout.rail]
+width = 0.18
+margin = 14
 thumb_spacing = 18
 thumb_rounding = 6
 max_tilt = 82
@@ -112,10 +112,10 @@ mode = "fill"
 source = "wallpaper"
 mode = "dark"
 scheme = "tonal-spot"
-opacity = 0.88   # menubar, panel and launcher backgrounds
+opacity = 0.88   # menu island, hub and launcher backgrounds
 # seed = "#6750a4"
 
-# lebedia's own UI: tab bars, lebmenu, the launcher and the lock screen. Colours come from
+# lebedia's own UI: tab bars, the menu island, the launcher and the lock screen. Colours come from
 # [theme]; any of bg, fg, dim, highlight, titlebar, warning and special can override one.
 [ui]
 font = "Noto Sans 10"
@@ -125,7 +125,7 @@ icon_font = "MesloLGL Nerd Font Propo 11"
 radius = 12
 icon_theme = "breeze-dark"   # for the launcher
 
-# lebmenu: the card above the strip, with the clock and two lanes of widgets from plugins.
+# The menu island, above the board rail: the clock and two lanes of widgets from plugins.
 # Built in: workspace, cpu (with a memory bar under the load: used and free RAM, then the swap in
 # use, each as long as its gigabytes), memory, temperature, battery, power-profile, keep-awake,
 # wifi, bluetooth, media, weather, volume, mic, brightness, launcher, notifications; external
@@ -133,7 +133,7 @@ icon_theme = "breeze-dark"   # for the launcher
 # clock; bottom: beside the date), and `workspace` in the middle of what its row leaves free.
 # Widgets in `temporary` take the row under the clock for a moment when they change (the
 # widgets on that row step aside). Clicking one opens its page in
-# the control center; Settings rearranges them. Notifications pop up under the card, and while
+# the hub; Settings rearranges them. Notifications pop up under the island, and while
 # the pointer is on it the toolbar folds out along its bottom: launcher, screenshot, wifi,
 # bluetooth, keep-awake, notifications, dnd, clipboard, settings, power, lock (and
 # `<plugin>:<tool>`).
@@ -153,7 +153,7 @@ toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notific
 [notifications]
 enabled = true
 take_over = false
-max_popups = 3      # under the menubar at once; the rest wait ("+2 more")
+max_popups = 3      # under the menu island at once; the rest wait ("+2 more")
 timeout = 6         # seconds, when the app doesn't say; critical ones stay
 history = 100
 sound = "message-new-instant"   # a sound theme name or a file; "" for none (apps may ask for theirs)
@@ -190,13 +190,13 @@ enabled = true
 windows = { curve = "easy", ms = 150 }
 workspaces = { curve = "quick", ms = 250 }
 special = { curve = "quick", ms = 100 }
-stage = { curve = "easy", ms = 200 }
+rail = { curve = "easy", ms = 200 }
 
 [animations.curves]
 quick = { bezier = [0.15, 0.0, 0.1, 1.0] }
 easy = { spring = { mass = 1.0, stiffness = 2000.0, damping = 70.0 } }
 
-# The scratchpad (Mod+S).
+# The scratchboard (Mod+S).
 [[special]]
 name = "special"
 
@@ -207,7 +207,7 @@ spawn_on_empty = "alacritty"
 height = 0.5
 gaps = 0
 border = false
-strip = false
+rail = false
 
 [xwayland]
 # Runs X11 apps through xwayland-satellite when it is installed.
@@ -216,7 +216,7 @@ path = "xwayland-satellite"
 
 # The clipboard. Copies are kept with the app they came from and the apps they were pasted
 # into (the Clipboard page, Mod+B, `lebedia msg clipboard`), and the latest shows under the
-# menubar for a while after a copy (the strip moves out of its way); lebedia holds the
+# menu island for a while after a copy (the rail moves out of its way); lebedia holds the
 # clipboard, so a copy outlives its app.
 # Passwords marked by password managers, and copies from the apps in `ignore`, are left alone;
 # other copies that look like a password, a token or a key show as dots.
@@ -226,7 +226,7 @@ path = "xwayland-satellite"
 terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]
 history = true
 keep = 50
-show_seconds = 60       # the latest copy under the menubar after a copy (at most 60)
+show_seconds = 60       # the latest copy under the menu island after a copy (at most 60)
 persist = true        # in ~/.local/state/lebedia/clipboard.json
 max_size = 16         # MiB; bigger copies aren't kept
 ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]
@@ -235,23 +235,23 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Return" = "spawn alacritty"
 "Mod+Space" = "launcher"
 "Mod+Shift+L" = "lock"
-# The control center: its home page (session buttons), and settings.
-"Mod+Shift+X" = "menu toggle"
-"Mod+Alt+C" = "menu toggle home"
-"Mod+Z" = "menu toggle settings"
+# The hub: its home page (session buttons), and settings.
+"Mod+Shift+X" = "hub toggle"
+"Mod+Alt+C" = "hub toggle home"
+"Mod+Z" = "hub toggle settings"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+F" = "fullscreen"
 "Mod+M" = "maximize"
 "Mod+T" = "toggle-floating"
-# Show the window in every set (tiled in a band, or floating above them); again to put it back.
+# Show the window on every board (tiled in a band, or floating above them); again to put it back.
 "Mod+P" = "pin"
 
 # Copy/cut/paste on Mod, macOS style.
 "Mod+C" = "send-shortcut copy"
 "Mod+X" = "send-shortcut cut"
 "Mod+V" = "send-shortcut paste"
-# The clipboard history under the menubar, with the keyboard: Up/Down choose, Enter pastes
+# The clipboard history under the menu island, with the keyboard: Up/Down choose, Enter pastes
 # (Shift+Enter only copies), Backspace removes, Escape closes.
 "Mod+B" = "clipboard pick"
 
@@ -259,44 +259,44 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Print" = 'spawn grim -g "$(slurp)" - | wl-copy'
 "Shift+Print" = "spawn grim - | wl-copy"
 
-# The strip: walk it (the tiles of a set, then on to the set above or below), jump back to
-# the last set, reorder it, start a new set.
-"Mod+Up" = "focus-or-set up"
-"Mod+Down" = "focus-or-set down"
-"Mod+Shift+J" = "stage toggle-last"
-"Mod+Ctrl+Shift+Up" = "set-move up"
-"Mod+Ctrl+Shift+Down" = "set-move down"
-"Mod+N" = "move-to-set new"
-# Sets by position on Mod+Alt; Shift moves the window there (Mod+Shift: and stays).
-"Mod+Alt+1" = "stage select 1"
-"Mod+Alt+2" = "stage select 2"
-"Mod+Alt+3" = "stage select 3"
-"Mod+Alt+4" = "stage select 4"
-"Mod+Alt+5" = "stage select 5"
-"Mod+Alt+6" = "stage select 6"
-"Mod+Alt+7" = "stage select 7"
-"Mod+Alt+8" = "stage select 8"
-"Mod+Alt+9" = "stage select 9"
-"Mod+Shift+1" = "move-to-set 1 silent"
-"Mod+Shift+2" = "move-to-set 2 silent"
-"Mod+Shift+3" = "move-to-set 3 silent"
-"Mod+Shift+4" = "move-to-set 4 silent"
-"Mod+Shift+5" = "move-to-set 5 silent"
-"Mod+Shift+6" = "move-to-set 6 silent"
-"Mod+Shift+7" = "move-to-set 7 silent"
-"Mod+Shift+8" = "move-to-set 8 silent"
-"Mod+Shift+9" = "move-to-set 9 silent"
-"Mod+Alt+Shift+1" = "move-to-set 1"
-"Mod+Alt+Shift+2" = "move-to-set 2"
-"Mod+Alt+Shift+3" = "move-to-set 3"
-"Mod+Alt+Shift+4" = "move-to-set 4"
-"Mod+Alt+Shift+5" = "move-to-set 5"
-"Mod+Alt+Shift+6" = "move-to-set 6"
-"Mod+Alt+Shift+7" = "move-to-set 7"
-"Mod+Alt+Shift+8" = "move-to-set 8"
-"Mod+Alt+Shift+9" = "move-to-set 9"
+# The board rail: walk it (the tiles of a board, then on to the board above or below), jump
+# back to the last board, reorder it, start a new board.
+"Mod+Up" = "focus-or-board up"
+"Mod+Down" = "focus-or-board down"
+"Mod+Shift+J" = "board toggle-last"
+"Mod+Ctrl+Shift+Up" = "board-move up"
+"Mod+Ctrl+Shift+Down" = "board-move down"
+"Mod+N" = "move-to-board new"
+# Boards by position on Mod+Alt; Shift moves the window there (Mod+Shift: and stays).
+"Mod+Alt+1" = "board select 1"
+"Mod+Alt+2" = "board select 2"
+"Mod+Alt+3" = "board select 3"
+"Mod+Alt+4" = "board select 4"
+"Mod+Alt+5" = "board select 5"
+"Mod+Alt+6" = "board select 6"
+"Mod+Alt+7" = "board select 7"
+"Mod+Alt+8" = "board select 8"
+"Mod+Alt+9" = "board select 9"
+"Mod+Shift+1" = "move-to-board 1 silent"
+"Mod+Shift+2" = "move-to-board 2 silent"
+"Mod+Shift+3" = "move-to-board 3 silent"
+"Mod+Shift+4" = "move-to-board 4 silent"
+"Mod+Shift+5" = "move-to-board 5 silent"
+"Mod+Shift+6" = "move-to-board 6 silent"
+"Mod+Shift+7" = "move-to-board 7 silent"
+"Mod+Shift+8" = "move-to-board 8 silent"
+"Mod+Shift+9" = "move-to-board 9 silent"
+"Mod+Alt+Shift+1" = "move-to-board 1"
+"Mod+Alt+Shift+2" = "move-to-board 2"
+"Mod+Alt+Shift+3" = "move-to-board 3"
+"Mod+Alt+Shift+4" = "move-to-board 4"
+"Mod+Alt+Shift+5" = "move-to-board 5"
+"Mod+Alt+Shift+6" = "move-to-board 6"
+"Mod+Alt+Shift+7" = "move-to-board 7"
+"Mod+Alt+Shift+8" = "move-to-board 8"
+"Mod+Alt+Shift+9" = "move-to-board 9"
 
-# Tiles of the staged set. Past the last tile, focus moves on to the next output.
+# Tiles of the current board. Past the last tile, focus moves on to the next output.
 "Mod+Left" = "focus left"
 "Mod+Right" = "focus right"
 "Mod+Shift+Left" = "move left"
@@ -329,9 +329,9 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Alt+Shift+Up" = "group add up"
 "Mod+Alt+Shift+Down" = "group add down"
 
-# Scratchpad and dropdown console
-"Mod+S" = "toggle-special"
-"Mod+Shift+S" = "move-to-special"
+# Scratchboard and dropdown console
+"Mod+S" = "toggle-scratchboard"
+"Mod+Shift+S" = "move-to-scratchboard"
 "Mod+grave" = "toggle-special qconsole"
 
 # Workspaces by number on Mod; Ctrl+Shift moves the window there.
@@ -355,7 +355,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Ctrl+Shift+9" = "move-to-workspace 9"
 "Mod+Ctrl+Tab" = "workspace back"
 
-# Media keys work on the lock screen too; the value shows in lebmenu.
+# Media keys work on the lock screen too; the value shows in the menu island.
 "XF86AudioRaiseVolume" = { action = "volume up", repeat = true, locked = true }
 "XF86AudioLowerVolume" = { action = "volume down", repeat = true, locked = true }
 "XF86AudioMute" = { action = "volume mute", locked = true }
@@ -372,7 +372,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+BTN_LEFT" = "move-window"
 "Mod+BTN_RIGHT" = "resize-window"
 
-# Send apps to the scratchpad without switching to it.
+# Send apps to the scratchboard without switching to it.
 # [[window_rule]]
 # app_id = "^(org\\.telegram\\.desktop|TelegramDesktop)$"
 # workspace = "special"
@@ -384,7 +384,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # floating = true
 # size = ["65%", "70%"]
 
-# Show a window in every set: tiled, in a band of the stage the sets leave free; floating if it
+# Show a window on every board: tiled, in a band of the canvas the boards leave free; floating if it
 # floats (picture-in-picture windows are pinned like that by default; `pin = false` stops it).
 # [[window_rule]]
 # app_id = "^org\\.gnome\\.Calculator$"

@@ -1,11 +1,11 @@
 # lebedia
 
-A small Wayland compositor built on [smithay](https://github.com/Smithay/smithay), centred on a
-Stage Manager-style layout (the *command center*). Windows live in **sets**: the staged set is
-tiled on the stage (dwindle, with tab groups), and every set has a live, cover-flow tilted
-preview in a strip on the left that always ends with an empty set. lebedia draws its own
-shell: **lebmenu**, a menubar card above the strip whose widgets come from plugins, with a
-toolbar folding out under it on hover, notification pop-ups, and a control center (session
+A small Wayland compositor built on [smithay](https://github.com/Smithay/smithay), centred on
+**boards**. Windows live on boards: the current board is tiled on the **canvas** (dwindle,
+with tab groups), and every board has a live, cover-flow tilted preview in the **board rail**
+on the left, which always ends with an empty board. lebedia draws its own shell: the **menu
+island** above the rail, whose widgets come from plugins (lebmenu), with a toolbar folding out
+under it on hover and notification pop-ups, and the **hub** (session
 buttons, power, Wi-Fi, Bluetooth, media, weather, notifications, settings); **leblaunch** (the
 app launcher); a lock screen (password or fingerprint); the wallpaper; and colors taken from
 the wallpaper or the desktop's accent. Shells such as [noctalia](https://github.com/noctalia-dev/noctalia)
@@ -15,23 +15,23 @@ still work through the usual protocols.
 
 | Area | State |
 |---|---|
-| Sets on the stage: dwindle tiling, tab groups with tab bars, the always-visible strip of composed set previews with an empty slot, click to stage a set or a window | done, unit-tested, verified visually (headless) |
-| lebmenu: plugin widgets in two lanes, temporary widgets, the workspace indicator; the control center with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather, system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
-| lebmenu's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) and steady widget widths | done, verified headless |
-| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menubar (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
+| Boards on the canvas: dwindle tiling, tab groups with tab bars, the always-visible board rail of composed board previews with an empty board, click to bring up a board or a window | done, unit-tested, verified visually (headless) |
+| The menu island (lebmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather, system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) and steady widget widths | done, verified headless |
+| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while lebedia's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
-| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/lebedia/clipboard.json`), the latest under the menubar for a minute after a copy (the strip moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; lebedia holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
+| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/lebedia/clipboard.json`), the latest under the menu island for a minute after a copy (the rail moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; lebedia holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
 | Mod+C/X/V copy, cut and paste in any app: Ctrl+Shift+C/V in terminals (recognised by their .desktop files), Ctrl+C/X/V elsewhere | done, verified headless (Alacritty, zenity) |
 | Blur behind translucent windows and bars that ask for it (ext-background-effect-v1 and KDE's org_kde_kwin_blur, e.g. kitty's `background_blur`): a smithay framebuffer effect behind the window copies what's under it on the GPU (a halving blit) and blurs it with the same dual-Kawase passes, only when what's behind changed (a terminal redrawing itself costs nothing; a recompute is under 1 ms for a 2340×1773 window); rounded like the window, in screenshots and screencasts too; `[decoration] window_blur` | done, verified headless with kitty |
 | Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `LEBEDIA_BLUR_TIMING=<frames>` measures it) | done |
 | External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
-| Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, lebmenu, the launcher, tab bars and the lock screen | done |
+| Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, the menu island, the launcher, tab bars and the lock screen | done |
 | Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
 | leblaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
-| Workspaces, scratchpad and other special workspaces, floating windows, fullscreen, maximize | done |
+| Workspaces, the scratchboard and other special workspaces, floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
-| Rounded corners and borders, animations (window moves, strip↔stage morphs, slot moves, workspace and scratchpad slides) | done |
+| Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
 | XWayland | through `xwayland-satellite` when installed |
 | More tiling algorithms (master, columns), a polkit agent | planned |
@@ -57,70 +57,71 @@ on first start. Changes apply on save; `lebedia validate` checks a file. Binds t
 string or `{ action, repeat, locked }`, and `Mod` stands for `general.mod`.
 
 Actions:
-- **Sets:** `stage <cycle-next|cycle-prev|toggle-last|select N>` (N past the end picks the empty
-  set), `move-to-set <N|next|prev|new> [silent]`, `set-move <up|down>`.
-- **Tiles of the staged set:** `focus <dir|next|prev>` (past the edge, focus moves to the next
-  output), `focus-or-set <up|down>` (past the edge, the set above or below, entered at the
+- **Boards:** `board <next|prev|toggle-last|select N>` (N past the end picks the empty
+  board), `move-to-board <N|next|prev|new> [silent]`, `board-move <up|down>`. The old names
+  (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
+- **Tiles of the current board:** `focus <dir|next|prev>` (past the edge, focus moves to the next
+  output), `focus-or-board <up|down>` (past the edge, the board above or below, entered at the
   tile nearest that edge), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
-  stage's edge the one behind it; a tile with no other tile in its row or column shrinks and
+  canvas's edge the one behind it; a tile with no other tile in its row or column shrinks and
   leaves empty space, which the next window opened beside it fills, and which a window pinned
-  from there leaves free in every set; a floating window's edges move within the work area),
+  from there leaves free on every board; a floating window's edges move within the work area),
   `toggle-split`, `layout <name>`, `place <dir|clear>` (where the next window opens next to
   the focused tile: on that side, halving it; the same side again toggles to sharing the
   space equally with the neighbour that way; `clear` goes back to the automatic split; `show`
   and `hide` keep the indicator of that spot up without holding the modifiers).
 - **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
-- **Shell:** `launcher [toggle|open|close|type <text>]`, `menu [toggle|open|close] [page]`
+- **Shell:** `launcher [toggle|open|close|type <text>]`, `hub [toggle|open|close] [page]`
   (pages: home, power, wifi, bluetooth, media, weather, system, settings, external plugin ids),
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
   `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|
   clear|dismiss [id]|invoke <id> [action]|take-over>`, `clipboard <paste|copy|remove> [n]`
   (the n-th newest copy), `clipboard clear`, `clipboard pick [toggle|close|up|down|select|paste|remove]`
-  (the history under the menubar, with the keyboard).
+  (the history under the menu island, with the keyboard).
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
 - **Windows and workspaces:** `spawn <cmd>`, `close [id]` (the focused window, or one from
   `lebedia msg windows`), `quit`, `reload`, `fullscreen`,
-  `maximize`, `toggle-floating`, `pin` (in every set and workspace, or back into the set),
+  `maximize`, `toggle-floating`, `pin` (on every board and workspace, or back onto the board),
   `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
-  `toggle-special [name]`, `move-to-special [name]`, `focus-output <dir|next|name>`,
+  `toggle-scratchboard [name]`, `move-to-scratchboard [name]` (other special workspaces by name), `focus-output <dir|next|name>`,
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
-The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the control center
+The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the hub
 (Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Ctrl+Shift+1–9 move
-the window there), Mod+Alt+1–9 stage a set (Mod+Shift+1–9 move the window there,
-Mod+Alt+Shift+1–9 move it and follow), Mod+Up/Down walk the tiles and on through the strip's
-sets, Mod+Shift+J back to the last set, Mod+N moves the window to a new set, Mod+Left/Right
+the window there), Mod+Alt+1–9 bring up a board (Mod+Shift+1–9 move the window there,
+Mod+Alt+Shift+1–9 move it and follow), Mod+Up/Down walk the tiles and on through the rail's
+boards, Mod+Shift+J back to the last board, Mod+N moves the window to a new board, Mod+Left/Right
 focus and Mod+Shift+arrows swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G
 groups and Mod+Ctrl+G pops a tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next
 window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
 the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the
-window to every set, Mod+B picks from the clipboard history (Up/Down, Enter pastes, Shift+Enter
+window to every board, Mod+B picks from the clipboard history (Up/Down, Enter pastes, Shift+Enter
 only copies, Backspace removes it, Escape closes), and the media keys change volume and brightness
 and control the playing media player.
 
-lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
+The menu island's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
 right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
-with comments; the control center's Settings and Power pages change them and write them back
+with comments; the hub's Settings and Power pages change them and write them back
 into `config.toml`, comments and all (a backup is kept as `config.toml.bak-lebedia`).
 
 Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, screen-off or
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
 (keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
 
-`pin` shows a window in every set, and it goes along when its output shows another workspace.
-A tiled window gets a band along the stage edge it's nearest to, as wide as it is and at most
-half the stage (more if the app needs it); it keeps its own height (or width) in it where it
-was, and every set tiles the rest, so nothing overlaps (a calculator next to whatever set is
-staged, and in every set's preview in the strip). `focus` and `focus next` go into and out of it;
+`pin` shows a window on every board, and it goes along when its output shows another workspace.
+A tiled window gets a band along the canvas edge it's nearest to, as wide as it is and at most
+half the canvas (more if the app needs it); it keeps its own height (or width) in it where it
+was, and every board tiles the rest, so nothing overlaps (a calculator next to whatever board
+is up, and in every board's preview in the rail). `focus` and `focus next` go into and out of it;
 `resize` moves the band's inner edge, from it or from the tile beside it, and resizes it along
 the band; `move` takes it across to the other side, or along the band to its end and from there
 onto that edge. Maximized windows stop at the band; fullscreen ones cover it. A floating window
-floats where it is, above every set. `pin` again, `toggle-floating`, or moving the window to a
-set or workspace puts it back into the staged set.
+floats where it is, above every board. `pin` again, `toggle-floating`, or moving the window to a
+board or workspace puts it back onto the current board.
 
 Picture-in-picture windows (Chromium's and Firefox's) are pinned floating in the bottom right
 corner, without taking the focus. A window rule's `pin = true` pins a window as it opens (in a
@@ -129,7 +130,7 @@ band, or floating if it floats), `pin = false` keeps picture-in-picture from bei
 With `general.mouse_follows_focus` (on by default) the pointer moves into a window that gets the
 focus from the keyboard, or by opening or closing; a click leaves it where it is.
 
-Windows only seen in the strip get few frame callbacks (at most `thumbnail_fps` a second, and
+Windows only seen in the rail get few frame callbacks (at most `thumbnail_fps` a second, and
 only when their output redraws anyway), hidden ones none, so apps hardly draw what nobody sees.
 The windows of an app playing media (MPRIS, matched by process) get one every refresh wherever
 they are, so their video keeps going.
@@ -153,7 +154,7 @@ xe). The log says what it got (`priority:` and `GPU context priority:`).
 ## IPC
 
 ```sh
-lebedia msg stage cycle-next          # any action
+lebedia msg board next               # any action
 lebedia msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard
 lebedia msg event-stream              # one JSON line per state change
 ```
@@ -163,15 +164,17 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
 
 ## How it's built
 
-- `src/layout/set.rs`: sets, tiles (tabs) and the strip with its trailing empty set;
+- `src/layout/set.rs`: boards (`Set` in the code), tiles (tabs) and the rail (`Strip`) with its
+  trailing empty board;
   `src/layout/tiling.rs`: the `Tiling` trait and dwindle.
-- `src/layout/stage.rs`: a port of the hypr-stage plugin's `stripLayout()` (one slot per set).
-- `src/layout/pin.rs`: the bands of pinned tiles: where a window docks, and the stage left for
-  the sets once the bands are taken off.
+- `src/layout/stage.rs`: the rail and canvas geometry, a port of the hypr-stage plugin's
+  `stripLayout()` (one slot per board).
+- `src/layout/pin.rs`: the bands of pinned tiles: where a window docks, and the canvas left for
+  the boards once the bands are taken off.
 - `src/layout/tilt.rs`: its perspective math, inverted per pixel; the same math drives the
   plane shader (`src/render/shaders.rs`) that draws each window into its part of a tilted slot,
   and click hit-testing.
-- `src/wm/`: windows, workspaces, outputs, set actions and the redraw state machine.
+- `src/wm/`: windows, workspaces, outputs, board actions and the redraw state machine.
 - `src/render/`: element collection, thumbnails (offscreen copies with mipmaps, re-rendered
   only on commit and at most `thumbnail_fps`), rounded clipping, borders, animations, the
   wallpaper, and the blur behind special workspaces (`blur.rs`: an offscreen copy redrawn on
@@ -180,8 +183,8 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
   tab bars, leblaunch (`.desktop` index, icon themes, fuzzy ranking), the lock screen (PAM on a
   worker thread), the media actions, and `node/`, the declarative toolkit plugin pages are made
   of (layout, drawing, hit regions).
-- `src/lebmenu/`: the menubar (with its toolbar and the notification pop-ups, `popups.rs`), the
-  control center panel, the plugin interface, the built-in plugins and the host for external
+- `src/lebmenu/`: the menu island (with its toolbar and the notification pop-ups, `popups.rs`),
+  the hub (`panel.rs`), the plugin interface, the built-in plugins and the host for external
   ones.
 - `src/services/`: D-Bus services (UPower, power profiles, logind, NetworkManager, BlueZ with a
   pairing agent, MPRIS, fprintd, and the notification server) as supervised tasks on one
