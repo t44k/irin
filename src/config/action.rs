@@ -220,6 +220,9 @@ pub enum Action {
     Focus(Direction),
     /// `focus-or-set up|down`: the tile that way, or past the set's edge the set that way.
     FocusOrSet(Direction),
+    /// `move-or-board up|down`: the tile swapped that way, or past the board's edge the window
+    /// moved to the board that way.
+    MoveOrBoard(Direction),
     /// `rail full|compact|hidden|cycle`: how the menu island and rail show on the active output
     /// (`None` cycles).
     Rail(Option<crate::config::RailMode>),
@@ -343,6 +346,10 @@ impl Action {
                 "cycle" | "next" => None,
                 mode => Some(crate::config::RailMode::parse(mode).with_context(|| format!("`{verb}` takes full, compact, hidden or cycle, not `{mode}`"))?),
             }),
+            "move-or-board" | "move-or-set" => match Direction::parse(need(0)?)? {
+                dir @ (Direction::Up | Direction::Down) => Action::MoveOrBoard(dir),
+                _ => bail!("`{verb}` goes up or down (the rail's boards are stacked)"),
+            },
             "move" => Action::Move(Direction::parse(need(0)?)?),
             "resize" => {
                 let dir = Direction::parse(need(0)?)?;
@@ -687,6 +694,8 @@ mod tests {
         assert_eq!(Action::parse("clipboard pick").unwrap(), Action::Clipboard(ClipAction::Pick(PickCmd::Toggle)));
         assert_eq!(Action::parse("rail cycle").unwrap(), Action::Rail(None));
         assert_eq!(Action::parse("board toggle-pin").unwrap(), Action::Stage(StageCmd::Pin(None)));
+        assert_eq!(Action::parse("move-or-board down").unwrap(), Action::MoveOrBoard(Direction::Down));
+        assert!(Action::parse("move-or-board left").is_err());
         assert_eq!(Action::parse("island compact").unwrap(), Action::Rail(Some(crate::config::RailMode::Compact)));
         assert!(Action::parse("rail sideways").is_err());
         // The board vocabulary, with the old names still understood.

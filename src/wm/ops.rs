@@ -512,6 +512,8 @@ impl Lebedia {
         {
             target_ws = Some(RuleWorkspace::Special(name.clone()));
             silent = true;
+            // Each on a board of its own.
+            new_set = true;
         }
         // A pending `spawn_on_empty` claims the next window (within a few seconds).
         self.pending_spawn_targets.retain(|(_, at)| now.duration_since(*at).as_secs() < 10);

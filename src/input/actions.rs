@@ -48,7 +48,10 @@ impl State {
             Action::Rail(mode) => lb.rail_cmd(mode),
             Action::FocusNext => lb.focus_cycle(true),
             Action::FocusPrev => lb.focus_cycle(false),
-            Action::Move(dir) => lb.move_dir(dir),
+            Action::Move(dir) => {
+                lb.move_dir(dir);
+            }
+            Action::MoveOrBoard(dir) => lb.move_or_board(dir),
             Action::Resize { dir, px } => lb.resize_dir(dir, f64::from(px)),
             Action::ToggleSplit => lb.toggle_split(),
             Action::Layout(name) => lb.set_layout(&name),

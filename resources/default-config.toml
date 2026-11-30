@@ -312,10 +312,12 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # Tiles of the current board. Past the last tile, focus moves on to the next output.
 "Mod+Left" = "focus left"
 "Mod+Right" = "focus right"
+# Mod+Shift+Up/Down swap tiles, and past the board's edge take the window to the board above
+# or below; Mod+N takes it to a new board right after this one.
 "Mod+Shift+Left" = "move left"
 "Mod+Shift+Right" = "move right"
-"Mod+Shift+Up" = "move up"
-"Mod+Shift+Down" = "move down"
+"Mod+Shift+Up" = "move-or-board up"
+"Mod+Shift+Down" = "move-or-board down"
 "Mod+Ctrl+Left" = { action = "resize left", repeat = true }
 "Mod+Ctrl+Right" = { action = "resize right", repeat = true }
 "Mod+Ctrl+Up" = { action = "resize up", repeat = true }

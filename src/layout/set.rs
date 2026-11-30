@@ -408,6 +408,16 @@ impl Strip {
         true
     }
 
+    /// A new empty board at `index` (at most before the empty tail). Returns its index.
+    pub fn insert_board(&mut self, index: usize) -> usize {
+        let index = index.min(self.sets.len() - 1);
+        self.sets.insert(index, Set::new(&self.tiling));
+        if self.current >= index {
+            self.current += 1;
+        }
+        index
+    }
+
     pub fn set_tiling(&mut self, name: &str) {
         self.tiling = name.to_string();
     }
@@ -421,6 +431,25 @@ mod tests {
 
     fn area() -> Rect {
         Rectangle::new((0.0, 0.0).into(), (1600.0, 1000.0).into())
+    }
+
+    #[test]
+    fn a_new_board_goes_in_after_the_current_one() {
+        let mut strip = Strip::new("dwindle");
+        for w in 1..=2 {
+            strip.current_mut().add_tiled(WindowId(w), area(), false);
+            strip.normalize();
+            strip.current = strip.sets.len() - 1;
+        }
+        strip.select(0);
+        let first = strip.sets[0].id;
+        let at = strip.insert_board(1);
+        assert_eq!(at, 1);
+        assert!(strip.sets[1].is_empty());
+        assert_eq!(strip.current().id, first, "still on the same board");
+        assert_eq!(strip.sets.len(), 4);
+        // Never after the empty tail.
+        assert_eq!(strip.insert_board(99), strip.sets.len() - 2);
     }
 
     #[test]

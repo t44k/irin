@@ -58,7 +58,9 @@ string or `{ action, repeat, locked }`, and `Mod` stands for `general.mod`.
 
 Actions:
 - **Boards:** `board <next|prev|toggle-last|select N|pin|unpin|toggle-pin>` (N past the end
-  picks the empty board; N counts pinned boards first), `move-to-board <N|next|prev|new> [silent]`, `board-move <up|down>`. The old names
+  picks the empty board; N counts pinned boards first), `move-to-board <N|next|prev|new> [silent]` (`new`: a new board right after the current one),
+  `move-or-board <up|down>` (the tile swapped that way; past the board's edge the window goes to
+  the board above or below), `board-move <up|down>`. The old names
   (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
 - **Tiles of the current board:** `focus <dir|next|prev>` (past the edge, focus moves to the next
   output), `focus-or-board <up|down>` (past the edge, the board above or below, entered at the
@@ -95,8 +97,9 @@ The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the hub
 (Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Ctrl+Shift+1–9 move
 the window there), Mod+Alt+1–9 bring up a board (Mod+Shift+1–9 move the window there,
 Mod+Alt+Shift+1–9 move it and follow), Mod+Up/Down walk the tiles and on through the rail's
-boards, Mod+Shift+J back to the last board, Mod+N moves the window to a new board, Mod+Left/Right
-focus and Mod+Shift+arrows swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G
+boards, Mod+Shift+J back to the last board, Mod+N moves the window to a new board right after this one, Mod+Left/Right
+focus and Mod+Shift+arrows swap tiles (Mod+Shift+Up/Down past the board's edge move the window to
+the board above or below), Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G
 groups and Mod+Ctrl+G pops a tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next
 window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
 the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the

@@ -151,27 +151,41 @@ impl Lebedia {
 
     /// Swaps the focused tile with its neighbour in `dir`; a pinned tile moves its band instead
     /// (see `pin::moved`).
-    pub fn move_dir(&mut self, dir: Direction) {
-        let Some(id) = self.focused_window() else { return };
-        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+    /// Returns whether it moved.
+    pub fn move_dir(&mut self, dir: Direction) -> bool {
+        let Some(id) = self.focused_window() else { return false };
+        let Some(ws) = self.window(id).map(|w| w.workspace) else { return false };
         let gap = self.config.layout.gaps_in;
         if let Some((index, area)) = self.pinned_band(ws, id) {
             let window = self.placement(id).map(|p| p.rect).unwrap_or(area);
             let hints = self.size_hints(id);
-            let Some(workspace) = self.workspace_mut(ws) else { return };
-            if let Some(moved) = pin::moved(workspace.pinned_tiles[index], dir, window, area, hints) {
-                workspace.pinned_tiles[index] = moved;
-                self.arrange_workspace(ws);
-            }
-            return;
+            let Some(workspace) = self.workspace_mut(ws) else { return false };
+            let Some(moved) = pin::moved(workspace.pinned_tiles[index], dir, window, area, hints) else { return false };
+            workspace.pinned_tiles[index] = moved;
+            self.arrange_workspace(ws);
+            return true;
         }
-        let Some(workspace) = self.workspace_mut(ws) else { return };
+        let Some(workspace) = self.workspace_mut(ws) else { return false };
         let stage = workspace.tiling_area;
         let set = workspace.set_mut();
-        let Some(from) = set.tile_of(id) else { return };
-        let Some(to) = set.neighbor_tile(from, dir, stage, gap) else { return };
+        let Some(from) = set.tile_of(id) else { return false };
+        let Some(to) = set.neighbor_tile(from, dir, stage, gap) else { return false };
         set.tiling.swap(from, to);
         self.arrange_workspace(ws);
+        true
+    }
+
+    /// `move-or-board up|down`: swaps the focused tile with the one above or below; past the
+    /// board's edge (or for a floating window), the window goes to the board above or below and
+    /// the focus follows. A pinned window only moves within its band.
+    pub fn move_or_board(&mut self, dir: Direction) {
+        let Some(id) = self.focused_window() else { return };
+        let pinned = self.window(id).and_then(|w| self.workspace(w.workspace)).is_some_and(|w| w.is_pinned(id));
+        if self.move_dir(dir) || pinned {
+            return;
+        }
+        let target = if dir == Direction::Up { SetTarget::Prev } else { SetTarget::Next };
+        self.move_to_set(target, false);
     }
 
     /// Moves the focused tile's edge in `dir` by `px` (negative shrinks). A band's inner edge
@@ -386,7 +400,8 @@ impl Lebedia {
             SetTarget::Next => (from + 1).min(last),
             SetTarget::Prev if from > 0 => from - 1,
             SetTarget::Prev => return,
-            SetTarget::New => last,
+            // A new board right after this one.
+            SetTarget::New => strip.insert_board(from + 1),
         };
         if to == from {
             return;
