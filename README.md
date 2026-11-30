@@ -99,7 +99,8 @@ the accent colour, and Mod+Alt+Space opens the launcher with it still marked), M
 window to every set, and the media keys change volume and brightness and control the playing
 media player.
 
-lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`), the theme
+lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
+right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
 with comments; the control center's Settings and Power pages change them and write them back
 into `config.toml`, comments and all (a backup is kept as `config.toml.bak-lebedia`).

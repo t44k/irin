@@ -1,5 +1,6 @@
 //! The menubar card: the clock with the date under it on the left, and two right-aligned lanes
-//! of compact widgets; a temporary widget takes the whole row under the clock for a moment.
+//! of compact widgets beside them, the workspace widget in the middle of what's free in its row;
+//! a temporary widget takes the whole row under the clock for a moment.
 //! Notification pop-ups stack under it, then the latest copies for a moment after something's
 //! copied, and while the pointer is on it a row of toolbar buttons folds out along its bottom.
 
@@ -14,6 +15,12 @@ use crate::ui::{layout_size, rounded_rect, set_color};
 
 const PAD: f64 = 14.0;
 const WIDGET_GAP: f64 = 10.0;
+/// Between what's on the left of a row and its lane.
+const LEFT_GAP: f64 = 16.0;
+/// At least this much free on both sides of the centred widget.
+const CENTER_GAP: f64 = 10.0;
+/// The widget centred in the free space of its row rather than packed into the lane.
+const CENTERED: &str = "workspace";
 /// The longest a flash's bar gets, however wide the row under the clock.
 const FLASH_BAR: f64 = 240.0;
 
@@ -191,55 +198,55 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
     // A flash (volume, brightness) takes the whole row under the clock; the widgets on that row
     // make room for it.
     let mut flash_w = None;
+    let mut second_w: f64 = 0.0;
     if let Some(hint) = &content.hint {
         let layout = layout_on(cr, &style.small_font, hint, Some(column), false);
         cr.move_to(PAD, line2);
         set_color(cr, colors.accent);
         pangocairo::functions::show_layout(cr, &layout);
-        left_w = left_w.max(layout_size(&layout).0);
+        second_w = layout_size(&layout).0;
     } else if let Some(flash) = &content.flash {
-        flash_w = Some(draw_flash(cr, PAD, line2, line_h, right - PAD, flash, &style));
+        let w = draw_flash(cr, PAD, line2, line_h, right - PAD, flash, &style);
+        flash_w = Some(w);
+        second_w = w;
     } else if let Some(date) = &date {
         cr.move_to(PAD, line2);
         set_color(cr, colors.dim);
         pangocairo::functions::show_layout(cr, date);
-        left_w = left_w.max(layout_size(date).0);
-    }
-    if clock.is_some() {
-        left_w = column;
+        second_w = layout_size(date).0;
     }
 
-    // Right: the lanes, right-aligned; widgets that don't fit are left out from the end. A single
-    // lane sits in the middle, or on the top row while a flash has the bottom one.
-    let room = (right - PAD - left_w - 16.0).max(0.0);
+    // Right: a lane per row, right-aligned beside what's on the left of that row (the clock on
+    // the top one, the date's column or a flash on the bottom one), the workspace widget in the
+    // middle of what's left free. A single lane sits in the middle of the card, or on the top row
+    // while a flash has the bottom one.
+    let (top_left, bottom_left) = match clock {
+        Some(_) => (PAD + left_w, PAD + column),
+        // Without the clock the second line sits in the middle, beside both rows.
+        None => (PAD + second_w, PAD + second_w),
+    };
+    let flash_left = flash_w.map(|w| PAD + w);
     let mut out = BarLayout::default();
-    let single = if flash_w.is_some() { height * 0.34 } else { height * 0.5 };
-    let lanes: [(&[(String, WidgetView)], f64, bool); 2] = if content.bottom.is_empty() {
-        [(&content.top, single, false), (&[], 0.0, false)]
+    let single = if flash_w.is_some() { (height * 0.34, top_left) } else { (height * 0.5, bottom_left.max(top_left)) };
+    let lanes: [(&[(String, WidgetView)], f64, f64, Option<f64>); 2] = if content.bottom.is_empty() {
+        [(&content.top, single.0, single.1, None), (&[], 0.0, 0.0, None)]
     } else if content.top.is_empty() {
-        [(&content.bottom, single, false), (&[], 0.0, false)]
+        [(&content.bottom, single.0, single.1, None), (&[], 0.0, 0.0, None)]
     } else {
-        [(&content.top, height * 0.34, false), (&content.bottom, height * 0.68, true)]
+        [(&content.top, height * 0.34, top_left, None), (&content.bottom, height * 0.68, bottom_left, flash_left)]
     };
     let lane_h = height * 0.34;
-    for (widgets, cy, bottom_row) in lanes {
+    for (widgets, cy, left, beside) in lanes {
         let mut sized: Vec<(&String, &WidgetView, f64)> =
             widgets.iter().map(|(id, view)| (id, view, widget_width(cr, view, width, &style))).collect();
-        while !sized.is_empty() && lane_width(&sized) > room {
-            sized.pop();
-        }
-        // Beside a flash, the ones nearest it go first.
-        if let Some(flash_w) = flash_w.filter(|_| bottom_row) {
-            let room = (right - PAD - flash_w - 16.0).max(0.0);
-            while !sized.is_empty() && lane_width(&sized) > room {
-                sized.remove(0);
-            }
-        }
-        let mut x = right - lane_width(&sized);
-        for (id, view, w) in sized {
+        let center = sized.iter().position(|(id, ..)| id.as_str() == CENTERED).map(|i| sized.remove(i));
+        let widths: Vec<f64> = sized.iter().map(|s| s.2).collect();
+        let row = row_layout(left, beside, right, center.map(|c| c.2), &widths);
+        let placed = row.kept.clone().zip(row.xs.iter().copied()).map(|(i, x)| (sized[i], x));
+        let centered = center.zip(row.center_x);
+        for ((id, view, w), x) in placed.chain(centered) {
             draw_widget(cr, x, cy, view, width, &style);
             out.widgets.push((Bounds::new(x - WIDGET_GAP / 2.0, cy - lane_h / 2.0, w + WIDGET_GAP, lane_h), id.clone()));
-            x += w + WIDGET_GAP;
         }
     }
 
@@ -553,9 +560,47 @@ fn draw_toolbar(cr: &cairo::Context, width: f64, top: f64, content: &BarContent,
     boxes
 }
 
-fn lane_width(sized: &[(&String, &WidgetView, f64)]) -> f64 {
-    let n = sized.len();
-    sized.iter().map(|s| s.2).sum::<f64>() + WIDGET_GAP * n.saturating_sub(1) as f64
+/// Where one row's widgets go.
+#[derive(Debug, PartialEq)]
+struct RowLayout {
+    /// The lane's widgets that fit.
+    kept: std::ops::Range<usize>,
+    /// Their x.
+    xs: Vec<f64>,
+    /// The centred widget's x, if it fits.
+    center_x: Option<f64>,
+}
+
+/// Lays out a row whose left part ends at `left` (or at `beside`, a flash taking more of it):
+/// the lane's `widths` right-aligned at `right`, left out from the end while they don't fit
+/// beside `left` and from the front while they don't fit beside the flash; the `center` widget
+/// keeps its room first and sits in the middle of the space between the left part and the lane.
+fn row_layout(left: f64, beside: Option<f64>, right: f64, center: Option<f64>, widths: &[f64]) -> RowLayout {
+    let span = |r: &std::ops::Range<usize>| widths[r.clone()].iter().sum::<f64>() + WIDGET_GAP * r.len().saturating_sub(1) as f64;
+    let row_left = beside.unwrap_or(left);
+    let center = center.filter(|w| right - row_left >= w + 2.0 * CENTER_GAP);
+    let reserve = center.map_or(LEFT_GAP, |w| w + 2.0 * CENTER_GAP);
+    let mut kept = 0..widths.len();
+    while !kept.is_empty() && span(&kept) > right - left - reserve {
+        kept.end -= 1;
+    }
+    // Beside a flash, the ones nearest it go first.
+    if beside.is_some() {
+        while !kept.is_empty() && span(&kept) > right - row_left - reserve {
+            kept.start += 1;
+        }
+    }
+    let start = right - span(&kept);
+    let mut xs = Vec::with_capacity(kept.len());
+    let mut x = start;
+    for i in kept.clone() {
+        xs.push(x);
+        x += widths[i] + WIDGET_GAP;
+    }
+    let lane_left = if kept.is_empty() { right } else { start };
+    let center_x =
+        center.map(|w| ((row_left + lane_left - w) / 2.0).max(row_left + CENTER_GAP).min(lane_left - CENTER_GAP - w));
+    RowLayout { kept, xs, center_x }
 }
 
 fn bar_width(card_width: f64) -> f64 {
@@ -729,4 +774,42 @@ fn draw_segments(cr: &cairo::Context, x: f64, cy: f64, w: f64, h: f64, segments:
         sx += sw;
     }
     let _ = cr.restore();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workspace_sits_between_the_clock_and_the_lane() {
+        // The laptop's card: clock ends at 64, lane ends at 266; cpu 98, weather 42, workspace 21.
+        let row = row_layout(64.0, None, 266.0, Some(21.0), &[98.0, 42.0]);
+        assert_eq!(row.kept, 0..2);
+        assert_eq!(row.xs, vec![116.0, 224.0]);
+        let x = row.center_x.unwrap();
+        assert_eq!(x - 64.0, 116.0 - (x + 21.0), "centred: {x}");
+        // No lane: centred in the whole row.
+        let row = row_layout(64.0, None, 266.0, Some(21.0), &[]);
+        assert_eq!(row.center_x, Some((64.0 + 266.0 - 21.0) / 2.0));
+    }
+
+    #[test]
+    fn the_lane_gives_way_from_its_end_and_beside_a_flash_from_its_front() {
+        // Too wide: the last one goes, the centred one stays.
+        let row = row_layout(64.0, None, 266.0, Some(21.0), &[98.0, 42.0, 60.0]);
+        assert_eq!(row.kept, 0..2);
+        assert!(row.center_x.is_some());
+        // Without a centred widget the lane may come closer.
+        let row = row_layout(64.0, None, 266.0, None, &[98.0, 42.0, 20.0]);
+        assert_eq!(row.kept, 0..3);
+        assert_eq!(row.center_x, None);
+        // A flash reaching to 150: the ones nearest it go.
+        let row = row_layout(50.0, Some(150.0), 266.0, None, &[30.0, 30.0, 30.0]);
+        assert_eq!(row.kept, 1..3);
+        assert_eq!(row.xs, vec![196.0, 236.0]);
+        // A flash over the whole row: nothing fits.
+        let row = row_layout(50.0, Some(252.0), 266.0, Some(21.0), &[30.0]);
+        assert!(row.kept.is_empty());
+        assert_eq!(row.center_x, None);
+    }
 }
