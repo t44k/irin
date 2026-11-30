@@ -380,6 +380,7 @@ impl State {
                     let outputs: Vec<Output> =
                         udev.gpu.take().map(|g| g.surfaces.into_values().map(|s| s.output).collect()).unwrap_or_default();
                     for output in outputs {
+                        self.gamma_output_removed(&output);
                         self.lebedia.remove_output(&output);
                     }
                 }

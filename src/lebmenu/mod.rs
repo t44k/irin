@@ -605,7 +605,13 @@ impl Lebedia {
             // Toggles stay to show their new state; anything that opens or grabs something
             // folds the toolbar out of the way (and out of a screenshot).
             let stays = effects.iter().all(|e| {
-                matches!(e, Effect::Action(crate::config::Action::KeepAwake(_)) | Effect::Service(_) | Effect::Changed | Effect::EditConfig(_))
+                matches!(
+                    e,
+                    Effect::Action(crate::config::Action::KeepAwake(_) | crate::config::Action::Night(_))
+                        | Effect::Service(_)
+                        | Effect::Changed
+                        | Effect::EditConfig(_)
+                )
             });
             if !stays {
                 self.fold_menus();
@@ -784,6 +790,8 @@ mod tests {
             tools: &[],
             notification_images: &HashMap::new(),
             clipboard: &Default::default(),
+            monitors: &Default::default(),
+            night: &Default::default(),
         };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();

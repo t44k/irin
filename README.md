@@ -15,7 +15,7 @@ still work through the usual protocols.
 
 | Area | State |
 |---|---|
-| Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board or a window; the menu island and rail full, compact (an icon per board, the clock as hour over minute, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
+| Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it, the pointer going into it) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
 | The menu island (lebmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: lebedia is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by lebedia and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/lebedia/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
@@ -32,6 +32,8 @@ still work through the usual protocols.
 | Workspaces, the scratchboard and other special workspaces (with their own `autostart` apps, whose windows open there out of sight), floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
 | Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
+| Night light: warmer colours through each monitor's gamma table, by hand, from sunset to sunrise (worked out from the weather's place or `[night]` latitude and longitude), between two times or always, fading in and out; a warmth slider previewed live; per monitor; an app that sets colours itself (noctalia) goes first and night light comes back after it; the hub's Monitors page, a toolbar button and a home tile | done, unit-tested (sun times, schedules), verified headless (where there's no gamma table); the colours to be confirmed on hardware |
+| Touchscreens: fingers go to apps as touch (wl_touch, several at once), on the monitor the touchscreen is on (`[[input.device]] output`, else the built-in panel) and turned with it; on lebedia's own things (rail, menu island, toolbar, hub, launcher, tab bars) and app popup menus a finger acts as the mouse, and dragging scrolls the hub and the launcher; three-finger swipes; touch can be turned off per monitor; the pointer hides while touch is used; a touch that wakes the screens is swallowed | done, verified headless with `touch` actions and a GTK app; to be confirmed on a touchscreen |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
 | XWayland | through `xwayland-satellite` when installed |
 | More tiling algorithms (master, columns), a polkit agent | planned |
@@ -62,6 +64,12 @@ Actions:
   `move-or-board <up|down>` (the tile swapped that way; past the board's edge the window goes to
   the board above or below), `board-move <up|down>`. The old names
   (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
+- **Swipes:** three fingers on a touchpad or a touchscreen walk the boards (up: the next one,
+  down: the previous one) and the workspaces (left: the next one, right: the previous one), the
+  content following the fingers. `[[gesture]]` entries (`fingers`, `direction`: left, right, up,
+  down, horizontal or vertical, `action`) add others; any for three fingers replaces the built-in
+  ones, and `action = "none"` leaves that many fingers to the apps. On a touchscreen the fingers
+  have to come down together (within 0.3 s), and what they had started in an app is cancelled.
 - **Tiles of the current board:** `focus <dir|next|prev>` (past the edge, focus moves to the next
   output), `focus-or-board <up|down>` (past the edge, the board above or below, entered at the
   tile nearest that edge), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
@@ -76,7 +84,7 @@ Actions:
 - **The menu island and rail:** `rail <full|compact|hidden|cycle>` on the active output (it
   starts as `[[output]] rail` or `[layout.rail] mode` says).
 - **Shell:** `launcher [toggle|open|close|type <text>]`, `hub [toggle|open|close] [page]`
-  (pages: home, power, wifi, bluetooth, media, weather, system, settings, external plugin ids),
+  (pages: home, power, monitors, wifi, bluetooth, media, weather, system, settings, external plugin ids),
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
   `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|
@@ -85,7 +93,11 @@ Actions:
   (the history under the menu island, with the keyboard).
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
   <off|monitors|machine|lid|cycle>`, `power-profile <name|cycle>`, `lid <open|close>` (testing).
-- **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse.
+- **Night light:** `night <on|off|toggle>` switches it by hand until its schedule next changes
+  (for good with no schedule), `night auto` goes back to the schedule, `night preview <kelvin|off>`
+  shows a warmth on every monitor for now.
+- **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse;
+  `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>` as a touchscreen.
 - **Screenshots:** `screenshot [screen|region|all] [edit]`: the focused screen (or a region picked
   with slurp, or every screen) saved under `[screenshot] dir` and copied, or with `edit` handed to
   `[screenshot] editor`. Print and the XF86 keys reach their binds over the launcher, the hub and
@@ -115,8 +127,24 @@ and control the playing media player.
 The menu island's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
 right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
-with comments; the hub's Settings and Power pages change them and write them back
+with comments; the hub's Settings, Power and Monitors pages change them and write them back
 into `config.toml`, comments and all (a backup is kept as `config.toml.bak-lebedia`).
+
+Night light (`[night]`) warms the white point through the monitors' gamma tables (so screenshots
+stay true). `schedule` is `off` (only by hand), `sun` (sunset to sunrise at `[night]` or
+`[plugins.weather]` latitude and longitude; without a place, `start` and `end` stand in), `times`
+(`start` to `end`, across midnight too) or `always`; `temperature` is the warmth at night
+(1500–6500 K) and `fade` the minutes it takes to warm up after the start and to cool down
+before the end. `[[output]] night = false` leaves a monitor out. Switched by hand (`night on`, the
+Monitors page, the toolbar's moon or the home tile), it stays so until the schedule next changes.
+While an app holds a monitor's gamma table (wlr-gamma-control, e.g. noctalia's night light), it
+decides; lebedia's comes back when it lets go. It needs the DRM backend (nested and headless
+outputs have no gamma table; the Monitors page says so).
+
+A touchscreen is on the monitor `[[input.device]] output` names (a connector or `desc:`, as
+`[[output]] match`), else the built-in panel, else the first; the Monitors page can move it to
+another monitor ("Use … here") and turn touch off per monitor (`[[output]] touch = false`;
+touches there are ignored and don't wake the screens).
 
 Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, screen-off or
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
@@ -172,7 +200,7 @@ xe). The log says what it got (`priority:` and `GPU context priority:`).
 
 ```sh
 lebedia msg board next               # any action
-lebedia msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard
+lebedia msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard, night
 lebedia msg event-stream              # one JSON line per state change
 ```
 
@@ -209,6 +237,10 @@ The socket is `$XDG_RUNTIME_DIR/lebedia.$WAYLAND_DISPLAY.sock` (`$LEBEDIA_SOCKET
   default to off, so tests can't act on the machine); `LEBEDIA_NOTIFICATIONS=dbus` runs the
   notification server alone, for tests in a private bus (`dbus-run-session`).
 - `src/power/`: idle stages, keep-awake, the lid, lock before sleep.
+- `src/night.rs`: night light: sunrise and sunset, the white point for a temperature, the schedule
+  (with fades and switching by hand) and the gamma tables it sets, behind any gamma client's.
+- `src/input/touch.rs`: touchscreens: which monitor each is on, touches to clients or acting as
+  the mouse on lebedia's own things.
 - `src/theme/`: Material color roles, palettes generated from the wallpaper or an accent
   (material-colors), cached for the next start.
 - `src/protocols/`: ext-workspace, wlr-foreign-toplevel, wlr-gamma-control and

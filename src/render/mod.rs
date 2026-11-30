@@ -449,6 +449,10 @@ impl Lebedia {
                     .map(OutputElements::Surface),
             );
         }
+        // Hidden while a touchscreen is used, until the mouse moves.
+        if self.touch.hide_cursor {
+            return;
+        }
         match &self.cursor_status {
             CursorImageStatus::Hidden => (),
             CursorImageStatus::Surface(surface) => {

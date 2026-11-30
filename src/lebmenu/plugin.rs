@@ -166,6 +166,34 @@ pub struct WidgetEntry {
     pub plugin: String,
 }
 
+/// A monitor, as the Monitors page shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MonitorCx {
+    /// The connector (`eDP-1`).
+    pub name: String,
+    /// "<make> <model> <serial>".
+    pub description: String,
+    /// Width and height in pixels, refresh in mHz.
+    pub mode: Option<(i32, i32, i32)>,
+    pub scale: f64,
+    /// What night light does on it.
+    pub night: Option<crate::night::OutputNight>,
+    /// Whether touch on it is used (`[[output]] touch`).
+    pub touch: bool,
+    /// The touchscreens on it.
+    pub touchscreens: Vec<String>,
+    /// The built-in panel.
+    pub builtin: bool,
+}
+
+/// The monitors and the touchscreens.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MonitorsCx {
+    pub monitors: Vec<MonitorCx>,
+    /// Every touchscreen, and the monitor it's on.
+    pub touchscreens: Vec<(String, Option<String>)>,
+}
+
 /// What plugins see.
 pub struct Cx<'a> {
     pub now: chrono::DateTime<chrono::Local>,
@@ -183,6 +211,9 @@ pub struct Cx<'a> {
     pub notification_images: &'a std::collections::HashMap<u32, cairo::ImageSurface>,
     /// The clipboard history (pictures drawn as `clip:<id>`).
     pub clipboard: &'a crate::clipboard::Clipboard,
+    pub monitors: &'a MonitorsCx,
+    /// Night light's override and preview.
+    pub night: &'a crate::night::NightState,
 }
 
 /// What plugins ask for.

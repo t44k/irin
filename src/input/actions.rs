@@ -164,6 +164,18 @@ impl State {
                 self.pointer_button(button, ButtonState::Pressed, time);
                 self.pointer_button(button, ButtonState::Released, time);
             }
+            Action::Touch(cmd) => self.touch_test(cmd),
+            Action::Night(cmd) => {
+                use crate::config::action::NightCmd;
+                match cmd {
+                    NightCmd::Set(on) => lb.set_night(on, false),
+                    NightCmd::Auto => lb.set_night(None, true),
+                    NightCmd::Preview(kelvin) => {
+                        lb.night.preview = kelvin.map(|k| k.clamp(crate::config::NIGHT_MIN_K, crate::config::NIGHT_MAX_K));
+                        lb.rearm_night_timer();
+                    }
+                }
+            }
             Action::Player(cmd) => lb.player_cmd(cmd),
             Action::Plugin(id, args) => lb.plugin_ipc(&id, args),
             Action::Weather(None) => lb.refresh_weather(),

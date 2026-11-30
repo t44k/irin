@@ -139,6 +139,25 @@ pub enum Shortcut {
     Paste,
 }
 
+/// A finger as from a touchscreen, at global logical coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TouchCmd {
+    Tap(f64, f64),
+    Down(u32, f64, f64),
+    Move(u32, f64, f64),
+    Up(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NightCmd {
+    /// On or off by hand (`None`: the other way from now).
+    Set(Option<bool>),
+    /// Back to the schedule.
+    Auto,
+    /// Every monitor at this warmth (kelvin) for now, or not.
+    Preview(Option<u32>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toggle {
     On,
@@ -285,6 +304,12 @@ pub enum Action {
     /// as the mouse would (for testing).
     PointerMove(f64, f64),
     PointerClick(u32),
+    /// `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>`: acts as a
+    /// touchscreen would (for testing).
+    Touch(TouchCmd),
+    /// `night on|off|toggle|auto` (by hand until the schedule next changes; `auto` goes back to
+    /// it), or `night preview <kelvin|off>` (every monitor at that warmth for now).
+    Night(NightCmd),
     /// `notifications dnd [on|off|toggle]`, `clear`, `dismiss [id]`, `invoke <id> [action]`,
     /// `take-over`.
     Notifications(NotifyAction),
@@ -617,6 +642,36 @@ impl Action {
                 }),
                 _ => bail!("`pointer` takes move <x> <y> or click [left|right|middle]"),
             },
+            "touch" => {
+                const USAGE: &str = "`touch` takes tap <x> <y>, down <slot> <x> <y>, move <slot> <x> <y> or up <slot>";
+                let num = |i: usize| -> anyhow::Result<f64> { arg(i).and_then(|v| v.parse().ok()).context(USAGE) };
+                let slot = || -> anyhow::Result<u32> { arg(1).and_then(|v| v.parse().ok()).context(USAGE) };
+                Action::Touch(match arg(0) {
+                    Some("tap") => TouchCmd::Tap(num(1)?, num(2)?),
+                    Some("down") => TouchCmd::Down(slot()?, num(2)?, num(3)?),
+                    Some("move") => TouchCmd::Move(slot()?, num(2)?, num(3)?),
+                    Some("up") => TouchCmd::Up(slot()?),
+                    _ => bail!(USAGE),
+                })
+            }
+            "night" => Action::Night(match arg(0) {
+                Some("on") => NightCmd::Set(Some(true)),
+                Some("off") => NightCmd::Set(Some(false)),
+                Some("toggle") => NightCmd::Set(None),
+                Some("auto") => NightCmd::Auto,
+                Some("preview") => NightCmd::Preview(match arg(1) {
+                    Some("off") | None => None,
+                    Some(k) => Some(
+                        k.trim_end_matches(['K', 'k'])
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|k| (1000..=10000).contains(k))
+                            .context("`night preview` takes a temperature in kelvin (1500–6500) or off")?,
+                    ),
+                }),
+                Some(other) => bail!("`night` takes on, off, toggle, auto or preview <kelvin|off>, not `{other}`"),
+                None => bail!("`night` takes on, off, toggle, auto or preview <kelvin|off>"),
+            }),
             "clipboard" => {
                 let nth = || -> anyhow::Result<ClipRef> {
                     let n = arg(1).map_or(Ok(1), |n| n.parse::<usize>()).context("`clipboard` takes a position (1 is the newest)")?;
@@ -765,6 +820,24 @@ mod tests {
         assert_eq!(Action::parse("session poweroff").unwrap(), Action::Session(SessionAction::PowerOff));
         assert!(Action::parse("session").is_err());
         assert_eq!(Action::parse("power-profile power-saver").unwrap(), Action::PowerProfile(Some("power-saver".into())));
+    }
+
+    #[test]
+    fn parses_night_and_touch() {
+        assert_eq!(Action::parse("night on").unwrap(), Action::Night(NightCmd::Set(Some(true))));
+        assert_eq!(Action::parse("night toggle").unwrap(), Action::Night(NightCmd::Set(None)));
+        // Alone it's the `lebedia msg night` query.
+        assert!(Action::parse("night").is_err());
+        assert_eq!(Action::parse("night auto").unwrap(), Action::Night(NightCmd::Auto));
+        assert_eq!(Action::parse("night preview 3200K").unwrap(), Action::Night(NightCmd::Preview(Some(3200))));
+        assert_eq!(Action::parse("night preview off").unwrap(), Action::Night(NightCmd::Preview(None)));
+        assert!(Action::parse("night preview 12").is_err());
+        assert!(Action::parse("night sometimes").is_err());
+        assert_eq!(Action::parse("touch tap 10 20.5").unwrap(), Action::Touch(TouchCmd::Tap(10.0, 20.5)));
+        assert_eq!(Action::parse("touch down 1 10 20").unwrap(), Action::Touch(TouchCmd::Down(1, 10.0, 20.0)));
+        assert_eq!(Action::parse("touch move 1 15 25").unwrap(), Action::Touch(TouchCmd::Move(1, 15.0, 25.0)));
+        assert_eq!(Action::parse("touch up 1").unwrap(), Action::Touch(TouchCmd::Up(1)));
+        assert!(Action::parse("touch down 1 10").is_err());
     }
 
     #[test]

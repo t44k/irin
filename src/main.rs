@@ -9,6 +9,7 @@ mod input;
 mod ipc;
 mod layout;
 mod lebmenu;
+mod night;
 mod paths;
 mod power;
 mod priority;

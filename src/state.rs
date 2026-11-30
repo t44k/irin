@@ -185,6 +185,12 @@ pub struct Lebedia {
     /// The idle timer, re-armed when its inputs change (see `rearm_idle_timer`).
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     pub keep_awake: crate::power::KeepAwake,
+    /// Night light: the override, what each monitor got, and its timer.
+    pub night: crate::night::NightState,
+    /// Touchscreens and the touches under way.
+    pub touch: crate::input::touch::TouchState,
+    /// The monitors as the Monitors page shows them.
+    pub monitors_cx: crate::lebmenu::plugin::MonitorsCx,
     /// Idle sleep was asked for since the last input.
     pub sleep_requested: bool,
     /// The battery ran below `[idle] battery_sleep` while kept awake and the machine was sent to
@@ -208,8 +214,9 @@ pub struct Lebedia {
     pub art: crate::services::art::ArtCache,
     pub weather: crate::services::weather::Weather,
     pub config_writer: crate::config::edit::ConfigWriter,
-    /// Hash of the config text we wrote last, so its reload is skipped.
-    pub config_echo: Option<u64>,
+    /// Hashes of the config texts we wrote and haven't seen come back yet, oldest first: their
+    /// reloads are skipped (once each, so going back to one by hand later still reloads).
+    pub config_echo: Vec<u64>,
     /// What plugins asked for (and which plugin), carried out where `&mut State` is around.
     pub pending_effects: Vec<(Option<usize>, crate::lebmenu::plugin::Effect)>,
     pub animations: Animations,
@@ -253,6 +260,7 @@ impl State {
             mod_override,
         );
         lebedia.rearm_idle_timer();
+        lebedia.rearm_night_timer();
         lebedia.request_theme();
         lebedia.services_state.weather = crate::services::weather::Weather::cached(&lebedia.config.weather());
         lebedia.refresh_weather();
@@ -333,11 +341,14 @@ impl State {
     }
 
     pub fn reload_config(&mut self) {
-        // Our own settings write coming back: already applied.
-        if let Ok(text) = std::fs::read_to_string(&self.lebedia.config_path)
-            && self.lebedia.config_echo == Some(crate::config::edit::text_hash(&text))
-        {
-            return;
+        // Our own settings writes coming back are already applied, each once; so is an older one
+        // landing while a newer one is on its way (what's in memory is newer still).
+        if let Ok(text) = std::fs::read_to_string(&self.lebedia.config_path) {
+            let hash = crate::config::edit::text_hash(&text);
+            if let Some(index) = self.lebedia.config_echo.iter().position(|h| *h == hash) {
+                self.lebedia.config_echo.drain(..=index);
+                return;
+            }
         }
         match Config::load(&self.lebedia.config_path, self.lebedia.mod_override) {
             Ok(config) => {
@@ -530,6 +541,9 @@ impl Lebedia {
             last_activity: std::time::Instant::now(),
             idle_timer: None,
             keep_awake: config_keep_awake,
+            night: Default::default(),
+            touch: Default::default(),
+            monitors_cx: Default::default(),
             sleep_requested: false,
             battery_slept: false,
             locked_hint: None,
@@ -543,7 +557,7 @@ impl Lebedia {
             art: crate::services::art::ArtCache::new(&loop_handle_for_art),
             weather: crate::services::weather::Weather::new(&loop_handle_for_art),
             config_writer: crate::config::edit::ConfigWriter::new(),
-            config_echo: None,
+            config_echo: Vec::new(),
             pending_effects: Vec::new(),
             animations: Animations::default(),
             xwayland_display: None,
@@ -1003,6 +1017,7 @@ impl Lebedia {
         }
         self.animations.configure(&self.config.animations);
         self.rearm_idle_timer();
+        self.rearm_night_timer();
         self.arrange_all();
         self.refresh_menu();
         self.queue_redraw_all();

@@ -47,8 +47,16 @@ dwt = true
 # [[input.device]]
 # name = "logitech-mx-master-4"
 # natural_scroll = true
+#
+# A touchscreen is on the built-in panel, else the first monitor, unless it says which:
+# [[input.device]]
+# name = "elan-touchscreen"
+# output = "desc:Dell P2418HT"      # or a connector name, as [[output]] match
 
-# Touchpad swipes.
+# Swipes on a touchpad or a touchscreen. Built in: three fingers up the next board, down the
+# previous one, left the next workspace, right the previous one (the content follows the fingers).
+# Any [[gesture]] for three fingers replaces those; `action = "none"` leaves them to the apps.
+# `horizontal` runs `<action> next` going left and `prev` going right; `vertical` next going up.
 # [[gesture]]
 # fingers = 4
 # direction = "horizontal"
@@ -62,6 +70,8 @@ dwt = true
 # scale = 1.666667
 # position = [0, 0]
 # rail = "compact"                # how the menu island and rail start here ([layout.rail] mode)
+# night = false                   # leave it out of night light
+# touch = false                   # ignore touch on it
 
 # Boards: windows live on boards. The current board is tiled on the canvas on
 # the right; every board has a live preview in the cover-flow board rail on the
@@ -142,7 +152,7 @@ icon_theme = "breeze-dark"   # for the launcher
 # widgets on that row step aside). Clicking one opens its page in
 # the hub; Settings rearranges them. Notifications pop up under the island, and while
 # the pointer is on it the toolbar folds out along its bottom: launcher, screenshot, wifi,
-# bluetooth, keep-awake, notifications, dnd, clipboard, settings, power, lock (and
+# bluetooth, keep-awake, night (light), notifications, dnd, clipboard, settings, power, lock (and
 # `<plugin>:<tool>`), with the apps' tray icons (Bitwarden, Tailscale…) in a row under it.
 [menu]
 enabled = true
@@ -152,7 +162,7 @@ date_format = "%a %d %b"
 top = ["workspace", "keep-awake", "cpu"]
 bottom = ["notifications", "bluetooth", "wifi", "battery"]
 temporary = ["volume", "mic", "brightness", "media"]
-toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "clipboard", "settings", "power"]
+toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "night", "notifications", "clipboard", "settings", "power"]
 
 # Desktop notifications. lebedia never takes them from another server (noctalia, mako): it
 # waits for that one to quit, or the notifications page's Take over asks it to let go. The
@@ -191,6 +201,18 @@ lock_before_sleep = true
 lock_on_lid_close = true
 keep_awake = "off"
 battery_sleep = 0       # while kept awake: sleep anyway on battery at this percent (0: never)
+
+# Night light: warmer colours (less blue) through the monitors' gamma tables. The hub's Monitors
+# page, the toolbar's moon and `night on|off|toggle|auto` switch it by hand until the schedule
+# next changes. An app that sets the colours itself (noctalia's night light) goes first.
+[night]
+schedule = "off"        # off (by hand only), sun (sunset to sunrise), times (start to end), always
+start = "20:00"         # times, and sun until a place is set
+end = "07:00"           # back to normal
+temperature = 3500      # kelvin at night: 1500 (warmest) to 6500 (daylight)
+fade = 30               # minutes to warm up after the start and to cool down before the end
+# latitude = 47.5       # where the sun is followed from; [plugins.weather]'s place by default
+# longitude = 19.04
 
 [animations]
 enabled = true

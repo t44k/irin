@@ -53,6 +53,9 @@ pub struct Set {
     pub maximized: Option<WindowId>,
     /// The window that had focus last in this set.
     pub focus: Option<WindowId>,
+    /// The windows that had focus in this set, the latest last: when the focused one goes, the
+    /// one before it gets the focus back.
+    pub history: Vec<WindowId>,
     /// Pinned to every workspace's rail (at the top, in the order they were pinned): when it was
     /// pinned (`next_pin`).
     pub pinned: Option<u64>,
@@ -74,7 +77,21 @@ impl Set {
             fullscreen: None,
             maximized: None,
             focus: None,
+            history: Vec::new(),
             pinned: None,
+        }
+    }
+
+    /// Notes that `window` has the focus (for `history`).
+    pub fn note_focus(&mut self, window: WindowId) {
+        if self.history.last() == Some(&window) {
+            return;
+        }
+        self.history.retain(|w| *w != window);
+        self.history.push(window);
+        // A short memory is plenty.
+        if self.history.len() > 16 {
+            self.history.remove(0);
         }
     }
 
@@ -154,9 +171,13 @@ impl Set {
         }
     }
 
-    /// Takes a window out of the set. Returns the window that should be focused instead.
+    /// Takes a window out of the set. Returns the window that should be focused instead: the next
+    /// tab where it was in a group, else the one focused before it, else the tile that takes over
+    /// its space.
     pub fn remove(&mut self, window: WindowId) -> Option<WindowId> {
         let mut next = None;
+        let mut tab_left = false;
+        self.history.retain(|w| *w != window);
         self.floating.retain(|w| *w != window);
         if let Some(pos) = self.tiles.iter().position(|t| t.windows.contains(&window)) {
             let tile = &mut self.tiles[pos];
@@ -180,7 +201,13 @@ impl Set {
                 }
                 tile.active = tile.active.min(tile.windows.len() - 1);
                 next = tile.active_window();
+                tab_left = true;
             }
+        }
+        // Back to the window focused before, unless a tab of the group shows where it was.
+        let shown = |set: &Set, w: WindowId| set.floating.contains(&w) || set.tiles.iter().any(|t| t.active_window() == Some(w));
+        if !tab_left && let Some(before) = self.history.iter().rev().copied().find(|w| shown(self, *w)) {
+            next = Some(before);
         }
         if self.fullscreen == Some(window) {
             self.fullscreen = None;
@@ -625,6 +652,31 @@ mod tests {
         assert!(set.pop_from_group(area()));
         assert_eq!(set.tiles.len(), 2);
         assert_eq!(set.tile_of(WindowId(2)).map(|t| t != a), Some(true));
+    }
+
+    #[test]
+    fn focus_goes_back_to_the_window_before() {
+        let mut set = Set::new("dwindle");
+        for id in 1..=3 {
+            set.add_tiled(WindowId(id), area(), true);
+        }
+        // 2, then 1, then the new 4 had the focus.
+        for id in [2, 1] {
+            set.activate(WindowId(id));
+            set.note_focus(WindowId(id));
+        }
+        set.add_tiled(WindowId(4), area(), true);
+        set.activate(WindowId(4));
+        set.note_focus(WindowId(4));
+        assert_eq!(set.remove(WindowId(4)), Some(WindowId(1)));
+        assert_eq!(set.focus, Some(WindowId(1)));
+        assert_eq!(set.remove(WindowId(1)), Some(WindowId(2)));
+        assert_eq!(set.focus, Some(WindowId(2)));
+        // A window that wasn't focused leaves the focus where it is.
+        assert_eq!(set.focus, Some(WindowId(2)));
+        set.remove(WindowId(3));
+        assert_eq!(set.focus, Some(WindowId(2)));
+        assert_eq!(set.history, vec![WindowId(2)]);
     }
 
     #[test]

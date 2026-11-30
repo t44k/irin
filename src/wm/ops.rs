@@ -182,6 +182,8 @@ impl Lebedia {
         self.update_work_area(&output);
         self.arrange_output(&output);
         self.queue_redraw(&output);
+        // Night light, and the Monitors page, take it in.
+        self.rearm_night_timer();
     }
 
     pub fn remove_output(&mut self, output: &Output) {
@@ -206,6 +208,7 @@ impl Lebedia {
             self.queue_redraw(&target);
         }
         self.maybe_confirm_lock();
+        self.rearm_night_timer();
     }
 
     /// Re-arranges layer surfaces and recomputes the work area left for windows.
@@ -228,6 +231,8 @@ impl Lebedia {
         self.update_work_area(output);
         self.arrange_output(output);
         self.queue_redraw(output);
+        // Its mode or scale may have changed (the Monitors page shows them).
+        self.rearm_night_timer();
     }
 
     // ---------------------------------------------------------------- workspaces
@@ -1371,6 +1376,13 @@ impl Lebedia {
             && self.is_on_stage(id)
         {
             self.focus = FocusTarget::Window(id);
+        }
+        // Its board remembers it, to give the focus back when the next one goes.
+        if let FocusTarget::Window(id) = self.focus
+            && let Some(ws) = self.window(id).map(|w| w.workspace)
+            && let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id))
+        {
+            set.note_focus(id);
         }
 
         let desired = self.desired_focus();

@@ -20,7 +20,7 @@ use crate::wm::output_geometry;
 
 /// Rows shown at once.
 pub const ROWS: usize = 8;
-const ROW_H: f64 = 46.0;
+pub const ROW_H: f64 = 46.0;
 const SEARCH_H: f64 = 52.0;
 const PAD: f64 = 10.0;
 const ICON: f64 = 32.0;

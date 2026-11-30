@@ -40,6 +40,8 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub lock: LockConfig,
     pub idle: IdleConfig,
+    /// Night light: warmer colours after sunset or between two times.
+    pub night: NightConfig,
     pub animations: Animations,
     pub special: Vec<SpecialConfig>,
     pub xwayland: Xwayland,
@@ -75,6 +77,7 @@ impl Default for Config {
             notifications: NotificationsConfig::default(),
             idle: IdleConfig::default(),
             lock: LockConfig::default(),
+            night: NightConfig::default(),
             animations: Animations::default(),
             special: Vec::new(),
             xwayland: Xwayland::default(),
@@ -228,6 +231,9 @@ pub struct DeviceConfig {
     pub left_handed: Option<bool>,
     pub scroll_factor: Option<f64>,
     pub enabled: Option<bool>,
+    /// The monitor a touchscreen is on: a connector name or `desc:<text>`, as `[[output]] match`
+    /// (by default the built-in panel, else the first monitor).
+    pub output: Option<String>,
 }
 
 impl DeviceConfig {
@@ -286,14 +292,24 @@ pub struct OutputConfig {
     /// The menu island and rail on this output at start: full, compact or hidden
     /// (`[layout.rail] mode` by default).
     pub rail: Option<RailMode>,
+    /// Night light on this monitor (on by default).
+    pub night: Option<bool>,
+    /// Touch input on this monitor (on by default).
+    pub touch: Option<bool>,
+}
+
+/// Whether a `[[output]] match`-style matcher (a connector name or `desc:<text>`) names this
+/// output.
+pub fn output_matches(matcher: &str, connector: &str, description: &str) -> bool {
+    match matcher.strip_prefix("desc:") {
+        Some(desc) => description.to_lowercase().contains(&desc.trim().to_lowercase()),
+        None => matcher == connector,
+    }
 }
 
 impl OutputConfig {
     pub fn matches(&self, connector: &str, description: &str) -> bool {
-        match self.match_.strip_prefix("desc:") {
-            Some(desc) => description.to_lowercase().contains(&desc.trim().to_lowercase()),
-            None => self.match_ == connector,
-        }
+        output_matches(&self.match_, connector, description)
     }
 
     pub fn parsed_mode(&self) -> Option<(i32, i32, Option<f64>)> {
@@ -573,6 +589,16 @@ impl Config {
     pub fn weather(&self) -> WeatherConfig {
         self.plugin_settings("weather")
     }
+
+    /// Where night light follows the sun from: `[night]`, else the weather's place.
+    pub fn night_location(&self) -> Option<(f64, f64)> {
+        let night = &self.night;
+        if let (Some(lat), Some(lon)) = (night.latitude, night.longitude) {
+            return Some((lat, lon));
+        }
+        let weather = self.weather();
+        Some((weather.latitude?, weather.longitude?))
+    }
 }
 
 /// The control center under lebmenu.
@@ -682,6 +708,97 @@ impl Default for IdleConfig {
     }
 }
 
+/// When night light comes on by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NightSchedule {
+    /// Only when switched on (`night on`, the Monitors page or the toolbar).
+    #[default]
+    Off,
+    /// From sunset to sunrise, at `[night]` or `[plugins.weather]` latitude and longitude.
+    Sun,
+    /// From `start` to `end`.
+    Times,
+    Always,
+}
+
+impl NightSchedule {
+    /// As written in the config.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NightSchedule::Off => "off",
+            NightSchedule::Sun => "sun",
+            NightSchedule::Times => "times",
+            NightSchedule::Always => "always",
+        }
+    }
+}
+
+/// `[night]`: night light, a warmer white point (less blue) set through the monitors' gamma
+/// tables.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NightConfig {
+    pub schedule: NightSchedule,
+    /// `HH:MM`: when it starts warming up and when it's back to normal (`schedule = "times"`, and
+    /// for `sun` without a place).
+    pub start: String,
+    pub end: String,
+    /// The colour temperature at night, in kelvin (1500–6500; daylight is 6500).
+    pub temperature: u32,
+    /// Minutes it takes to warm up after the start and to cool down before the end.
+    pub fade: u32,
+    /// Where the sun is followed from; `[plugins.weather]`'s place by default.
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+}
+
+impl Default for NightConfig {
+    fn default() -> Self {
+        NightConfig {
+            schedule: NightSchedule::Off,
+            start: "20:00".into(),
+            end: "07:00".into(),
+            temperature: 3500,
+            fade: 30,
+            latitude: None,
+            longitude: None,
+        }
+    }
+}
+
+/// The night light's warmest and coolest temperatures.
+pub const NIGHT_MIN_K: u32 = 1500;
+pub const NIGHT_MAX_K: u32 = 6500;
+
+impl NightConfig {
+    /// The start and end as minutes after midnight (the defaults where unreadable).
+    pub fn times(&self) -> (u32, u32) {
+        (parse_clock(&self.start).unwrap_or(20 * 60), parse_clock(&self.end).unwrap_or(7 * 60))
+    }
+
+    pub fn temperature(&self) -> u32 {
+        self.temperature.clamp(NIGHT_MIN_K, NIGHT_MAX_K)
+    }
+
+    pub fn fade_minutes(&self) -> u32 {
+        self.fade.min(180)
+    }
+}
+
+/// `HH:MM` as minutes after midnight.
+pub fn parse_clock(text: &str) -> Option<u32> {
+    let (h, m) = text.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Minutes after midnight as `HH:MM`.
+pub fn format_clock(minutes: u32) -> String {
+    let minutes = minutes % (24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
 impl Config {
     /// The idle timeouts, with the old `[lock]` names as fallbacks.
     pub fn idle_timeouts(&self) -> crate::power::idle::Timeouts {
@@ -728,7 +845,7 @@ impl Default for MenuConfig {
             top: ids(&["workspace", "keep-awake", "cpu"]),
             bottom: ids(&["notifications", "bluetooth", "wifi", "battery"]),
             temporary: ids(&["volume", "mic", "brightness", "media"]),
-            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "notifications", "clipboard", "settings", "power"]),
+            toolbar: ids(&["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "night", "notifications", "clipboard", "settings", "power"]),
             flash_ms: 2000,
         }
     }
@@ -1089,6 +1206,12 @@ impl Config {
             checked.with_context(|| format!("plugins.{id}"))?;
         }
 
+        for (key, value) in [("start", &self.night.start), ("end", &self.night.end)] {
+            if parse_clock(value).is_none() {
+                bail!("night.{key}: `{value}` is not a time of day (HH:MM)");
+            }
+        }
+
         let menu = &self.menu;
         for id in menu.top.iter().chain(&menu.bottom).chain(&menu.temporary) {
             // `plugin:widget` ids belong to external plugins, checked once they announce themselves.
@@ -1176,6 +1299,10 @@ impl Config {
         let mut gestures = Vec::new();
         for g in &self.gesture {
             use action::Direction as D;
+            // Leaves swipes with this many fingers to the apps (and without the built-in ones).
+            if g.action == "none" {
+                continue;
+            }
             let mut push = |direction, action: &str| -> anyhow::Result<()> {
                 match Action::parse(action) {
                     Ok(action) => gestures.push(Gesture { fingers: g.fingers, direction, action }),
@@ -1196,6 +1323,17 @@ impl Config {
                     push(D::Up, &format!("{} next", g.action))?;
                     push(D::Down, &format!("{} prev", g.action))?;
                 }
+            }
+        }
+
+        // Three-finger swipes, unless the config says what they do: up and down walk the boards,
+        // left and right the workspaces, the content following the fingers.
+        if !self.gesture.iter().any(|g| g.fingers == 3) {
+            use action::Direction as D;
+            for (direction, action) in
+                [(D::Up, "board next"), (D::Down, "board prev"), (D::Left, "workspace next"), (D::Right, "workspace prev")]
+            {
+                gestures.push(Gesture { fingers: 3, direction, action: Action::parse(action).expect("built-in gesture") });
             }
         }
 
@@ -1256,6 +1394,21 @@ impl Config {
 
     pub fn output_config(&self, connector: &str, description: &str) -> Option<&OutputConfig> {
         self.output.iter().find(|o| o.matches(connector, description))
+    }
+
+    /// Whether night light may change this output's colours (`[[output]] night`).
+    pub fn output_night(&self, connector: &str, description: &str) -> bool {
+        self.output_config(connector, description).and_then(|o| o.night).unwrap_or(true)
+    }
+
+    /// Whether touch on this output is used (`[[output]] touch`).
+    pub fn output_touch(&self, connector: &str, description: &str) -> bool {
+        self.output_config(connector, description).and_then(|o| o.touch).unwrap_or(true)
+    }
+
+    /// The `[[input.device]]` entry for a device, by name.
+    pub fn device_config(&self, device_name: &str) -> Option<&DeviceConfig> {
+        self.input.device.iter().find(|d| d.matches(device_name))
     }
 }
 
@@ -1417,10 +1570,30 @@ mod tests {
             None,
         )
         .unwrap();
-        assert_eq!(config.compiled.gestures.len(), 2);
+        // With the built-in three-finger ones.
+        assert_eq!(config.compiled.gestures.len(), 6);
         assert_eq!(
             config.compiled.gestures[0].action,
             Action::Workspace(action::WorkspaceTarget::Next)
         );
+    }
+
+    #[test]
+    fn three_finger_swipes_are_built_in() {
+        use action::{Direction, StageCmd, WorkspaceTarget};
+        let find = |config: &Config, direction| {
+            config.compiled.gestures.iter().find(|g| g.fingers == 3 && g.direction == direction).map(|g| g.action.clone())
+        };
+        let config = Config::parse("", None).unwrap();
+        assert_eq!(find(&config, Direction::Up), Some(Action::Stage(StageCmd::CycleNext)));
+        assert_eq!(find(&config, Direction::Down), Some(Action::Stage(StageCmd::CyclePrev)));
+        assert_eq!(find(&config, Direction::Left), Some(Action::Workspace(WorkspaceTarget::Next)));
+        assert_eq!(find(&config, Direction::Right), Some(Action::Workspace(WorkspaceTarget::Prev)));
+        // Any of the config's own replaces them all; `none` leaves them to the apps.
+        let own = Config::parse("[[gesture]]\nfingers = 3\ndirection = \"left\"\naction = \"board next\"\n", None).unwrap();
+        assert_eq!(find(&own, Direction::Left), Some(Action::Stage(StageCmd::CycleNext)));
+        assert_eq!(find(&own, Direction::Up), None);
+        let none = Config::parse("[[gesture]]\nfingers = 3\ndirection = \"horizontal\"\naction = \"none\"\n", None).unwrap();
+        assert!(none.compiled.gestures.iter().all(|g| g.fingers != 3));
     }
 }

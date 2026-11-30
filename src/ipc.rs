@@ -224,6 +224,12 @@ impl State {
                             "focused": lb.focused_output.as_ref() == Some(&os.output),
                             "rail": lb.rail_mode(&os.output).name(),
                             "rail_peek": lb.peek_progress(&os.output),
+                            "night": lb.night.outputs.get(&os.output.name()).map(|n| night_json(*n)),
+                            "touchscreens": lb.monitors_cx.monitors.iter()
+                                .find(|m| m.name == os.output.name())
+                                .map(|m| m.touchscreens.clone())
+                                .unwrap_or_default(),
+                            "touch": lb.touch_enabled(&os.output),
                         })
                     })
                     .collect();
@@ -250,6 +256,31 @@ impl State {
             Some("panel") => json!({ "ok": true, "panel": lb.panel_snapshot() }),
             Some("services") => json!({ "ok": true, "mode": format!("{:?}", lb.services.mode), "state": lb.services_state }),
             Some("widgets") => json!({ "ok": true, "widgets": lb.widget_list() }),
+            Some("night") => {
+                let plan = lb.night.plan(&lb.config, chrono::Local::now());
+                let time = |t: chrono::DateTime<chrono::Local>| t.to_rfc3339();
+                json!({
+                    "ok": true,
+                    "schedule": lb.config.night.schedule.as_str(),
+                    "source": format!("{:?}", plan.source),
+                    "active": plan.active,
+                    "scheduled": plan.scheduled,
+                    "fading": plan.fading,
+                    "temperature": plan.temperature,
+                    "preview": lb.night.preview,
+                    "manual": plan.manual.map(|m| json!({ "on": m.on, "until": m.until.map(time) })),
+                    "window": plan.window.map(|(start, end)| [time(start), time(end)]),
+                    "next_change": plan.next_change.map(time),
+                    "outputs": lb.outputs.iter().map(|os| {
+                        let name = os.output.name();
+                        json!({
+                            "name": name,
+                            "night": lb.night.outputs.get(&name).map(|n| night_json(*n)),
+                            "applied": lb.night.applied.get(&name),
+                        })
+                    }).collect::<Vec<_>>(),
+                })
+            }
             Some("clipboard") => json!({ "ok": true, "clipboard": lb.clipboard_snapshot() }),
             Some("focused") => {
                 let w = lb.focused_window().and_then(|id| lb.window(id));
@@ -284,8 +315,21 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
     true
 }
 
-const QUERIES: &[&str] =
-    &["version", "windows", "workspaces", "outputs", "focused", "pointer", "theme", "panel", "widgets", "services", "clipboard", "event-stream"];
+const QUERIES: &[&str] = &[
+    "version", "windows", "workspaces", "outputs", "focused", "pointer", "theme", "panel", "widgets", "services", "clipboard", "night",
+    "event-stream",
+];
+
+/// What night light does on a monitor.
+fn night_json(night: crate::night::OutputNight) -> Value {
+    use crate::night::OutputNight;
+    match night {
+        OutputNight::Applied(kelvin) => json!({ "state": "applied", "temperature": kelvin }),
+        OutputNight::Excluded => json!({ "state": "excluded" }),
+        OutputNight::NoGamma => json!({ "state": "no-gamma" }),
+        OutputNight::Client => json!({ "state": "client" }),
+    }
+}
 
 impl crate::state::Lebedia {
     /// Compact state for event-stream subscribers.

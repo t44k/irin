@@ -4,9 +4,10 @@ mod actions;
 pub mod grabs;
 mod keyboard;
 mod pointer;
+pub mod touch;
 
 use smithay::backend::input::{
-    AbsolutePositionEvent, Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
+    Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
     InputBackend, InputEvent, TouchEvent,
 };
 use smithay::input::keyboard::Keycode;
@@ -47,11 +48,16 @@ const SWIPE_THRESHOLD: f64 = 60.0;
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        // Touch on a monitor with touch off is nobody there.
+        if self.touch_filtered(&event) {
+            return;
+        }
         // Closing the lid is not someone at the keyboard (opening it is, see `on_lid`).
         let is_activity = !matches!(
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } | InputEvent::SwitchToggle { .. }
         );
+        let screens_were_off = !self.lebedia.monitors_active;
         if is_activity {
             self.lebedia.idle_notifier_state.notify_activity(&self.lebedia.seat);
             self.lebedia.last_activity = std::time::Instant::now();
@@ -113,28 +119,13 @@ impl State {
                 };
                 pointer.gesture_hold_end(self, &ev);
             }
-            InputEvent::TouchDown { event } => self.on_touch_down::<B>(event),
+            InputEvent::TouchDown { event } => self.on_touch_down::<B>(event, screens_were_off),
             InputEvent::TouchMotion { event } => self.on_touch_motion::<B>(event),
-            InputEvent::TouchUp { event } => {
-                if let Some(touch) = self.lebedia.seat.get_touch() {
-                    let ev = smithay::input::touch::UpEvent {
-                        slot: event.slot(),
-                        serial: SERIAL_COUNTER.next_serial(),
-                        time: event.time(),
-                    };
-                    touch.up(self, &ev);
-                }
-            }
-            InputEvent::TouchFrame { .. } => {
-                if let Some(touch) = self.lebedia.seat.get_touch() {
-                    touch.frame(self);
-                }
-            }
-            InputEvent::TouchCancel { .. } => {
-                if let Some(touch) = self.lebedia.seat.get_touch() {
-                    touch.cancel(self);
-                }
-            }
+            InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time()),
+            InputEvent::TouchFrame { .. } => self.touch_frame(),
+            InputEvent::TouchCancel { .. } => self.touch_cancel(),
+            InputEvent::DeviceAdded { device } => self.touch_device_changed::<B>(&device, true),
+            InputEvent::DeviceRemoved { device } => self.touch_device_changed::<B>(&device, false),
             InputEvent::SwitchToggle { event } => {
                 use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent};
                 if event.switch() == Some(Switch::Lid) {
@@ -213,36 +204,5 @@ impl State {
         if let Some(action) = action {
             self.do_action(action, event.time());
         }
-    }
-
-    fn on_touch_down<B: InputBackend>(&mut self, event: B::TouchDownEvent) {
-        let Some(touch) = self.lebedia.seat.get_touch() else { return };
-        let Some(output) = self.lebedia.active_output() else { return };
-        let geo = crate::wm::output_geometry(&output);
-        let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
-        let under = match self.lebedia.hit_test(pos) {
-            PointerHit::Surface { surface, origin, .. } => Some((surface, origin)),
-            _ => None,
-        };
-        let ev = smithay::input::touch::DownEvent {
-            slot: event.slot(),
-            location: pos,
-            serial: SERIAL_COUNTER.next_serial(),
-            time: event.time(),
-        };
-        touch.down(self, under, &ev);
-    }
-
-    fn on_touch_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
-        let Some(touch) = self.lebedia.seat.get_touch() else { return };
-        let Some(output) = self.lebedia.active_output() else { return };
-        let geo = crate::wm::output_geometry(&output);
-        let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
-        let under = match self.lebedia.hit_test(pos) {
-            PointerHit::Surface { surface, origin, .. } => Some((surface, origin)),
-            _ => None,
-        };
-        let ev = smithay::input::touch::MotionEvent { slot: event.slot(), location: pos, time: event.time() };
-        touch.motion(self, under, &ev);
     }
 }

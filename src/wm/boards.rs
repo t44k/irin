@@ -120,6 +120,13 @@ impl Lebedia {
         changed || selected
     }
 
+    /// Whether the board at `position` in `ws`'s rail is the one up on its canvas.
+    pub fn rail_entry_is_up(&self, ws: WorkspaceId, position: usize) -> bool {
+        let Some(workspace) = self.workspace(ws) else { return false };
+        self.is_visible(ws)
+            && self.rail_entries(ws).get(position).is_some_and(|e| e.owner == ws && e.index == workspace.strip.current)
+    }
+
     /// The index in `ws`'s strip of the board at `position` in its rail, bringing a pinned one
     /// over first (`move-to-board N`).
     pub fn rail_entry_index(&mut self, ws: WorkspaceId, position: usize) -> Option<usize> {

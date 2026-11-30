@@ -277,6 +277,31 @@ impl Lebedia {
         None
     }
 
+    /// Gives the keyboard to what was clicked or touched: a window, or a layer surface that
+    /// takes it on demand.
+    pub(super) fn focus_owner(&mut self, owner: &HitOwner) {
+        match owner {
+            HitOwner::Window(id) => {
+                if self.focused_window() != Some(*id) {
+                    self.focus_window(*id);
+                }
+            }
+            HitOwner::Layer(layer) => {
+                let interactivity = with_states(layer.wl_surface(), |states| {
+                    states
+                        .cached_state
+                        .get::<smithay::wayland::shell::wlr_layer::LayerSurfaceCachedState>()
+                        .current()
+                        .keyboard_interactivity
+                });
+                if interactivity == KeyboardInteractivity::OnDemand {
+                    self.focus_layer(layer.clone());
+                }
+            }
+            HitOwner::Lock => {}
+        }
+    }
+
     pub(super) fn pointer_focus(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         match self.hit_test(pos) {
             PointerHit::Surface { surface, origin, .. } => Some((surface, origin)),
@@ -307,6 +332,7 @@ impl Lebedia {
 
 impl State {
     pub(super) fn on_pointer_motion<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
+        self.lebedia.show_cursor();
         let pointer = self.lebedia.seat.get_pointer().unwrap();
         let mut pos = pointer.current_location();
         let serial = SERIAL_COUNTER.next_serial();
@@ -362,6 +388,7 @@ impl State {
     }
 
     pub(super) fn on_pointer_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
+        self.lebedia.show_cursor();
         let Some(output) = self.lebedia.outputs.first().map(|o| o.output.clone()) else { return };
         let geo = output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
@@ -432,6 +459,7 @@ impl State {
     }
 
     pub(super) fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
+        self.lebedia.show_cursor();
         self.pointer_button(event.button_code(), event.state(), event.time());
     }
 
@@ -524,11 +552,15 @@ impl State {
 
             match hit {
                 PointerHit::Slot { workspace, index, window } => {
-                    // A board's window (a ghost's comes over with its board), or the board.
-                    let ghost = self.lebedia.workspace(workspace).and_then(|w| w.slots.iter().find(|s| s.index == index)).is_some_and(|s| s.ghost.is_some());
+                    // A window of the board that's up gets the focus; another board comes up
+                    // with the window it had focused, and the pointer goes along into it (so
+                    // hovering on the way back doesn't take the focus elsewhere).
                     match window {
-                        Some(id) if !ghost => self.lebedia.focus_window(id),
-                        _ => self.lebedia.select_set(workspace, index, window),
+                        Some(id) if self.lebedia.rail_entry_is_up(workspace, index) => self.lebedia.focus_window(id),
+                        _ => {
+                            self.lebedia.select_set(workspace, index, None);
+                            self.lebedia.focus_by_pointer = false;
+                        }
                     }
                     self.lebedia.swallowed_button = Some(button);
                     self.apply_pending_focus();
@@ -552,23 +584,7 @@ impl State {
                     self.apply_pending_focus();
                     return;
                 }
-                PointerHit::Surface { owner: HitOwner::Window(id), .. } => {
-                    if self.lebedia.focused_window() != Some(id) {
-                        self.lebedia.focus_window(id);
-                    }
-                }
-                PointerHit::Surface { owner: HitOwner::Layer(layer), .. } => {
-                    let interactivity = with_states(layer.wl_surface(), |states| {
-                        states
-                            .cached_state
-                            .get::<smithay::wayland::shell::wlr_layer::LayerSurfaceCachedState>()
-                            .current()
-                            .keyboard_interactivity
-                    });
-                    if interactivity == KeyboardInteractivity::OnDemand {
-                        self.lebedia.focus_layer(layer);
-                    }
-                }
+                PointerHit::Surface { owner, .. } => self.lebedia.focus_owner(&owner),
                 _ => (),
             }
             if let Some(output) = self.lebedia.output_under(pos) {
@@ -582,6 +598,7 @@ impl State {
     }
 
     pub(super) fn on_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
+        self.lebedia.show_cursor();
         let source = event.source();
         let input = &self.lebedia.config.input;
         let factor = match source {

@@ -107,6 +107,7 @@ impl Lebedia {
             self.rearm_idle_timer();
             // Whatever changed while asleep.
             self.refresh_weather();
+            self.rearm_night_timer();
         }
     }
 

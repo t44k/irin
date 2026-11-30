@@ -253,6 +253,8 @@ macro_rules! cx {
             tools: &$lb.lebmenu.tools,
             notification_images: &$lb.notify_popups.images,
             clipboard: &$lb.clipboard,
+            monitors: &$lb.monitors_cx,
+            night: &$lb.night,
         }
     };
 }
@@ -459,11 +461,15 @@ impl Lebedia {
         let measure = panel.measure.get_or_insert_with(PangoMeasure::new);
         let laid = layout(&page, content_x, HEADER, content_w, &mut LayoutCx { measure, fonts: &fonts, scroll: &panel.scroll });
         panel.regions = crate::ui::node::hit::regions(&laid);
+        // The tabs stack from the top, closer together where they'd reach settings at the bottom.
+        let stacked = pages.iter().filter(|(id, _)| id != "settings").count();
+        let room = h - 2.0 * PAD - 2.0 * TAB - 8.0;
+        let step = if stacked > 1 { (room / (stacked - 1) as f64).clamp(TAB + 2.0, TAB + 8.0) } else { TAB + 8.0 };
         panel.tabs = pages
             .iter()
             .enumerate()
             .map(|(i, (id, _))| {
-                let y = if id == "settings" { h - PAD - TAB } else { PAD + i as f64 * (TAB + 8.0) };
+                let y = if id == "settings" { h - PAD - TAB } else { PAD + i as f64 * step };
                 (Bounds::new((SIDEBAR - TAB) / 2.0, y, TAB, TAB), id.clone())
             })
             .collect();
@@ -758,6 +764,33 @@ impl Lebedia {
             let max = area.range();
             let offset = self.lebmenu.panel.scroll.entry(area.id).or_insert(0.0);
             *offset = (*offset + delta * 3.0).clamp(0.0, max);
+            self.refresh_panel();
+        }
+    }
+
+    /// Whether a finger dragged from `pos` scrolls something there (sideways: a strip).
+    pub fn panel_can_drag_scroll(&self, pos: Point<f64, Logical>, sideways: bool) -> bool {
+        let Some((x, y)) = self.panel_local(pos) else { return false };
+        self.lebmenu.panel.regions.scrollable_at(x, y, sideways).is_some_and(|s| s.range() > 0.0)
+    }
+
+    /// A finger that started at `start` moved by `delta` over the hub: the area it started on
+    /// goes along with it (a strip sideways, the rest up and down).
+    pub fn panel_drag_scroll(&mut self, start: Point<f64, Logical>, delta: f64, sideways: bool) {
+        let Some((x, y)) = self.panel_local(start) else { return };
+        let Some(area) = self.lebmenu.panel.regions.scrollable_at(x, y, sideways).cloned() else { return };
+        let max = area.range();
+        let offset = self.lebmenu.panel.scroll.entry(area.id).or_insert(0.0);
+        let moved = (*offset - delta).clamp(0.0, max);
+        if moved != *offset {
+            *offset = moved;
+            self.refresh_panel();
+        }
+    }
+
+    /// Lets go of a press without acting on it (a touch that turned into a scroll).
+    pub fn panel_cancel_press(&mut self) {
+        if self.lebmenu.panel.pressed.take().is_some() {
             self.refresh_panel();
         }
     }

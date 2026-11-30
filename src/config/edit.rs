@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use anyhow::{Context, bail};
-use toml_edit::{Array, DocumentMut, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
 
 /// A value for a config key.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,11 +21,15 @@ pub enum EditValue {
     List(Vec<String>),
 }
 
-/// One change: a dotted key path (`["menu", "top"]`) set to a value, or removed.
+/// One change: a dotted key path (`["menu", "top"]`) set to a value, or removed; or a key of one
+/// entry of an array of tables.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigEdit {
     Set(Vec<String>, EditValue),
     Remove(Vec<String>),
+    /// In the `[[array]]` entry whose `select.0` key is `select.1` (`[[output]]` with
+    /// `match = "eDP-1"`), `key` set to the value; a new entry is appended where none is.
+    SetIn { array: Vec<String>, select: (String, String), key: String, value: EditValue },
 }
 
 impl ConfigEdit {
@@ -35,6 +39,15 @@ impl ConfigEdit {
 
     pub fn remove(path: &[&str]) -> ConfigEdit {
         ConfigEdit::Remove(path.iter().map(|s| s.to_string()).collect())
+    }
+
+    pub fn set_in(array: &[&str], select: (&str, &str), key: &str, value: EditValue) -> ConfigEdit {
+        ConfigEdit::SetIn {
+            array: array.iter().map(|s| s.to_string()).collect(),
+            select: (select.0.to_string(), select.1.to_string()),
+            key: key.to_string(),
+            value,
+        }
     }
 }
 
@@ -61,18 +74,27 @@ pub fn apply(text: &str, edits: &[ConfigEdit]) -> anyhow::Result<String> {
         match edit {
             ConfigEdit::Set(path, value) => {
                 let (key, tables) = path.split_last().context("empty key path")?;
+                set_value(table_at(doc.as_table_mut(), tables)?, key, value);
+            }
+            ConfigEdit::SetIn { array, select, key, value } => {
+                let (name, tables) = array.split_last().context("empty key path")?;
                 let table = table_at(doc.as_table_mut(), tables)?;
-                match table.get_mut(key) {
-                    // Replace the value only, so its comments and spacing stay.
-                    Some(Item::Value(existing)) => {
-                        let decor = existing.decor().clone();
-                        *existing = to_value(value);
-                        *existing.decor_mut() = decor;
+                let item = table.entry(name).or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+                let Item::ArrayOfTables(entries) = item else {
+                    bail!("`{name}` is not written as [[{name}]] tables");
+                };
+                let (field, wanted) = select;
+                let found = entries.iter().position(|t| t.get(field).and_then(|v| v.as_str()) == Some(wanted.as_str()));
+                let index = match found {
+                    Some(index) => index,
+                    None => {
+                        let mut entry = Table::new();
+                        entry.insert(field, Item::Value(Value::from(wanted.as_str())));
+                        entries.push(entry);
+                        entries.len() - 1
                     }
-                    _ => {
-                        table.insert(key, Item::Value(to_value(value)));
-                    }
-                }
+                };
+                set_value(entries.get_mut(index).context("array entry")?, key, value);
             }
             ConfigEdit::Remove(path) => {
                 let (key, tables) = path.split_last().context("empty key path")?;
@@ -83,6 +105,20 @@ pub fn apply(text: &str, edits: &[ConfigEdit]) -> anyhow::Result<String> {
         }
     }
     Ok(doc.to_string())
+}
+
+/// Sets `key` in `table`, keeping an existing value's comments and spacing.
+fn set_value(table: &mut Table, key: &str, value: &EditValue) {
+    match table.get_mut(key) {
+        Some(Item::Value(existing)) => {
+            let decor = existing.decor().clone();
+            *existing = to_value(value);
+            *existing.decor_mut() = decor;
+        }
+        _ => {
+            table.insert(key, Item::Value(to_value(value)));
+        }
+    }
 }
 
 /// The table at `path`, created (as a `[section]`) where missing.
@@ -111,11 +147,16 @@ pub fn text_hash(text: &str) -> u64 {
 /// Saves config texts off the event loop, newest wins.
 pub struct ConfigWriter {
     sender: Option<mpsc::Sender<(PathBuf, String)>>,
+    /// The text last handed over, until it's on disk: edits made meanwhile build on it, not on
+    /// the file (which doesn't have it yet).
+    unsaved: std::sync::Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl ConfigWriter {
     pub fn new() -> ConfigWriter {
         let (sender, queue) = mpsc::channel::<(PathBuf, String)>();
+        let unsaved = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let pending = unsaved.clone();
         let spawned = std::thread::Builder::new().name("lebedia-config".into()).spawn(move || {
             crate::priority::background();
             let mut backed_up = false;
@@ -124,22 +165,40 @@ impl ConfigWriter {
                     job = newer;
                 }
                 let (path, text) = job;
-                if let Err(err) = save(&path, &text, &mut backed_up) {
-                    tracing::warn!("couldn't save {}: {err:#}", path.display());
-                    crate::spawn::notify("lebedia: settings not saved", &format!("{err:#}"));
+                match save(&path, &text, &mut backed_up) {
+                    Ok(()) => {
+                        // Unless a newer one came meanwhile, the file has it all now.
+                        let mut pending = pending.lock().unwrap();
+                        if pending.as_deref() == Some(text.as_str()) {
+                            *pending = None;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("couldn't save {}: {err:#}", path.display());
+                        crate::spawn::notify("lebedia: settings not saved", &format!("{err:#}"));
+                    }
                 }
             }
         });
         if spawned.is_err() {
             tracing::warn!("no config writer thread; settings changes won't be saved");
         }
-        ConfigWriter { sender: spawned.ok().map(|_| sender) }
+        ConfigWriter { sender: spawned.ok().map(|_| sender), unsaved }
     }
 
     pub fn save(&self, path: &Path, text: String) {
         if let Some(sender) = &self.sender {
+            *self.unsaved.lock().unwrap() = Some(text.clone());
             let _ = sender.send((path.to_path_buf(), text));
         }
+    }
+
+    /// The config text an edit builds on: the one still being saved, else the file's.
+    fn current(&self, path: &Path) -> anyhow::Result<String> {
+        if let Some(text) = self.unsaved.lock().unwrap().clone() {
+            return Ok(text);
+        }
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
     }
 }
 
@@ -190,6 +249,29 @@ mod tests {
     }
 
     #[test]
+    fn array_entries_are_edited_or_appended() {
+        let text = "[general]\nmod = \"super\"\n\n# the laptop\n[[output]]\nmatch = \"eDP-1\"\nscale = 1.5   # sharp\n\n[input.keyboard]\nlayout = \"us\"\n";
+        let edits = [
+            ConfigEdit::set_in(&["output"], ("match", "eDP-1"), "night", EditValue::Bool(false)),
+            ConfigEdit::set_in(&["output"], ("match", "desc:Dell U2720Q"), "touch", EditValue::Bool(false)),
+            ConfigEdit::set_in(&["input", "device"], ("name", "elan-touchscreen"), "output", EditValue::Str("DP-3".into())),
+        ];
+        let out = apply(text, &edits).unwrap();
+        assert!(out.contains("# the laptop\n[[output]]\nmatch = \"eDP-1\"\nscale = 1.5   # sharp\nnight = false\n"), "{out}");
+        assert!(out.contains("[[output]]\nmatch = \"desc:Dell U2720Q\"\ntouch = false\n"), "{out}");
+        assert!(out.contains("[[input.device]]\nname = \"elan-touchscreen\"\noutput = \"DP-3\"\n"), "{out}");
+        let config = crate::config::Config::parse(&out, None).unwrap();
+        assert_eq!(config.output.len(), 2);
+        assert_eq!(config.output[0].night, Some(false));
+        assert_eq!(config.output[0].scale, Some(1.5));
+        assert_eq!(config.device_config("ELAN Touchscreen").and_then(|d| d.output.as_deref()), Some("DP-3"));
+        // The same again changes nothing.
+        assert_eq!(apply(&out, &edits).unwrap(), out);
+        // Inline arrays aren't rewritten.
+        assert!(apply("output = [{ match = \"eDP-1\" }]\n", &edits[..1]).is_err());
+    }
+
+    #[test]
     fn broken_files_are_refused() {
         assert!(apply("[menu\n", &[ConfigEdit::set(&["menu", "height"], EditValue::Int(1))]).is_err());
         assert!(apply("menu = 1\n", &[ConfigEdit::set(&["menu", "height"], EditValue::Int(1))]).is_err());
@@ -216,12 +298,14 @@ mod tests {
 }
 
 impl crate::state::Lebedia {
-    /// Applies settings-page edits: to the file (re-read now, so hand edits survive), checked
-    /// like any config, then in memory at once and on disk in the background.
+    /// Applies settings-page edits: to the file (re-read now, so hand edits survive; or the text
+    /// still being saved, so quick changes in a row all stay), checked like any config, then in
+    /// memory at once and on disk in the background.
     pub fn edit_config(&mut self, edits: &[ConfigEdit]) {
         let path = self.config_path.clone();
-        let edited = std::fs::read_to_string(&path)
-            .with_context(|| format!("reading {}", path.display()))
+        let edited = self
+            .config_writer
+            .current(&path)
             .and_then(|text| apply(&text, edits))
             .and_then(|text| {
                 let config = super::Config::parse(&text, self.mod_override).context("the change would make the config invalid")?;
@@ -230,7 +314,11 @@ impl crate::state::Lebedia {
         match edited {
             Ok((text, config)) => {
                 // The file watcher will see our own write; it has nothing new to apply.
-                self.config_echo = Some(text_hash(&text));
+                self.config_echo.push(text_hash(&text));
+                // Should the watcher miss some, don't keep them forever.
+                if self.config_echo.len() > 32 {
+                    self.config_echo.remove(0);
+                }
                 self.apply_config(config);
                 self.config_writer.save(&path, text);
             }
