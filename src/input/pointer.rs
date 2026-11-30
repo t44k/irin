@@ -354,6 +354,9 @@ impl State {
             && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = self.lebedia.hit_test(pos)
             && self.lebedia.focused_window() != Some(id)
             && !self.lebedia.is_thumbnail_only(id)
+            // Its tile, not a buffer that hasn't shrunk to a new layout yet (a window that just
+            // opened beside it would lose the focus to it as the pointer moves in).
+            && self.lebedia.placement(id).is_some_and(|p| p.rect.contains(pos))
         {
             self.lebedia.focus_by_pointer = true;
             self.lebedia.focus_window(id);
