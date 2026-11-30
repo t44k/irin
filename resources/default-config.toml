@@ -301,11 +301,14 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+J" = "toggle-split"
 # Where the next window opens next to the focused tile: on that side, halving it; the same
 # arrow again shares the space with the neighbour that way. Mod+Alt+BackSpace: automatic.
+# Holding Mod+Alt shows the spot.
 "Mod+Alt+Left" = "place left"
 "Mod+Alt+Right" = "place right"
 "Mod+Alt+Up" = "place up"
 "Mod+Alt+Down" = "place down"
 "Mod+Alt+BackSpace" = "place clear"
+# The launcher with the spot still marked: what it opens goes there.
+"Mod+Alt+Space" = "launcher"
 
 # Tab groups: group or ungroup, pop a tab out, switch tabs, join a neighbour.
 "Mod+G" = "group toggle"

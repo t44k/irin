@@ -128,7 +128,11 @@ impl State {
                     self.lebedia.queue_redraw_all();
                 }
             }
-            Action::Launcher(cmd) => lb.launcher_cmd(cmd),
+            Action::Launcher(cmd) => {
+                // Opened from the placement indicator (Mod+Alt+Space): it stays meanwhile.
+                lb.placing_launcher();
+                lb.launcher_cmd(cmd);
+            }
             Action::Menu(cmd) => {
                 lb.menu_cmd(cmd);
                 self.run_effects();

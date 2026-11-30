@@ -72,6 +72,8 @@ pub struct Renderables {
     thumbnail_timers: HashSet<String>,
     /// The blur behind the strip's empty slot, per set.
     slot_blurs: HashMap<SetId, SlotBlur>,
+    /// The blur behind the placement indicator.
+    placing_blur: Option<SlotBlur>,
     /// When the caches were last pruned.
     pruned: Option<Instant>,
     planes: HashMap<PlaneKey, CachedPlane>,
@@ -96,6 +98,8 @@ enum PlaneKey {
     Plate(SetId),
     Outline(SetId),
     Bar(TileId),
+    /// Where the next window opens.
+    Placement,
 }
 
 /// A slot's blur: its element id, and a commit that moves with its shape.
@@ -206,6 +210,10 @@ impl Lebedia {
         // The menubar stays above special workspaces: those keep clear of the strip column.
         if self.menu_visible(output) {
             self.menu_elements(renderer, output, scale, &mut elements);
+        }
+
+        if let Some(shaders) = shaders.as_deref() {
+            self.placing_elements(shaders, output, scale, &mut elements);
         }
 
         // The special workspace, possibly sliding in or out, over a dimmed (and blurred) regular
@@ -656,6 +664,57 @@ impl Lebedia {
         }
     }
 
+    /// The placement indicator: the accent colour over a blur of what's behind, where the next
+    /// window opens.
+    fn placing_elements(&mut self, shaders: &Shaders, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
+        let Some((rect, alpha)) = self.placing_frame(output) else { return };
+        let output_loc = output_geometry(output).loc.to_f64();
+        let deco = &self.config.decoration;
+        let radius = deco.corner_radius;
+        let blurring = self.renderables.blurring.clone();
+        let accent = self.theme.colors.accent;
+        // Without the blur, a stronger tint keeps it readable.
+        let tint = if blurring.is_some() { 0.22 } else { 0.4 };
+        let params = PlaneParams {
+            plane: rect,
+            tilt: 0.0,
+            focal: self.config.layout.stage.perspective,
+            sub: Rectangle::from_size((1.0, 1.0).into()),
+            radius,
+            border_width: deco.border_width.max(1.5),
+            border_color: accent.premultiplied(),
+            alpha: alpha as f32,
+        };
+        out.push(OutputElements::Thumbnail(plane_element(
+            &mut self.renderables,
+            shaders,
+            PlaneKey::Placement,
+            Fill::Plate { color: accent.with_alpha(tint).premultiplied(), plus: false },
+            &params,
+            output_loc,
+            scale,
+        )));
+        if let Some(blurring) = blurring {
+            let area: Rectangle<i32, Physical> = Rectangle::new(
+                (rect.loc - output_loc).to_physical_precise_round(scale),
+                rect.size.to_physical_precise_round(scale),
+            );
+            let radii = [(radius * scale) as f32; 4];
+            let shape = (area, vec![Rectangle::from_size(area.size)], radii);
+            let entry = self.renderables.placing_blur.get_or_insert_with(|| SlotBlur {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                shape: Default::default(),
+            });
+            if entry.shape != shape {
+                entry.shape = shape;
+                entry.commit.increment();
+            }
+            let element = blurring.area_element(entry.id.clone(), entry.commit, area, entry.shape.1.clone(), radii, alpha as f32);
+            out.push(OutputElements::Backdrop(element));
+        }
+    }
+
     /// The tab bar of a grouped tile.
     #[allow(clippy::too_many_arguments)]
     fn titlebar_elements(
@@ -1053,6 +1112,7 @@ impl Lebedia {
             PlaneKey::PinnedPreview(id, set) => alive.contains(id) && sets.contains(set),
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
             PlaneKey::Bar(tile) => tiles.contains(tile),
+            PlaneKey::Placement => true,
         });
         self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
         self.renderables.slot_blurs.retain(|set, _| sets.contains(set));

@@ -92,6 +92,9 @@ pub struct Compiled {
     pub rules: Vec<WindowRule>,
     pub gestures: Vec<Gesture>,
     pub mod_key: Option<ModKey>,
+    /// The modifiers of the `place <dir>` binds: holding them shows where the next window
+    /// opens.
+    pub place_mods: Option<keys::Mods>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1136,7 +1139,11 @@ impl Config {
             }
         }
 
-        self.compiled = Compiled { binds, mouse_binds, rules, gestures, mod_key: Some(mod_key) };
+        let place_mods = binds
+            .iter()
+            .find(|b| matches!(b.action, Action::Place(action::PlaceCmd::Side(_))))
+            .map(|b| b.combo.mods);
+        self.compiled = Compiled { binds, mouse_binds, rules, gestures, mod_key: Some(mod_key), place_mods };
         Ok(())
     }
 

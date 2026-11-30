@@ -169,6 +169,8 @@ pub struct Lebedia {
     pub wallpapers: crate::render::wallpaper::Wallpapers,
     pub sysinfo: crate::ui::sysinfo::SysInfo,
     pub launcher: crate::ui::launcher::Launcher,
+    /// The indicator of where the next window opens.
+    pub placing: crate::wm::placing::Placing,
     pub icons: crate::ui::icons::IconCache,
     pub locker: crate::ui::lock::Locker,
     pub media: crate::ui::media::Media,
@@ -290,7 +292,8 @@ impl State {
         // Without real vblanks (nested, headless), a rendered frame counts as shown.
         let presents = !matches!(self.backend, Backend::Udev(_));
         let lebedia = &mut self.lebedia;
-        let animating = lebedia.animations.is_running(output) || lebedia.menu_animating(output);
+        let animating =
+            lebedia.animations.is_running(output) || lebedia.menu_animating(output) || lebedia.placing_animating();
         let locked = !matches!(lebedia.lock, LockState::Unlocked);
         let Some(os) = lebedia.output_state_mut(output) else {
             return;
@@ -497,6 +500,7 @@ impl Lebedia {
             wallpapers,
             sysinfo: Default::default(),
             launcher: Default::default(),
+            placing: Default::default(),
             icons,
             locker,
             media,

@@ -1,6 +1,7 @@
 //! The window-management model: windows, workspaces and per-output state.
 
 pub mod ops;
+pub mod placing;
 mod sets;
 
 use std::time::Duration;

@@ -95,6 +95,9 @@ pub enum PlaceCmd {
     Side(Direction),
     /// Back to the automatic split.
     Clear,
+    /// Keeps the indicator up without the modifiers held (or stops).
+    Show,
+    Hide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,6 +337,8 @@ impl Action {
                 }
                 Action::Place(match need(0)? {
                     "clear" | "auto" => PlaceCmd::Clear,
+                    "show" => PlaceCmd::Show,
+                    "hide" => PlaceCmd::Hide,
                     dir => PlaceCmd::Side(Direction::parse(dir)?),
                 })
             }
@@ -621,6 +626,7 @@ mod tests {
         assert_eq!(Action::parse("group add left").unwrap(), Action::Group(GroupCmd::Add(Direction::Left)));
         assert_eq!(Action::parse("place up").unwrap(), Action::Place(PlaceCmd::Side(Direction::Up)));
         assert_eq!(Action::parse("place clear").unwrap(), Action::Place(PlaceCmd::Clear));
+        assert_eq!(Action::parse("place show").unwrap(), Action::Place(PlaceCmd::Show));
         assert!(Action::parse("place").is_err());
         assert!(Action::parse("place sideways").is_err());
         assert!(Action::parse("place left right").is_err());

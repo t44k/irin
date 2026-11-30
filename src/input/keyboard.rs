@@ -37,6 +37,10 @@ impl State {
         let result = keyboard.input(self, keycode, key_state, serial, time, |state, mods, handle| {
             state.lebedia.filter_key(keycode, key_state, mods, &handle)
         });
+        // Holding the `place` binds' modifiers shows where the next window opens.
+        let mods = crate::config::keys::Mods::from_state(&keyboard.modifier_state());
+        let allowed = !self.lebedia.is_locked() && !self.lebedia.shortcuts_inhibited();
+        self.lebedia.placing_mods(mods, allowed);
         match result {
             Some(Some(KeyAction::Bind { action, repeat })) => {
                 if repeat {

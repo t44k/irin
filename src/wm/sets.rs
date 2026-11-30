@@ -251,11 +251,17 @@ impl Lebedia {
     /// would split). Another side halves the tile on that side; the same side again toggles to
     /// sharing with the neighbour that way, when there is one, and back.
     pub fn place_cmd(&mut self, cmd: PlaceCmd) {
+        if matches!(cmd, PlaceCmd::Show | PlaceCmd::Hide) {
+            self.placing_force(cmd == PlaceCmd::Show);
+            return;
+        }
         let Some(ws) = self.action_workspace() else { return };
         let Some(workspace) = self.workspace_mut(ws) else { return };
         let set = workspace.set_mut();
-        let Some(id) = set.focused_tile() else { return };
+        // An empty set: the window fills the stage whatever the side.
+        let Some(id) = set.focused_tile() else { return self.placement_changed(ws) };
         let place = match cmd {
+            PlaceCmd::Show | PlaceCmd::Hide => return,
             PlaceCmd::Clear => None,
             PlaceCmd::Side(side) => {
                 let current = set.tile(id).and_then(|t| t.place);
@@ -274,8 +280,9 @@ impl Lebedia {
         self.placement_changed(ws);
     }
 
-    /// A tile's `place` changed: the indicator shows the new spot.
+    /// A tile's `place` changed: the indicator shows the new spot at once.
     fn placement_changed(&mut self, ws: WorkspaceId) {
+        self.placing_poke();
         if let Some(output) = self.showing_output(ws) {
             self.queue_redraw(&output);
         }
