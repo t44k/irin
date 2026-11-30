@@ -239,6 +239,8 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+F" = "fullscreen"
 "Mod+M" = "maximize"
 "Mod+T" = "toggle-floating"
+# Show the window in every set (tiled in a band, or floating above them); again to put it back.
+"Mod+P" = "pin"
 
 # Copy/cut/paste on Mod, macOS style.
 "Mod+C" = "send-shortcut copy"

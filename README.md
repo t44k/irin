@@ -84,8 +84,9 @@ The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the control
 Mod+Shift+J back to the last set, Mod+1–9 stage a set (Shift moves the window there, Alt moves
 and follows), Mod+N moves the window to a new set, Mod+Left/Right focus and Mod+Shift+arrows
 swap tiles, Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G groups and Mod+Ctrl+G pops a
-tab, Mod+Tab or Mod+Alt+Left/Right switch tabs, Mod+Ctrl+1–9 switch workspaces, and the media
-keys change volume and brightness and control the playing media player.
+tab, Mod+Tab or Mod+Alt+Left/Right switch tabs, Mod+P pins the window to every set,
+Mod+Ctrl+1–9 switch workspaces, and the media keys change volume and brightness and control the
+playing media player.
 
 lebmenu's widgets and their places (`[menu] top`, `bottom`, `temporary`), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
