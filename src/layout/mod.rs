@@ -87,6 +87,8 @@ pub struct SlotView {
     pub pinned: bool,
     /// A pinned board living in this other workspace.
     pub ghost: Option<crate::wm::WorkspaceId>,
+    /// The empty board as a thin bar.
+    pub bar: bool,
 }
 
 /// The tab bar of a grouped tile on the stage.

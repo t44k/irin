@@ -215,7 +215,7 @@ impl Lebedia {
         }
         let f = self.config.layout.stage.perspective;
         for (index, slot) in full.slots.iter().enumerate() {
-            let plane = thumbnail_box(slot.rect, slot.tilt, workspace.stage.size);
+            let plane = if slot.bar { slot.rect } else { thumbnail_box(slot.rect, slot.tilt, workspace.stage.size) };
             if !plane.contains(pos) {
                 continue;
             }
@@ -242,7 +242,7 @@ impl Lebedia {
             return Some(PointerHit::Slot { workspace: ws, index: slot.index, window: None });
         }
         for slot in &workspace.slots {
-            let plane = thumbnail_box(slot.slot, slot.tilt, workspace.stage.size);
+            let plane = if slot.bar { slot.slot } else { thumbnail_box(slot.slot, slot.tilt, workspace.stage.size) };
             if !plane.contains(pos) {
                 continue;
             }

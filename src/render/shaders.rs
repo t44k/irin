@@ -65,7 +65,10 @@ void main() {
         color = fill_color;
         if (mode > 1.5) {
             vec2 c = abs(p - rect_size * 0.5);
-            float len = min(rect_size.x, rect_size.y) * 0.12;
+            // A thin bar (the squeezed empty board) gets a bigger plus for its height.
+            float shortest = min(rect_size.x, rect_size.y);
+            float aspect = max(rect_size.x, rect_size.y) / max(shortest, 1.0);
+            float len = shortest * mix(0.12, 0.3, clamp((aspect - 2.0) / 2.0, 0.0, 1.0));
             float th = max(len * 0.11, 1.0);
             float plus = max(
                 clamp(th - c.x + 0.5, 0.0, 1.0) * clamp(len - c.y + 0.5, 0.0, 1.0),

@@ -41,6 +41,8 @@ pub struct Slot {
     /// Bounding box of the (possibly tilted) slot.
     pub rect: Rectangle<f64, Logical>,
     pub tilt: f64,
+    /// The empty board squeezed into a thin bar (the rail ran out of room).
+    pub bar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +64,8 @@ pub struct StripLayout {
 ///
 /// The first `pinned` slots (boards pinned to every workspace) sit upright at the top in their
 /// natural height (shrunk together when they would take more than 60% of the column); the rest
-/// fit below them as above.
+/// fit below them as above. With `tail`, the last slot is the empty board: when the others
+/// wouldn't fit upright, it gives way first and shrinks to a thin bar (unless it's current).
 pub fn strip_layout(
     work: Rectangle<f64, Logical>,
     n: usize,
@@ -70,6 +73,7 @@ pub fn strip_layout(
     p: &StageParams,
     top_reserved: f64,
     pinned: usize,
+    tail: bool,
 ) -> StripLayout {
     let n = n.max(1);
     let strip_w = p.column.unwrap_or_else(|| (work.size.w * p.strip_width).round()).min(work.size.w);
@@ -94,17 +98,33 @@ pub fn strip_layout(
         let h = natural_ideal.min((share - p.thumb_spacing * (pinned - 1) as f64) / pinned as f64).max(10.0);
         let mut y = column.loc.y + p.strip_margin;
         for _ in 0..pinned {
-            slots.push(Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: 0.0 });
+            slots.push(Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: 0.0, bar: false });
             y += h + p.thumb_spacing;
         }
         // The rest of the column: its first slot a gap below the last pinned one.
         let top = y - p.strip_margin;
         rest = Rectangle::new((column.loc.x, top).into(), (column.size.w, (column.loc.y + column.size.h - top).max(1.0)).into());
     }
-    if n > pinned {
-        slots.extend(stack(rest, n - pinned, current.saturating_sub(pinned), p, x, slot_w, natural_ideal));
+    let rest_n = n.saturating_sub(pinned);
+    let budget = (rest.size.h - 2.0 * p.strip_margin).max(1.0);
+    let upright = rest_n as f64 * natural_ideal + rest_n.saturating_sub(1) as f64 * p.thumb_spacing;
+    if tail && rest_n >= 2 && current < n - 1 && upright > budget {
+        // The empty board as a thin bar at the bottom; the others share what's left.
+        let bar_h = bar_height(natural_ideal);
+        let above = Rectangle::new(rest.loc, (rest.size.w, (rest.size.h - bar_h - p.thumb_spacing).max(1.0)).into());
+        let mut boards = stack(above, rest_n - 1, current.saturating_sub(pinned), p, x, slot_w, natural_ideal);
+        let y = boards.iter().map(|s| s.rect.loc.y + s.rect.size.h).fold(above.loc.y + p.strip_margin, f64::max) + p.thumb_spacing;
+        boards.push(Slot { rect: Rectangle::new((x, y).into(), (slot_w, bar_h).into()), tilt: 0.0, bar: true });
+        slots.extend(boards);
+    } else if rest_n > 0 {
+        slots.extend(stack(rest, rest_n, current.saturating_sub(pinned), p, x, slot_w, natural_ideal));
     }
     StripLayout { stage, column, slots }
+}
+
+/// How tall the empty board's bar is: a third of a slot, between 18 and 32 px.
+fn bar_height(natural: f64) -> f64 {
+    (natural * 0.35).clamp(18.0, 32.0).min(natural)
 }
 
 /// `n` slots anchored on `current`, fitted into `column` with the cover-flow tilt and centred in
@@ -149,7 +169,7 @@ fn stack(column: Rectangle<f64, Logical>, n: usize, current: usize, p: &StagePar
     }
 
     let mut slots = vec![
-        Slot { rect: Rectangle::new((x, 0.0).into(), (slot_w, natural).into()), tilt: 0.0 };
+        Slot { rect: Rectangle::new((x, 0.0).into(), (slot_w, natural).into()), tilt: 0.0, bar: false };
         n
     ];
 
@@ -160,7 +180,7 @@ fn stack(column: Rectangle<f64, Logical>, n: usize, current: usize, p: &StagePar
         let h = natural * theta.cos();
         let spacing = p.thumb_spacing * theta.cos();
         let y = y_prev - spacing - h;
-        slots[cur - d] = Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: theta };
+        slots[cur - d] = Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: theta, bar: false };
         y_prev = y;
     }
     let top = y_prev;
@@ -172,7 +192,7 @@ fn stack(column: Rectangle<f64, Logical>, n: usize, current: usize, p: &StagePar
         let h = natural * theta.cos();
         let spacing = p.thumb_spacing * theta.cos();
         let y = y_prev + spacing;
-        slots[cur + d] = Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: -theta };
+        slots[cur + d] = Slot { rect: Rectangle::new((x, y).into(), (slot_w, h).into()), tilt: -theta, bar: false };
         y_prev = y + h;
     }
     let bottom = y_prev;
@@ -227,9 +247,28 @@ mod tests {
     }
 
     #[test]
+    fn the_empty_board_gives_way_first() {
+        let p = params();
+        // Few boards: everything upright, the empty one full-sized.
+        let layout = strip_layout(work(), 3, 0, &p, 72.0, 0, true);
+        assert!(layout.slots.iter().all(|s| !s.bar && s.tilt == 0.0));
+        // Crowded: the empty one is a thin bar at the bottom, untilted.
+        let layout = strip_layout(work(), 6, 0, &p, 72.0, 0, true);
+        let bar = layout.slots.last().unwrap();
+        assert!(bar.bar && bar.tilt == 0.0);
+        assert!(bar.rect.size.h <= 32.0);
+        let above = &layout.slots[layout.slots.len() - 2];
+        assert!(bar.rect.loc.y >= above.rect.loc.y + above.rect.size.h);
+        assert!(bar.rect.loc.y + bar.rect.size.h <= 1080.0 - p.strip_margin + 1e-6);
+        // The empty board up on the canvas stays a board.
+        let layout = strip_layout(work(), 6, 5, &p, 72.0, 0, true);
+        assert!(!layout.slots[5].bar);
+    }
+
+    #[test]
     fn pinned_boards_stay_upright_on_top() {
         let p = params();
-        let layout = strip_layout(work(), 12, 6, &p, 72.0, 2);
+        let layout = strip_layout(work(), 12, 6, &p, 72.0, 2, false);
         assert_eq!(layout.slots.len(), 12);
         assert_eq!((layout.slots[0].tilt, layout.slots[1].tilt), (0.0, 0.0));
         assert_eq!(layout.slots[0].rect.loc.y, 72.0 + p.strip_margin);
@@ -246,7 +285,7 @@ mod tests {
 
     #[test]
     fn one_set_still_gets_a_strip() {
-        let layout = strip_layout(work(), 1, 0, &params(), 0.0, 0);
+        let layout = strip_layout(work(), 1, 0, &params(), 0.0, 0, false);
         assert_eq!(layout.slots.len(), 1);
         assert_eq!(layout.stage.loc.x, (1728.0f64 * 0.18).round());
         assert_eq!(layout.slots[0].tilt, 0.0);
@@ -255,7 +294,7 @@ mod tests {
     #[test]
     fn the_reserved_band_stays_free() {
         let p = params();
-        let layout = strip_layout(work(), 12, 3, &p, 90.0, 0);
+        let layout = strip_layout(work(), 12, 3, &p, 90.0, 0, false);
         assert_eq!(layout.column.loc.y, 90.0);
         assert_eq!(layout.stage.loc.y, 0.0, "the stage keeps the full height");
         for slot in &layout.slots {
@@ -269,7 +308,7 @@ mod tests {
         let w = work();
         for n in 1..=40 {
             for current in [0, n / 2, n - 1] {
-                let layout = strip_layout(w, n, current, &p, 72.0, 0);
+                let layout = strip_layout(w, n, current, &p, 72.0, 0, false);
                 let col = layout.column;
                 assert_eq!(layout.slots.len(), n);
                 let top = layout.slots.iter().map(|s| s.rect.loc.y).fold(f64::MAX, f64::min);
@@ -287,7 +326,7 @@ mod tests {
     #[test]
     fn anchor_is_upright_and_tilt_grows_with_distance() {
         let p = params();
-        let layout = strip_layout(work(), 12, 5, &p, 0.0, 0);
+        let layout = strip_layout(work(), 12, 5, &p, 0.0, 0, false);
         assert_eq!(layout.slots[5].tilt, 0.0);
         for d in 1..=5 {
             let above = layout.slots[5 - d].tilt;
@@ -304,7 +343,7 @@ mod tests {
 
     #[test]
     fn few_sets_stay_upright_with_the_stage_aspect() {
-        let layout = strip_layout(work(), 3, 1, &params(), 0.0, 0);
+        let layout = strip_layout(work(), 3, 1, &params(), 0.0, 0, false);
         assert!(layout.slots.iter().all(|s| s.tilt == 0.0));
         let s = layout.slots[1].rect;
         let stage_ratio = layout.stage.size.w / layout.stage.size.h;

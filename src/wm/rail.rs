@@ -130,7 +130,8 @@ impl Lebedia {
         let entries = self.rail_entries(ws);
         let current = self.rail_current(ws, &entries);
         let pinned = entries.iter().filter(|e| e.pinned).count();
-        strip_layout(area, entries.len(), current, &self.full_rail_params(), self.strip_top_reserved(output), pinned)
+        let tail = self.rail_tail_empty(ws, &entries);
+        strip_layout(area, entries.len(), current, &self.full_rail_params(), self.strip_top_reserved(output), pinned, tail)
     }
 
     /// How far the rail has expanded over the canvas on `output`: 0 compact (or hidden), 1 full.
@@ -277,7 +278,7 @@ mod tests {
     fn compact_tiles_are_square_and_leave_the_canvas_the_rest() {
         let full = StageParams::from(&StageConfig::default());
         let compact = StageParams { column: Some(COMPACT_W), strip_margin: COMPACT_MARGIN, thumb_spacing: COMPACT_SPACING, square: true, ..full };
-        let layout = strip_layout(work(), 3, 0, &compact, 64.0, 0);
+        let layout = strip_layout(work(), 3, 0, &compact, 64.0, 0, false);
         assert_eq!(layout.stage.loc.x, 8.0 + COMPACT_W);
         assert_eq!(layout.stage.size.w, 1712.0 - COMPACT_W);
         let first = layout.slots[0].rect;
@@ -285,7 +286,7 @@ mod tests {
         assert_eq!(first.size.w, first.size.h, "square");
         assert_eq!(first.loc.x, 8.0 + COMPACT_MARGIN);
         // The full rail keeps today's share.
-        let layout = strip_layout(work(), 3, 0, &full, 64.0, 0);
+        let layout = strip_layout(work(), 3, 0, &full, 64.0, 0, false);
         assert_eq!(layout.stage.loc.x, 8.0 + (1712.0f64 * 0.18).round());
     }
 

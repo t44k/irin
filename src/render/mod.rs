@@ -599,7 +599,8 @@ impl Lebedia {
         let focal = stage_cfg.perspective;
         for (slot, frame) in frames {
             let rect = frame.rect;
-            let plane = thumbnail_box(rect, frame.tilt, stage.size);
+            // The empty board as a bar fills its slot; a board keeps the canvas's shape.
+            let plane = if slot.bar { rect } else { thumbnail_box(rect, frame.tilt, stage.size) };
             let preview_radius = (deco.corner_radius * plane.size.w / stage.size.w.max(1.0)).max(1.5);
             let plate = PlaneParams {
                 plane,

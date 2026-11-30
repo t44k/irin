@@ -1037,12 +1037,13 @@ impl Lebedia {
         let entries = self.rail_entries(ws);
         let (boards, current) = (entries.len(), self.rail_current(ws, &entries));
         let pinned = entries.iter().filter(|e| e.pinned).count();
+        let tail = self.rail_tail_empty(ws, &entries);
         let reserved = self.strip_top_reserved(output);
-        let layout = strip_layout(area, boards, current, &params, reserved, pinned);
+        let layout = strip_layout(area, boards, current, &params, reserved, pinned, tail);
         let band = if self.config.menu.enabled { self.clip_band(output) } else { 0.0 };
         let top = layout.slots.iter().map(|s| s.rect.loc.y).fold(f64::INFINITY, f64::min);
         if band > 0.0 && top < area.loc.y + reserved + band + params.strip_margin {
-            return strip_layout(area, boards, current, &params, reserved + band, pinned);
+            return strip_layout(area, boards, current, &params, reserved + band, pinned, tail);
         }
         layout
     }
@@ -1109,6 +1110,7 @@ impl Lebedia {
                 empty: set.is_empty(),
                 pinned: entry.pinned,
                 ghost,
+                bar: slot.bar,
             });
         }
         for (index, set) in workspace.strip.sets.iter().enumerate() {

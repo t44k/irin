@@ -192,6 +192,7 @@ impl Lebedia {
                     empty: set.is_empty(),
                     pinned: entry.pinned,
                     ghost,
+                    bar: target.bar,
                 };
                 Some((view, VisualFrame { rect: lerp_rect(start, target.rect, p), tilt: target.tilt * p, thumbnail: true }))
             })

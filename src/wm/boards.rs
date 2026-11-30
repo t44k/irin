@@ -62,6 +62,13 @@ impl Lebedia {
         workspace.is_pinned(id) || workspace.strip.sets.iter().any(|s| s.pinned.is_some() && s.contains(id))
     }
 
+    /// Whether the last board in the rail is `ws`'s empty one (which squeezes into a bar first).
+    pub fn rail_tail_empty(&self, ws: WorkspaceId, entries: &[RailEntry]) -> bool {
+        entries.last().is_some_and(|e| {
+            e.owner == ws && self.workspace(ws).and_then(|w| w.strip.sets.get(e.index)).is_some_and(|s| s.is_empty())
+        })
+    }
+
     /// Where `ws`'s current board is in its rail.
     pub fn rail_current(&self, ws: WorkspaceId, entries: &[RailEntry]) -> usize {
         let current = self.workspace(ws).map(|w| w.set().id);
