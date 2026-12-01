@@ -1,0 +1,714 @@
+#!/usr/bin/env python3
+"""oppas plugin: the IKEA IDÅSEN / Linak desk over Bluetooth, ported from the noctalia one.
+
+Sit and stand from the menu island, the toolbar or the hub, the height, and switching
+automatically while you're at the desk (by its Bluetooth signal): after `sitMin` minutes
+sitting or `standMin` standing it warns, counting down in a notification with Cancel and
+Switch now, then moves. While the desk moves, a notification shows how far it has got, with
+Stop.
+
+The Bluetooth work is desk-helper.py, run one job at a time under the python of the
+mise-installed `idasen` tool (`mise use -g pypi:idasen`), sharing its config
+(~/.config/idasen/idasen.yaml: the MAC address and the sit/stand heights).
+
+    oppas msg plugin desk sit|stand|toggle|stop|cancel|now|refresh
+"""
+
+import json
+import os
+import select
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+HELPER = os.path.join(HERE, "desk-helper.py")
+PYTHON = os.path.expanduser("~/.local/share/mise/installs/pypi-idasen/latest/idasen/bin/python")
+
+PROBE_EVERY = 60          # s between presence scans
+PROBE_SECONDS = "8"       # adverts are sparse at a weak signal
+NEAR_GRACE = 150          # s: one missed scan doesn't end a session
+HEIGHT_EVERY = 300        # s: re-read the height while near (catches moves by hand)
+PAGE_HEIGHT_EVERY = 20    # s: ...more often while the page is open
+JOB_LIMIT = 65            # s: a helper taking longer is killed
+MANUAL_MOVE_M = 0.02      # a height change this big we didn't make restarts the clock
+POSITION_TOLERANCE_M = 0.04
+
+DEFAULTS = {"autoEnabled": True, "sitMin": 60, "standMin": 20, "rssiThreshold": -90, "warnSeconds": 15}
+
+DESK = "\U000f1239"
+CHAIR = "\U000f0f48"
+STANDING = "\U000f0649"
+MOVING = "\U000f0e79"
+CLOCK = "\U000f0150"
+ALERT = "\U000f0026"
+REFRESH = "\U000f0450"
+STOP = "\U000f04db"
+CLOSE = "\U000f0156"
+
+
+def send(message):
+    print(json.dumps(message), flush=True)
+
+
+def log(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def cm(meters):
+    return "—" if meters is None else f"{meters * 100:.1f} cm"
+
+
+def label(position):
+    return {"sit": "Sitting", "stand": "Standing"}.get(position, "Custom height")
+
+
+def going(target):
+    return {"sit": "sitting", "stand": "standing"}.get(target, target)
+
+
+def remaining(seconds):
+    s = max(0, round(seconds))
+    return f"{round(s / 60)} min" if s >= 60 else f"{s} s"
+
+
+def settings_path():
+    state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    return os.path.join(state, "oppas", "plugins", "desk", "settings.json")
+
+
+class Desk:
+    def __init__(self):
+        self.python = PYTHON
+        self.settings = dict(DEFAULTS)
+        self.positions = {}
+        self.height = None
+        self.height_at = -1e9
+        self.rssi = None
+        self.last_probe_at = -1e9
+        self.last_seen_at = None
+        self.last_near_at = None
+        self.near_since = None
+        self.position_since = time.monotonic()
+        self.pending = None         # {"target", "at", "started"}: an automatic switch coming
+        self.moving = None          # {"target", "start", "auto", "notified"}
+        self.error = None
+        self.page_open = False
+        self.job = None             # {"kind", "proc", "buffer", "on_result", "started"}
+        self.queue = []
+        self.drafts = {}            # slider values while dragging
+        self.failed = None          # the target of the last move that failed (Try again)
+        self.sent = {}
+        self.load_settings()
+
+    # ------------------------------------------------------------------ settings
+
+    def load_settings(self):
+        path = settings_path()
+        sources = [path, os.path.expanduser("~/.local/state/noctalia/plugins/data/t44k/desk/settings.json")]
+        for source in sources:
+            try:
+                with open(source) as f:
+                    saved = json.load(f)
+            except (OSError, ValueError):
+                continue
+            for key, value in saved.items():
+                if key in DEFAULTS and type(value) is type(DEFAULTS[key]):
+                    self.settings[key] = value
+            if source != path:
+                log(f"settings taken over from {source}")
+                self.save_settings()
+            return
+
+    def save_settings(self):
+        path = settings_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(self.settings, f, indent=2)
+
+    def configure(self, config):
+        self.python = os.path.expanduser(config.get("python") or PYTHON)
+
+    # ------------------------------------------------------------------ the model
+
+    def near(self, t):
+        return self.last_near_at is not None and t - self.last_near_at < NEAR_GRACE
+
+    def seen(self, t):
+        return self.last_seen_at is not None and t - self.last_seen_at < NEAR_GRACE
+
+    def position(self):
+        if self.height is None:
+            return None
+        for name in ("sit", "stand"):
+            p = self.positions.get(name)
+            if p is not None and abs(self.height - p) <= POSITION_TOLERANCE_M:
+                return name
+        return None
+
+    def switch_target(self):
+        # The other preset; from a custom height, whichever preset is further away.
+        pos = self.position()
+        if pos == "sit":
+            return "stand"
+        if pos == "stand":
+            return "sit"
+        sit, stand = self.positions.get("sit"), self.positions.get("stand")
+        if self.height is not None and sit is not None and stand is not None:
+            return "stand" if abs(self.height - sit) < abs(self.height - stand) else "sit"
+        return "stand"
+
+    def interval(self):
+        # How long to stay: a custom height counts as the preset nearest to it.
+        minutes = self.settings["standMin"] if self.switch_target() == "sit" else self.settings["sitMin"]
+        return minutes * 60
+
+    def next_switch_at(self, t):
+        if not self.settings["autoEnabled"] or not self.near(t) or self.height is None:
+            return None
+        if self.pending:
+            return self.pending["at"]
+        return max(self.position_since, self.near_since or t) + self.interval()
+
+    def apply_height(self, height, moved):
+        if height is None:
+            return
+        t = time.monotonic()
+        # A jump we didn't cause: the desk was moved by hand, so the clock starts over.
+        if moved or (self.height is not None and abs(height - self.height) > MANUAL_MOVE_M):
+            self.position_since = t
+        self.height = height
+        self.height_at = t
+
+    # ------------------------------------------------------------------ Bluetooth jobs
+
+    def enqueue(self, kind, args, on_result, first=False):
+        # One scan or height read waiting is enough.
+        if kind in ("probe", "height"):
+            if (self.job and self.job["kind"] == kind) or any(q["kind"] == kind for q in self.queue):
+                return
+        item = {"kind": kind, "args": args, "on_result": on_result}
+        if first:
+            self.queue.insert(0, item)
+        else:
+            self.queue.append(item)
+        self.run_next()
+
+    def run_next(self):
+        if self.job or not self.queue:
+            return
+        item = self.queue.pop(0)
+        try:
+            proc = subprocess.Popen([self.python, HELPER, *item["args"]], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        except OSError as e:
+            item["on_result"]({"ok": False, "error": f"could not start {self.python}: {e}"})
+            self.run_next()
+            return
+        os.set_blocking(proc.stdout.fileno(), False)
+        self.job = {**item, "proc": proc, "buffer": b"", "started": time.monotonic(), "last": None}
+
+    def job_output(self):
+        job = self.job
+        try:
+            chunk = os.read(job["proc"].stdout.fileno(), 65536)
+        except BlockingIOError:
+            return
+        if chunk:
+            job["buffer"] += chunk
+            *lines, job["buffer"] = job["buffer"].split(b"\n")
+            for line in lines:
+                self.job_line(line)
+            return
+        # The helper is done: its last line says how it went.
+        if job["buffer"].strip():
+            self.job_line(job["buffer"])
+        job["proc"].wait()
+        self.job = None
+        result = job["last"]
+        if result is None:
+            why = job.get("stopped")
+            if why == "preempted":
+                # A scan or read made way for a move: it comes round again by itself.
+                self.run_next()
+                return
+            if why == "stop":
+                result = {"ok": True, "stopped": True}  # stopped before the desk got going
+            elif why == "timeout":
+                result = {"ok": False, "error": "timed out talking to the desk"}
+            else:
+                result = {"ok": False, "error": "the desk helper said nothing"}
+        job["on_result"](result)
+        self.run_next()
+
+    def job_line(self, line):
+        start = line.find(b"{")
+        try:
+            message = json.loads(line[start:]) if start >= 0 else None
+        except ValueError:
+            message = None
+        if not isinstance(message, dict):
+            return
+        if message.get("progress"):
+            self.move_progress(message.get("height"))
+        else:
+            self.job["last"] = message
+
+    def stop_job(self, why, kind=None):
+        """Ends the running job (`kind` only): the helper stops the desk if it's moving. `why`:
+        `stop`, `preempted` or `timeout`."""
+        if self.job and (kind is None or self.job["kind"] == kind):
+            self.job["stopped"] = why
+            try:
+                self.job["proc"].terminate()
+            except OSError:
+                pass
+
+    # ------------------------------------------------------------------ desk actions
+
+    def load_positions(self):
+        def done(r):
+            if r.get("ok") and isinstance(r.get("positions"), dict):
+                self.positions = r["positions"]
+            elif not r.get("ok"):
+                self.error = r.get("error")
+            self.publish()
+        self.enqueue("config", ["config"], done)
+
+    def read_height(self):
+        def done(r):
+            if r.get("ok"):
+                self.apply_height(r.get("height"), False)
+                self.error = None
+            else:
+                self.error = r.get("error")
+            self.publish()
+        self.enqueue("height", ["height"], done)
+
+    def probe(self):
+        self.last_probe_at = time.monotonic()
+
+        def done(r):
+            t = time.monotonic()
+            if not r.get("ok"):
+                self.error = r.get("error")
+                self.publish()
+                return
+            was_near = self.near(t)
+            if r.get("seen"):
+                self.rssi = r.get("rssi")
+                self.last_seen_at = t
+                if self.rssi is not None and self.rssi > self.settings["rssiThreshold"]:
+                    self.last_near_at = t
+            if self.near(t) and not was_near:
+                self.near_since = t
+                self.read_height()
+            elif not self.near(t):
+                self.near_since = None
+                self.cancel_pending()
+            self.publish()
+        self.enqueue("probe", ["probe", PROBE_SECONDS], done)
+
+    def move(self, target, auto=False):
+        if self.moving or target not in ("sit", "stand") or target not in self.positions:
+            return
+        self.cancel_pending()
+        send({"type": "notify-close", "id": "moved"})  # the last move's result is old news
+        self.moving = {"target": target, "start": self.height, "auto": auto, "progress": 0, "notified": 0.0, "shown": True}
+        self.notify_moving()
+        # The move goes first: a scan or read under way is stopped for it.
+        if self.job and self.job["kind"] in ("probe", "height"):
+            self.stop_job("preempted")
+
+        def done(r):
+            moving, self.moving = self.moving, None
+            send({"type": "notify-close", "id": "move"})
+            if r.get("ok"):
+                self.apply_height(r.get("height"), True)
+                self.error = None
+                if r.get("stopped"):
+                    send({"type": "notify", "id": "moved", "summary": f"Stopped at {cm(self.height)}", "mode": "temporary", "sound": False})
+                elif moving and moving["auto"]:
+                    send({"type": "notify", "id": "moved", "summary": f"{label(self.position())} · {cm(self.height)}",
+                          "body": f"Next switch in {remaining(self.interval())}.", "mode": "temporary"})
+            else:
+                self.error = r.get("error")
+                self.failed = target
+                send({"type": "notify", "id": "move-failed", "summary": f"The desk couldn't move to {going(target)}",
+                      "body": str(self.error), "actions": [{"id": "retry", "label": "Try again", "color": "primary"}]})
+            self.publish()
+        self.enqueue("move", ["move", target], done, first=True)
+        self.publish()
+
+    def stop(self):
+        if self.moving:
+            self.stop_job("stop", "move")
+            # Not on the way yet (still waiting for the job before it): just don't go.
+            if not (self.job and self.job["kind"] == "move"):
+                self.queue = [q for q in self.queue if q["kind"] != "move"]
+                self.moving = None
+                send({"type": "notify-close", "id": "move"})
+                self.publish()
+
+    def save(self, name):
+        def done(r):
+            if r.get("ok"):
+                if isinstance(r.get("positions"), dict):
+                    self.positions = r["positions"]
+                self.apply_height(r.get("height"), False)
+                self.error = None
+            else:
+                self.error = r.get("error")
+            self.publish()
+        self.enqueue("save", ["save", name], done)
+
+    def toggle(self):
+        self.move(self.switch_target())
+
+    def cancel_pending(self, full_interval=False):
+        """Drops a coming automatic switch (`full_interval`: and starts the clock over)."""
+        if self.pending:
+            self.pending = None
+            send({"type": "notify-close", "id": "switch"})
+        if full_interval:
+            self.position_since = time.monotonic()
+
+    # ------------------------------------------------------------------ notifications
+
+    def notify_pending(self):
+        p = self.pending
+        t = time.monotonic()
+        total = max(1.0, p["at"] - p["started"])
+        stayed = round((p["started"] - self.position_since) / 60)
+        send({
+            "type": "notify", "id": "switch",
+            "summary": f"Switching to {going(p['target'])} in {remaining(p['at'] - t)}",
+            "body": f"{label(self.position())} for {stayed} min.",
+            "progress": round(100 * (t - p["started"]) / total),
+            "mode": "normal", "timeout": int(total * 1000) + 2000, "transient": True,
+            "actions": [
+                {"id": "cancel", "label": "Cancel", "color": "error_container"},
+                {"id": "now", "label": "Switch now", "color": "primary"},
+            ],
+        })
+
+    def notify_moving(self):
+        m = self.moving
+        send({
+            "type": "notify", "id": "move",
+            "summary": f"Moving to {going(m['target'])}…",
+            "body": f"{cm(m['start'])} → {cm(self.positions.get(m['target']))}" if m["start"] is not None else cm(self.positions.get(m["target"])),
+            "progress": m["progress"],
+            "mode": "normal", "timeout": JOB_LIMIT * 1000, "sound": False, "transient": True,
+            "actions": [{"id": "stop", "label": "Stop", "color": "error"}],
+        })
+
+    def move_progress(self, height):
+        m = self.moving
+        if not m or height is None:
+            return
+        self.height = height
+        target = self.positions.get(m["target"])
+        if m["start"] is not None and target is not None and abs(target - m["start"]) > 0.005:
+            m["progress"] = max(0, min(100, round(100 * (height - m["start"]) / (target - m["start"]))))
+        # The notification follows about twice a second.
+        t = time.monotonic()
+        if t - m["notified"] >= 0.5:
+            m["notified"] = t
+            if m["shown"]:
+                self.notify_moving()
+            self.publish()
+
+    def notification(self, key, event):
+        kind = event.get("kind")
+        action = event.get("action") if kind == "action" else None
+        if kind == "closed" and event.get("reason") != "closed-by-app":
+            # Closed by the user (or muted): no more updates. Closing it doesn't cancel
+            # anything; its buttons do.
+            if key == "switch" and self.pending:
+                self.pending["shown"] = False
+            elif key == "move" and self.moving:
+                self.moving["shown"] = False
+        if key == "switch":
+            if action == "now" and self.pending:
+                self.move(self.pending["target"], auto=True)
+            elif action == "cancel" and self.pending:
+                # Stay, with a full new interval.
+                self.cancel_pending(full_interval=True)
+                self.publish()
+        elif key == "move" and action == "stop":
+            self.stop()
+        elif key == "move-failed" and kind == "action" and event.get("action") == "retry" and self.failed:
+            self.error = None
+            self.move(self.failed)
+
+    # ------------------------------------------------------------------ what oppas shows
+
+    def send_changed(self, key, message):
+        if self.sent.get(key) != message:
+            self.sent[key] = message
+            send(message)
+
+    def glyph(self):
+        if self.moving:
+            return MOVING
+        return {"sit": CHAIR, "stand": STANDING}.get(self.position(), DESK)
+
+    def publish(self):
+        t = time.monotonic()
+        near = self.near(t)
+        if self.pending:
+            view = {"glyph": self.glyph(), "text": remaining(self.pending["at"] - t), "color": "primary", "reserve": "00 s"}
+        elif self.moving:
+            view = {"glyph": MOVING, "color": "primary"}
+        else:
+            view = {"glyph": self.glyph(), "color": None if near else "on_surface_variant"}
+        self.send_changed("widget", {"type": "widget", "id": "desk", "view": view})
+        self.send_changed("tool", {"type": "tool", "id": "switch", "view": {"glyph": self.glyph(), "active": bool(self.pending or self.moving)}})
+        detail = f"{label(self.position())} · {cm(self.height)}" if self.height is not None else "Looking for the desk…"
+        self.send_changed("tile", {"type": "tile", "node": {"type": "tile", "id": "tile", "glyph": self.glyph(), "label": "Desk",
+                                                            "detail": detail, "active": self.position() == "stand"}})
+        if self.page_open:
+            self.send_changed("page", {"type": "page", "node": self.page(t)})
+
+    def page(self, t):
+        near = self.near(t)
+        if near:
+            status = f"At the desk · {self.rssi} dBm"
+        elif self.seen(t) and self.rssi is not None:
+            status = f"Away · {self.rssi} dBm"
+        elif self.last_seen_at is not None or self.last_probe_at > 0:
+            status = "Desk not in range"
+        else:
+            status = "Looking for the desk…"
+        busy = self.job is not None
+        # oppas heads the page with its title already.
+        children = [{
+            "type": "row", "gap": 10, "children": [
+                {"type": "label", "text": status, "style": "dim", "color": None if near else "error"},
+                {"type": "spacer"},
+                {"type": "button", "id": "refresh", "glyph": REFRESH, "variant": "ghost", "enabled": not busy},
+            ],
+        }]
+        if self.error:
+            children.append({"type": "card", "fill": "error/0.14", "child": {"type": "row", "gap": 8, "children": [
+                {"type": "glyph", "glyph": ALERT, "size": 16, "color": "error"},
+                {"type": "label", "text": str(self.error), "wrap": True},
+                {"type": "spacer"},
+                {"type": "button", "id": "clear-error", "glyph": CLOSE, "variant": "ghost"},
+            ]}})
+        sub = label(self.position())
+        if self.moving:
+            sub = f"Moving to {going(self.moving['target'])}…"
+        elif self.height is not None:
+            sub += f" · for {int((t - self.position_since) // 60)} min"
+        children.append({"type": "column", "align": "center", "children": [
+            {"type": "label", "text": cm(self.height), "style": "big"},
+            {"type": "label", "text": sub, "style": "dim"},
+        ]})
+
+        def preset(name, glyph, title):
+            p = self.positions.get(name)
+            return {"type": "button", "id": name, "glyph": glyph,
+                    "label": title + (f"  {p * 100:.1f}" if p is not None else ""),
+                    "variant": "primary" if self.position() == name else "normal",
+                    "enabled": not self.moving and p is not None}
+        children.append({"type": "grid", "columns": 2, "gap": 8, "children": [preset("sit", CHAIR, "Sit"), preset("stand", STANDING, "Stand")]})
+        if self.moving:
+            children.append({"type": "card", "fill": "primary/0.14", "child": {"type": "column", "gap": 6, "children": [
+                {"type": "row", "gap": 8, "children": [
+                    {"type": "glyph", "glyph": MOVING, "size": 16, "color": "primary"},
+                    {"type": "label", "text": f"Moving to {going(self.moving['target'])}"},
+                    {"type": "spacer"},
+                    {"type": "button", "id": "stop", "glyph": STOP, "label": "Stop", "color": "error"},
+                ]},
+                {"type": "progress", "value": self.moving["progress"] / 100},
+            ]}})
+        elif self.pending:
+            children.append({"type": "card", "fill": "primary/0.14", "child": {"type": "row", "gap": 8, "children": [
+                {"type": "glyph", "glyph": CLOCK, "size": 16, "color": "primary"},
+                {"type": "label", "text": f"Switching to {going(self.pending['target'])} in {remaining(self.pending['at'] - t)}"},
+                {"type": "spacer"},
+                {"type": "button", "id": "cancel", "label": "Cancel", "color": "error_container"},
+                {"type": "button", "id": "now", "label": "Switch now", "color": "primary"},
+            ]}})
+        children.append({"type": "separator"})
+
+        s = self.settings
+        if not s["autoEnabled"]:
+            auto = "Off"
+        elif self.pending:
+            auto = f"Switching to {going(self.pending['target'])} in {remaining(self.pending['at'] - t)}"
+        elif self.next_switch_at(t):
+            auto = f"Next switch in {remaining(self.next_switch_at(t) - t)}"
+        else:
+            auto = f"Paused: it runs while the desk's signal is above {s['rssiThreshold']} dBm"
+
+        def interval(name, glyph, title):
+            minutes = self.drafts.get(name, s[f"{name}Min"])
+            return {"type": "column", "gap": 4, "children": [
+                {"type": "row", "gap": 8, "children": [
+                    {"type": "glyph", "glyph": glyph, "size": 14, "color": "on_surface_variant"},
+                    {"type": "label", "text": title, "style": "dim"},
+                    {"type": "spacer"},
+                    {"type": "label", "text": f"{minutes} min"},
+                ]},
+                {"type": "slider", "id": f"{name}-min", "value": (min(max(minutes, 5), 180) - 5) / 175},
+            ]}
+        children += [
+            {"type": "toggle", "id": "auto", "label": "Switch automatically", "value": s["autoEnabled"]},
+            interval("sit", CHAIR, "Sit for"),
+            interval("stand", STANDING, "Stand for"),
+            {"type": "label", "text": auto, "style": "small", "wrap": True},
+            {"type": "separator"},
+            {"type": "row", "gap": 6, "children": [
+                {"type": "label", "text": "Save the current height as", "style": "small"},
+                {"type": "spacer"},
+                {"type": "button", "id": "save-sit", "label": "Sit", "variant": "ghost", "enabled": not busy},
+                {"type": "button", "id": "save-stand", "label": "Stand", "variant": "ghost", "enabled": not busy},
+            ]},
+        ]
+        return {"type": "column", "gap": 12, "children": children}
+
+    # ------------------------------------------------------------------ input
+
+    def event(self, node, event):
+        kind = event.get("kind")
+        if node in ("sit", "stand"):
+            self.move(node)
+        elif node == "tool:switch" and event.get("button", 272) == 272:
+            self.toggle()
+        elif node in ("tile", "tool:switch"):
+            # The tile, or another button on the toolbar's: the page.
+            subprocess.Popen(["oppas", "msg", "hub", "open", os.environ.get("OPPAS_PLUGIN", "desk")],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif node == "stop":
+            self.stop()
+        elif node == "cancel":
+            self.cancel_pending(full_interval=True)
+        elif node == "now" and self.pending:
+            self.move(self.pending["target"], auto=True)
+        elif node == "refresh":
+            self.load_positions()
+            self.probe()
+            self.read_height()
+        elif node == "clear-error":
+            self.error = None
+        elif node in ("save-sit", "save-stand"):
+            self.save(node[len("save-"):])
+        elif node == "auto" and kind == "toggle":
+            self.settings["autoEnabled"] = bool(event.get("value"))
+            if not self.settings["autoEnabled"]:
+                self.cancel_pending()
+            self.position_since = time.monotonic()
+            self.save_settings()
+        elif node in ("sit-min", "stand-min") and kind == "slide":
+            name = node[: -len("-min")]
+            minutes = 5 + round(float(event.get("value", 0)) * 175 / 5) * 5
+            self.drafts[name] = minutes
+            if event.get("done"):
+                self.settings[f"{name}Min"] = minutes
+                self.drafts.pop(name, None)
+                self.save_settings()
+        self.publish()
+
+    def ipc(self, args):
+        word = args[0] if args else ""
+        if word in ("sit", "stand"):
+            self.move(word)
+        elif word == "toggle":
+            self.toggle()
+        elif word == "stop":
+            self.stop()
+        elif word in ("cancel", "skip"):
+            self.cancel_pending(full_interval=True)
+        elif word == "now" and self.pending:
+            self.move(self.pending["target"], auto=True)
+        elif word == "refresh":
+            self.event("refresh", {})
+        else:
+            log(f"unknown command `{' '.join(args)}` (sit, stand, toggle, stop, cancel, now, refresh)")
+        self.publish()
+
+    # ------------------------------------------------------------------ the clock
+
+    def tick(self):
+        t = time.monotonic()
+        if t - self.last_probe_at >= PROBE_EVERY:
+            self.probe()
+        near = self.near(t)
+        if near and self.job is None and not self.moving:
+            every = PAGE_HEIGHT_EVERY if self.page_open else HEIGHT_EVERY
+            if t - self.height_at >= every:
+                self.read_height()
+        if not near and self.near_since is not None:
+            self.near_since = None
+            self.cancel_pending()
+        s = self.settings
+        if s["autoEnabled"] and near and self.height is not None and not self.pending and not self.moving:
+            due = self.next_switch_at(t)
+            if due is not None and t >= due:
+                self.pending = {"target": self.switch_target(), "at": t + s["warnSeconds"], "started": t, "shown": True}
+                send({"type": "notify-close", "id": "moved"})
+        if self.pending:
+            if t >= self.pending["at"]:
+                if near and s["autoEnabled"]:
+                    self.move(self.pending["target"], auto=True)
+                else:
+                    self.cancel_pending()
+            elif self.pending["shown"]:
+                self.notify_pending()
+        if self.job and t - self.job["started"] > JOB_LIMIT:
+            log(f"desk helper ({self.job['kind']}) took too long; stopping it")
+            self.stop_job("timeout")
+        self.publish()
+
+
+def main():
+    desk = Desk()
+    send({"type": "hello", "api": 1, "title": "Desk", "glyph": DESK, "page": True,
+          "widgets": [{"id": "desk", "title": "Desk"}],
+          "tools": [{"id": "switch", "title": "Sit / stand", "glyph": DESK}]})
+    next_tick = 0.0
+    while True:
+        fds = [sys.stdin]
+        if desk.job:
+            fds.append(desk.job["proc"].stdout)
+        ready, _, _ = select.select(fds, [], [], max(0.0, next_tick - time.monotonic()))
+        if sys.stdin in ready:
+            line = sys.stdin.readline()
+            if not line:
+                break  # oppas went away
+            message = json.loads(line)
+            kind = message.get("type")
+            if kind == "init":
+                desk.configure(message.get("settings") or {})
+                desk.load_positions()
+                desk.probe()
+                desk.read_height()
+            elif kind == "settings":
+                desk.configure(message.get("settings") or {})
+            elif kind == "visible":
+                desk.page_open = bool(message.get("page"))
+                if desk.page_open:
+                    desk.load_positions()
+                    desk.read_height()
+                desk.publish()
+            elif kind == "event":
+                desk.event(message.get("id", ""), message.get("event") or {})
+            elif kind == "notification":
+                desk.notification(message.get("id"), message.get("event") or {})
+            elif kind == "ipc":
+                desk.ipc(message.get("args") or [])
+            elif kind == "shutdown":
+                break
+        if desk.job and desk.job["proc"].stdout in ready:
+            desk.job_output()
+        if time.monotonic() >= next_tick:
+            next_tick = time.monotonic() + 1
+            desk.tick()
+    # Leaving: a move under way stops where it is.
+    desk.stop_job("stop")
+
+
+if __name__ == "__main__":
+    main()

@@ -83,3 +83,12 @@ An `exec` there also wins over an installed plugin of the same id.
 - [`examples/plugins/demo`](../examples/plugins/demo): everything a plugin can do: widgets, a
   toolbar button, a page with every kind of node, and every kind of notification (try its
   tea timer).
+- [`examples/plugins/desk`](../examples/plugins/desk): an IKEA IDÅSEN / Linak standing desk
+  over Bluetooth (through the `idasen` Python package): sit and stand from the island, the
+  toolbar or its page, and switching automatically while you're at the desk, with a countdown
+  notification you can cancel and a Stop button while it moves.
+- [`examples/plugins/ai-usage`](../examples/plugins/ai-usage): Claude Code, Codex and
+  OpenRouter limits and balances for any number of accounts, listed in
+  `~/.config/oppas/ai-usage.toml` (see its `ai-usage.example.toml`); an icon in the island,
+  orange or red, only when one is about to run out, and every source on its page. Claude's
+  limit windows come from its `statusline.py`, set as Claude Code's status line.

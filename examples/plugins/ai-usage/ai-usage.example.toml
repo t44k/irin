@@ -1,0 +1,50 @@
+# Sources for the oppas ai-usage plugin: copy to ~/.config/oppas/ai-usage.toml.
+# Changes are picked up on the next poll; mistakes show at the bottom of its hub page.
+
+# Seconds between polls (10 or more). Top-level keys go before the first [section].
+poll_seconds = 30
+
+# When the island shows the icon. Orange: a limit window at `warn` % (or, with `pace`, at
+# least 50 % used and, at the current rate, running out within `pace_hours` and before it
+# resets), an OpenRouter balance at or under `warn_usd`, or an OpenRouter key's own limit
+# `warn` % spent. Red: the same at `critical` / `critical_usd`. Colours: a hex colour or a
+# theme role.
+[alert]
+warn = 80
+critical = 95
+warn_usd = 5.0
+critical_usd = 1.0
+pace = true
+pace_hours = 3
+warn_color = "#ff9800"
+critical_color = "#f44336"
+
+# Claude Code accounts: one config dir each (CLAUDE_CONFIG_DIR; ~/.claude by default). Its
+# limit windows come from statusline.py, set as the status line in the dir's settings.json:
+#   "statusLine": {"type": "command", "command": "~/.local/share/oppas/plugins/ai-usage/statusline.py"}
+[[claude]]
+name = "Claude"
+dir = "~/.claude"
+
+[[claude]]
+name = "Claude work"
+dir = "~/.claude-work"
+# warn = 90            # any [alert] level can be set per source
+
+# Codex accounts: one CODEX_HOME each (~/.codex by default). Limits and tokens come from its
+# session files, so they show after the first Codex turn.
+[[codex]]
+name = "Codex"
+dir = "~/.codex"
+
+# OpenRouter keys: the account's balance, and the key's own limit if it has one. The key
+# comes from one of key, key_env, key_file (its first line) or key_command (its output's
+# first line, asked once while the plugin runs: `pass show openrouter`).
+[[openrouter]]
+name = "OpenRouter"
+key_env = "OPENROUTER_API_KEY"
+# key = "sk-or-v1-…"
+# key_file = "~/.config/openrouter/key"
+# key_command = "pass show openrouter"
+
+# enabled = false keeps a source listed without polling it.

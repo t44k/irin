@@ -1,0 +1,852 @@
+#!/usr/bin/env python3
+"""oppas plugin: AI usage across Claude Code, Codex and OpenRouter accounts.
+
+Its widget (`ai-usage:alert`) shows only while something is about to run out: orange when a
+limit window is at the warning level (or on pace to run out before it resets) or an
+OpenRouter balance is low, red at the critical level. Its page in the hub shows every source:
+limit windows with their resets, token totals, balances and spend.
+
+The sources are listed in ~/.config/oppas/ai-usage.toml (see ai-usage.example.toml); without
+it, ~/.claude, ~/.claude-*, ~/.codex, ~/.codex-* and $OPENROUTER_API_KEY are used.
+
+Where the numbers come from (nothing reads Claude's or Codex's credentials):
+
+- Claude Code limit windows: what statusline.py saves from Claude Code's status line input
+  (one file per config dir, refreshed after every message). Tokens: the dir's transcripts.
+- Codex limit windows and tokens: the `token_count` events in the session files under its
+  CODEX_HOME (sessions/**/rollout-*.jsonl).
+- OpenRouter: the account's balance (/credits), and the key's own limit and spend (/key).
+
+    oppas msg plugin ai-usage refresh
+"""
+
+import calendar
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
+CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache")
+CACHE = CACHE_HOME / "oppas" / "ai-usage"
+INDEX = CACHE / "index.json"
+INDEX_VERSION = 1
+# Where status lines save Claude's limit windows: this plugin's, and the noctalia plugin's.
+LIMIT_DIRS = [CACHE / "rate-limits", CACHE_HOME / "noctalia-ai-usage" / "rate-limits"]
+DEFAULT_SOURCES = CONFIG_HOME / "oppas" / "ai-usage.toml"
+OPENROUTER = "https://openrouter.ai/api/v1"
+
+KEEP_S = 7 * 86400
+SPANS = (("5h", 5 * 3600), ("24h", 86400), ("7d", KEEP_S))
+PACE_FLOOR = 50       # % used before a window can be "on pace to run out"
+PACE_FRESH_S = 1800   # ...judged only from numbers this recent
+
+ALERT_DEFAULTS = {
+    "warn": 80.0, "critical": 95.0,          # % of a limit window (or an OpenRouter key's limit)
+    "warn_usd": 5.0, "critical_usd": 1.0,    # an OpenRouter balance
+    "pace": True, "pace_hours": 3.0,         # on pace to run out within this many hours
+    "warn_color": "#ff9800", "critical_color": "#f44336",
+}
+SOURCE_KEYS = {
+    "claude": {"name", "dir", "enabled", "warn", "critical", "pace", "pace_hours"},
+    "codex": {"name", "dir", "enabled", "warn", "critical", "pace", "pace_hours"},
+    "openrouter": {"name", "key", "key_env", "key_file", "key_command", "enabled", "warn", "critical", "warn_usd", "critical_usd"},
+}
+# [alert] keys a source can set for itself.
+OVERRIDES = ("warn", "critical", "warn_usd", "critical_usd", "pace", "pace_hours")
+PERSONAL_ORGS = {"claude_free", "claude_pro", "claude_max"}
+
+SPARKLES = "\U000f0674"
+ROBOT = "\U000f167a"
+ROUTER = "\U000f1539"
+ALERT = "\U000f0028"
+REFRESH = "\U000f0450"
+
+
+def send(message):
+    print(json.dumps(message), flush=True)
+
+
+def log(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def real(p):
+    return os.path.realpath(os.path.expanduser(str(p)))
+
+
+def pretty(p):
+    home = str(HOME)
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
+
+
+def parse_ts(s):
+    # "2026-10-13T15:43:55.992Z"
+    try:
+        return calendar.timegm(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S")) if isinstance(s, str) else None
+    except ValueError:
+        return None
+
+
+def tokens(n):
+    n = n or 0
+    for div, unit in ((1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if n >= div:
+            return f"{n / div:.1f}{unit}"
+    return str(int(n))
+
+
+def usd(v):
+    if v is None:
+        return "—"
+    return f"${v:.2f}" if abs(v) < 100 else f"${v:.0f}"
+
+
+def duration(s):
+    s = max(0, int(s))
+    d, h, m = s // 86400, s % 86400 // 3600, s % 3600 // 60
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m:02d}m"
+    return f"{m}m"
+
+
+def ago(t, now):
+    if t is None:
+        return "never"
+    return "just now" if now - t < 60 else duration(now - t) + " ago"
+
+
+def tinted(color, alpha):
+    """A colour spec at `alpha`: `role/alpha`, or #rrggbb with an alpha byte."""
+    if color.startswith("#") and len(color) == 7:
+        return f"{color}{round(alpha * 255):02x}"
+    return color if color.startswith("#") or "/" in color else f"{color}/{alpha}"
+
+
+# ---------------------------------------------------------------------------- sources
+
+
+def discover():
+    sources = [{"kind": "claude", "dir": real(HOME / ".claude")}]
+    for p in sorted(HOME.glob(".claude-*")):
+        if p.is_dir() and any((p / f).exists() for f in (".claude.json", "projects", "settings.json")):
+            sources.append({"kind": "claude", "dir": real(p)})
+    for p in [HOME / ".codex", *sorted(HOME.glob(".codex-*"))]:
+        if p.is_dir() and any((p / f).exists() for f in ("sessions", "auth.json")):
+            sources.append({"kind": "codex", "dir": real(p)})
+    if os.environ.get("OPENROUTER_API_KEY"):
+        sources.append({"kind": "openrouter", "name": "OpenRouter", "key_env": "OPENROUTER_API_KEY"})
+    return sources
+
+
+def load_config(path):
+    """{alert, poll, sources, problems, found}; raises ValueError on a file that doesn't parse."""
+    if not path.exists():
+        return {"alert": dict(ALERT_DEFAULTS), "poll": 30, "sources": discover(), "problems": [], "found": False}
+    data = tomllib.loads(path.read_text())
+    problems = []
+    alert = dict(ALERT_DEFAULTS)
+    for key, value in (data.get("alert") or {}).items():
+        if key not in ALERT_DEFAULTS:
+            problems.append(f"[alert]: unknown key `{key}`")
+        elif type(ALERT_DEFAULTS[key]) is float and isinstance(value, (int, float)) and not isinstance(value, bool):
+            alert[key] = float(value)
+        elif type(value) is type(ALERT_DEFAULTS[key]):
+            alert[key] = value
+        else:
+            problems.append(f"[alert] {key}: expected a {type(ALERT_DEFAULTS[key]).__name__}")
+    poll = data.get("poll_seconds", 30)
+    if not isinstance(poll, int) or poll < 10:
+        problems.append("poll_seconds: a whole number of seconds, at least 10")
+        poll = 30
+    for key in data:
+        if key not in ("alert", "poll_seconds", *SOURCE_KEYS):
+            problems.append(f"unknown section or key `{key}`")
+    sources = []
+    for kind, allowed in SOURCE_KEYS.items():
+        entries = data.get(kind) or []
+        if isinstance(entries, dict):
+            entries = [entries]
+        for i, entry in enumerate(entries):
+            where = f"[[{kind}]] #{i + 1}"
+            if not isinstance(entry, dict):
+                problems.append(f"{where}: not a table")
+                continue
+            for key in entry:
+                if key not in allowed:
+                    problems.append(f"{where}: unknown key `{key}`")
+            if entry.get("enabled", True) is False:
+                continue
+            source = {"kind": kind, **{k: v for k, v in entry.items() if k in allowed}}
+            if kind in ("claude", "codex"):
+                source["dir"] = real(entry.get("dir") or HOME / (".claude" if kind == "claude" else ".codex"))
+            elif not any(k in entry for k in ("key", "key_env", "key_file", "key_command")):
+                problems.append(f"{where}: needs key, key_env, key_file or key_command")
+            sources.append(source)
+    return {"alert": alert, "poll": poll, "sources": sources, "problems": problems, "found": True}
+
+
+def source_id(s):
+    if s["kind"] == "openrouter":
+        return "openrouter:" + (s.get("name") or "") + ":" + str(s.get("key_env") or s.get("key_file") or s.get("key_command") or "key")
+    return f"{s['kind']}:{s['dir']}"
+
+
+# ---------------------------------------------------------------------------- Claude Code
+
+
+def claude_identity(cfg):
+    """The logged-in account from the dir's global config (never the credentials)."""
+    candidates = [Path(cfg) / ".claude.json"]
+    if cfg == real(HOME / ".claude"):
+        candidates.append(HOME / ".claude.json")
+    for path in candidates:
+        try:
+            acct = json.loads(path.read_text()).get("oauthAccount")
+        except (OSError, ValueError):
+            continue
+        if isinstance(acct, dict):
+            return acct
+    return None
+
+
+def claude_plan(acct):
+    # "claude_max" + "default_claude_max_20x" -> "Max 20x"; "claude_team" -> "Team"
+    kind = (acct.get("organizationType") or "").removeprefix("claude_").replace("_", " ").title()
+    tier = acct.get("organizationRateLimitTier") or acct.get("userRateLimitTier") or ""
+    m = re.search(r"_(\d+x)$", tier)
+    return " ".join(x for x in (kind, m and m.group(1)) if x) or None
+
+
+def dir_label(cfg, default):
+    name = Path(cfg).name.lstrip(".")
+    for prefix in ("claude-", "claude_", "codex-", "codex_"):
+        name = name.removeprefix(prefix)
+    if name in ("claude", "codex"):
+        return default
+    return name[:1].upper() + name[1:]
+
+
+def claude_label(cfg, acct):
+    if acct:
+        org = acct.get("organizationName") or ""
+        if acct.get("organizationType") in PERSONAL_ORGS or org.endswith("'s Organization"):
+            return "Claude"
+        if org:
+            return f"Claude · {org}"
+    return "Claude · " + dir_label(cfg, "Claude") if dir_label(cfg, "") else "Claude"
+
+
+def claude_statusline(cfg):
+    try:
+        sl = json.loads((Path(cfg) / "settings.json").read_text()).get("statusLine") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    return "statusline.py" in str(sl.get("command", ""))
+
+
+def claude_scan(state, projects, now):
+    files, msgs = state["files"], state["msgs"]
+    seen = set()
+    for path in projects.rglob("*.jsonl"):
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if now - st.st_mtime > KEEP_S:
+            continue
+        key = str(path)
+        seen.add(key)
+        offset = files.get(key, 0)
+        if st.st_size < offset:  # rewritten: start over
+            offset = 0
+        if st.st_size == offset:
+            continue
+        with open(path, "rb") as f:
+            f.seek(offset)
+            chunk = f.read()
+        end = chunk.rfind(b"\n") + 1  # whole lines only; the rest next time
+        for line in chunk[:end].splitlines():
+            if b'"usage"' not in line:
+                continue
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            m = o.get("message")
+            if o.get("type") != "assistant" or not isinstance(m, dict):
+                continue
+            u = m.get("usage")
+            ts = parse_ts(o.get("timestamp"))
+            if not isinstance(u, dict) or ts is None:
+                continue
+            # Streaming writes a message several times; the last copy wins.
+            mid = m.get("id") or o.get("requestId") or o.get("uuid")
+            # Tokens that count: everything but cache reads.
+            msgs[mid] = [ts, (u.get("input_tokens") or 0) + (u.get("output_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)]
+        files[key] = offset + end
+    for key in [k for k in files if k not in seen]:
+        del files[key]
+
+
+CLAUDE_WINDOWS = {"five_hour": ("5-hour", 5 * 3600), "seven_day": ("Weekly", KEEP_S),
+                  "seven_day_opus": ("Weekly Opus", KEEP_S), "seven_day_sonnet": ("Weekly Sonnet", KEEP_S)}
+
+
+def claude_limits(cfg):
+    """The newest saved limit windows of config dir `cfg`, or None."""
+    best = None
+    for d in LIMIT_DIRS:
+        if not d.is_dir():
+            continue
+        for path in d.glob("*.json"):
+            try:
+                rl = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            if (rl.get("configDir") or real(HOME / ".claude")) == cfg and (best is None or rl.get("savedAt", 0) > best.get("savedAt", 0)):
+                best = rl
+    if not best:
+        return None
+    windows = []
+    for name, w in best.items():
+        if not isinstance(w, dict) or w.get("used_percentage") is None:
+            continue
+        label, span = CLAUDE_WINDOWS.get(name, (name.replace("_", " ").capitalize(), None))
+        windows.append({"label": label, "used": float(w["used_percentage"]), "resets_at": w.get("resets_at"), "span": span})
+    return {"saved_at": best.get("savedAt"), "windows": windows}
+
+
+def collect_claude(source, state, now):
+    cfg = source["dir"]
+    acct = claude_identity(cfg)
+    projects = Path(cfg) / "projects"
+    if projects.is_dir():
+        claude_scan(state, projects, now)
+    for mid in [k for k, v in state["msgs"].items() if now - v[0] > KEEP_S]:
+        del state["msgs"][mid]
+    limits = claude_limits(cfg)
+    hint = None
+    if not Path(cfg).is_dir():
+        hint = f"{pretty(cfg)} doesn't exist"
+    elif not limits:
+        hint = ("No limit windows yet: they come with the next Claude Code message" if claude_statusline(cfg)
+                else f"No limit windows: set statusline.py as the status line in {pretty(cfg)}/settings.json")
+    return {
+        "name": source.get("name") or claude_label(cfg, acct),
+        "detail": " · ".join(x for x in (acct and claude_plan(acct), pretty(cfg)) if x),
+        "windows": limits["windows"] if limits else [],
+        "saved_at": limits and limits["saved_at"],
+        "tokens": {name: sum(v[1] for v in state["msgs"].values() if now - v[0] <= span) for name, span in SPANS},
+        "hint": hint,
+    }
+
+
+# ---------------------------------------------------------------------------- Codex
+
+
+def codex_window(minutes):
+    if minutes == 300:
+        return "5-hour"
+    if minutes == 10080:
+        return "Weekly"
+    if not minutes:
+        return "Limit"
+    return f"{minutes // 1440}-day" if minutes % 1440 == 0 else f"{minutes // 60}-hour" if minutes % 60 == 0 else f"{minutes}-minute"
+
+
+def codex_reset(w, ts):
+    at = w.get("resets_at")
+    if isinstance(at, (int, float)):
+        return float(at)
+    if isinstance(at, str):
+        return parse_ts(at)
+    if isinstance(w.get("resets_in_seconds"), (int, float)) and ts:
+        return ts + w["resets_in_seconds"]
+    return None
+
+
+def codex_scan(state, home, now):
+    files, msgs = state["files"], state["msgs"]
+    seen = set()
+    roots = [d for d in (home / "sessions", home / "archived_sessions") if d.is_dir()]
+    for root in roots:
+        for path in root.rglob("*.jsonl"):
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            if now - st.st_mtime > KEEP_S:
+                continue
+            key = str(path)
+            seen.add(key)
+            f_state = files.setdefault(key, {"offset": 0})
+            if st.st_size < f_state["offset"]:
+                f_state.clear()
+                f_state["offset"] = 0
+            if st.st_size == f_state["offset"]:
+                continue
+            with open(path, "rb") as f:
+                f.seek(f_state["offset"])
+                chunk = f.read()
+            end = chunk.rfind(b"\n") + 1
+            for n, line in enumerate(chunk[:end].splitlines()):
+                if b"token_count" not in line and b"turn_context" not in line:
+                    continue
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                p = o.get("payload") if isinstance(o.get("payload"), dict) else o
+                if o.get("type") == "turn_context":
+                    if isinstance(p.get("model"), str):
+                        f_state["model"] = p["model"]
+                    continue
+                if p.get("type") != "token_count":
+                    continue
+                ts = parse_ts(o.get("timestamp")) or st.st_mtime
+                info = p.get("info")
+                if isinstance(info, dict) and isinstance(info.get("last_token_usage"), dict):
+                    total = (info.get("total_token_usage") or {}).get("total_tokens")
+                    # The same totals again (a limits-only update) aren't a new turn.
+                    if total is None or total != f_state.get("total"):
+                        f_state["total"] = total
+                        last = info["last_token_usage"]
+                        fresh = (last.get("input_tokens") or 0) - (last.get("cached_input_tokens") or 0) + (last.get("output_tokens") or 0)
+                        msgs[f"{key}:{f_state['offset']}:{n}"] = [ts, max(0, fresh)]
+                rl = p.get("rate_limits")
+                if isinstance(rl, dict) and ts >= (state.get("limits") or {}).get("saved_at", 0):
+                    windows = []
+                    for name in ("primary", "secondary"):
+                        w = rl.get(name)
+                        if isinstance(w, dict) and w.get("used_percent") is not None:
+                            minutes = w.get("window_minutes")
+                            windows.append({"label": codex_window(minutes), "used": float(w["used_percent"]),
+                                            "resets_at": codex_reset(w, ts), "span": minutes * 60 if minutes else None})
+                    if windows:
+                        plan = rl.get("plan_type") or (state.get("limits") or {}).get("plan")
+                        state["limits"] = {"saved_at": ts, "windows": windows, "plan": plan}
+            f_state["offset"] += end
+    for key in [k for k in files if k not in seen]:
+        del files[key]
+
+
+def collect_codex(source, state, now):
+    home = Path(source["dir"])
+    if home.is_dir():
+        codex_scan(state, home, now)
+    for mid in [k for k, v in state["msgs"].items() if now - v[0] > KEEP_S]:
+        del state["msgs"][mid]
+    limits = state.get("limits")
+    hint = None
+    if not home.is_dir():
+        hint = f"{pretty(str(home))} doesn't exist"
+    elif not limits:
+        hint = "No limit windows yet: they come with the next Codex turn"
+    plan = limits and limits.get("plan")
+    return {
+        "name": source.get("name") or ("Codex · " + dir_label(str(home), "") if dir_label(str(home), "") else "Codex"),
+        "detail": " · ".join(x for x in (plan and str(plan).title(), pretty(str(home))) if x),
+        "windows": limits["windows"] if limits else [],
+        "saved_at": limits and limits["saved_at"],
+        "tokens": {name: sum(v[1] for v in state["msgs"].values() if now - v[0] <= span) for name, span in SPANS},
+        "hint": hint,
+    }
+
+
+# ---------------------------------------------------------------------------- OpenRouter
+
+
+def resolve_key(source, cache):
+    if source.get("key"):
+        return str(source["key"]).strip()
+    if source.get("key_env"):
+        return (os.environ.get(source["key_env"]) or "").strip() or None
+    if source.get("key_file"):
+        try:
+            return Path(real(source["key_file"])).read_text().strip().splitlines()[0].strip()
+        except (OSError, IndexError):
+            return None
+    if source.get("key_command"):
+        # A password manager may ask once: the key is kept until the sources change.
+        cmd = source["key_command"]
+        if cmd not in cache:
+            try:
+                out = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=30).stdout
+                cache[cmd] = (out.strip().splitlines() or [""])[0].strip() or None
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+        return cache[cmd]
+    return None
+
+
+def get_json(path, key):
+    req = urllib.request.Request(OPENROUTER + path, headers={"Authorization": "Bearer " + key, "User-Agent": "oppas-ai-usage"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = (json.load(e).get("error") or {}).get("message")
+        except (ValueError, AttributeError):
+            msg = None
+        return None, e.code, f"HTTP {e.code}" + (f": {msg}" if msg else "")
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        return None, None, f"can't reach OpenRouter ({getattr(e, 'reason', e)})"
+    data = body.get("data") if isinstance(body, dict) else None
+    return (data, 200, None) if isinstance(data, dict) else (None, 200, "unexpected answer")
+
+
+def collect_openrouter(source, keys, last):
+    key = resolve_key(source, keys)
+    name = source.get("name") or "OpenRouter"
+    if not key:
+        return {"name": name, "error": "no key (check key, key_env, key_file or key_command)"}
+    out = dict(last or {})  # a hiccup keeps the last good numbers
+    out["name"] = name
+    errors = []
+    credits, status, err = get_json("/credits", key)
+    if credits:
+        out["balance"] = (credits.get("total_credits") or 0) - (credits.get("total_usage") or 0)
+    elif status == 403:
+        out.pop("balance", None)  # this key can't see the account
+    else:
+        errors.append(err)
+    info, status, err = get_json("/key", key)
+    if info:
+        out["limit"] = info.get("limit")
+        out["limit_remaining"] = info.get("limit_remaining")
+        out["limit_reset"] = info.get("limit_reset")
+        out["spend"] = {"today": info.get("usage_daily"), "week": info.get("usage_weekly"), "month": info.get("usage_monthly")}
+    else:
+        errors.append(err)
+    out["error"] = "; ".join(e for e in errors if e) or None
+    return out
+
+
+# ---------------------------------------------------------------------------- alerts
+
+
+def window_level(w, alert, saved_at, now):
+    """(level, reason) for a limit window: 0 fine, 1 warn, 2 critical."""
+    resets = w.get("resets_at")
+    if resets and resets <= now:
+        return 0, None  # refilled since
+    used = w["used"]
+    until = f", resets in {duration(resets - now)}" if resets else ""
+    if used >= alert["critical"]:
+        return 2, f"{w['label']} at {used:.0f}%{until}"
+    if used >= alert["warn"]:
+        return 1, f"{w['label']} at {used:.0f}%{until}"
+    # On pace to run out before it resets, judged from fresh numbers.
+    span = w.get("span")
+    if alert["pace"] and used >= PACE_FLOOR and resets and span and saved_at and now - saved_at < PACE_FRESH_S:
+        elapsed = saved_at - (resets - span)
+        if elapsed > 60:
+            out_at = saved_at + (100 - used) * elapsed / used
+            if out_at < resets and out_at - now <= alert["pace_hours"] * 3600:
+                return 1, f"{w['label']} at {used:.0f}%, on pace to run out in {duration(out_at - now)}"
+    return 0, None
+
+
+def source_alerts(kind, s, src, alert):
+    """[(level, reason)] for one collected source; `src` is its config (overrides)."""
+    a = {**alert, **{k: src[k] for k in OVERRIDES if k in src}}
+    now = time.time()
+    out = []
+    if kind in ("claude", "codex"):
+        for w in s.get("windows", []):
+            level, why = window_level(w, a, s.get("saved_at"), now)
+            if level:
+                out.append((level, f"{s['name']}: {why}"))
+    else:
+        balance = s.get("balance")
+        if balance is not None and balance <= a["critical_usd"]:
+            out.append((2, f"{s['name']}: {usd(balance)} left"))
+        elif balance is not None and balance <= a["warn_usd"]:
+            out.append((1, f"{s['name']}: {usd(balance)} left"))
+        limit, left = s.get("limit"), s.get("limit_remaining")
+        if limit and left is not None:
+            used = 100 * (limit - left) / limit
+            level = 2 if used >= a["critical"] else 1 if used >= a["warn"] else 0
+            if level:
+                out.append((level, f"{s['name']}: the key has {usd(left)} of {usd(limit)} left"))
+    return out
+
+
+# ---------------------------------------------------------------------------- the plugin
+
+
+class Usage:
+    def __init__(self):
+        self.sources_path = DEFAULT_SOURCES
+        self.config = None
+        self.config_mtime = None
+        self.problems = []
+        self.keys = {}            # key_command -> key
+        self.results = []         # [(source config, collected)] from the last poll
+        self.polled_at = None
+        self.polling = False
+        self.page_open = False
+        self.sent = {}
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.pipe_r, self.pipe_w = os.pipe()
+
+    def configure(self, settings):
+        path = settings.get("sources")
+        self.sources_path = Path(real(path)) if path else DEFAULT_SOURCES
+        self.config_mtime = None  # read it again
+        self.wake.set()
+
+    # -------------------------------------------------------------- polling (worker thread)
+
+    def reload_config(self):
+        try:
+            mtime = self.sources_path.stat().st_mtime
+        except OSError:
+            mtime = None
+        if self.config is not None and mtime == self.config_mtime:
+            return
+        try:
+            config = load_config(self.sources_path)
+        except (OSError, ValueError) as e:
+            # A mistake keeps the sources it had.
+            self.problems = [f"{pretty(str(self.sources_path))}: {e}"]
+            self.config_mtime = mtime
+            if self.config is None:
+                self.config = {"alert": dict(ALERT_DEFAULTS), "poll": 30, "sources": [], "found": True}
+            return
+        self.config, self.config_mtime, self.problems = config, mtime, config["problems"]
+        self.keys = {}
+        for problem in self.problems:
+            log(problem)
+
+    def poll(self):
+        self.reload_config()
+        now = time.time()
+        CACHE.mkdir(parents=True, exist_ok=True)
+        try:
+            index = json.loads(INDEX.read_text())
+            if index.get("version") != INDEX_VERSION:
+                raise ValueError
+        except (OSError, ValueError):
+            index = {"version": INDEX_VERSION, "sources": {}}
+        last = {source_id(src): s for src, s in self.results}
+        results, seen = [], set()
+        for src in self.config["sources"]:
+            sid = source_id(src)
+            if sid in seen:
+                continue
+            seen.add(sid)
+            try:
+                if src["kind"] == "openrouter":
+                    s = collect_openrouter(src, self.keys, last.get(sid))
+                else:
+                    state = index["sources"].setdefault(sid, {"files": {}, "msgs": {}})
+                    s = (collect_claude if src["kind"] == "claude" else collect_codex)(src, state, now)
+            except Exception as e:  # noqa: BLE001 - one broken source mustn't stop the rest
+                s = {"name": src.get("name") or src["kind"], "error": f"{type(e).__name__}: {e}"}
+            results.append((src, s))
+        index["sources"] = {k: v for k, v in index["sources"].items() if k in seen}
+        tmp = INDEX.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(index, separators=(",", ":")))
+        tmp.replace(INDEX)
+        with self.lock:
+            self.results, self.polled_at = results, now
+
+    def worker(self):
+        while True:
+            # A refresh asked for during the poll polls again right after it.
+            self.wake.clear()
+            self.polling = True
+            os.write(self.pipe_w, b".")
+            try:
+                self.poll()
+            except Exception as e:  # noqa: BLE001
+                log(f"poll failed: {type(e).__name__}: {e}")
+            self.polling = False
+            os.write(self.pipe_w, b".")
+            self.wake.wait(self.config["poll"] if self.config else 30)
+
+    # -------------------------------------------------------------- what oppas shows
+
+    def send_changed(self, key, message):
+        if self.sent.get(key) != message:
+            self.sent[key] = message
+            send(message)
+
+    def alerts(self):
+        with self.lock:
+            results = list(self.results)
+        alert = (self.config or {}).get("alert", ALERT_DEFAULTS)
+        out = []
+        for src, s in results:
+            out += source_alerts(src["kind"], s, src, alert)
+        return sorted(out, key=lambda a: -a[0])
+
+    def publish(self):
+        alerts = self.alerts()
+        alert = (self.config or {}).get("alert", ALERT_DEFAULTS)
+        level = max((a[0] for a in alerts), default=0)
+        view = None
+        if level:
+            view = {"glyph": SPARKLES, "color": alert["critical_color"] if level == 2 else alert["warn_color"]}
+        self.send_changed("widget", {"type": "widget", "id": "alert", "view": view})
+        if self.page_open:
+            self.send_changed("page", {"type": "page", "node": self.page(alerts, alert)})
+
+    def page(self, alerts, alert):
+        now = time.time()
+        with self.lock:
+            results, polled_at = list(self.results), self.polled_at
+        level_color = {2: alert["critical_color"], 1: alert["warn_color"]}
+        status = "Checking…" if polled_at is None else f"Updated {ago(polled_at, now)}"
+        if not alerts and polled_at is not None:
+            status = "Nothing about to run out · " + status.lower()
+        # oppas heads the page with its title already.
+        children = [{"type": "row", "gap": 10, "children": [
+            {"type": "label", "text": status, "style": "dim"},
+            {"type": "spacer"},
+            {"type": "button", "id": "refresh", "glyph": REFRESH, "variant": "ghost", "enabled": not self.polling},
+        ]}]
+        if alerts:
+            worst = level_color[alerts[0][0]]
+            children.append({"type": "card", "fill": tinted(worst, 0.14), "child": {"type": "column", "gap": 6, "children": [
+                {"type": "row", "gap": 8, "children": [
+                    {"type": "glyph", "glyph": ALERT, "size": 16, "color": level_color[lvl]},
+                    {"type": "label", "text": why, "wrap": True},
+                ]} for lvl, why in alerts
+            ]}})
+        for src, s in results:
+            children.append(self.source_card(src, s, alert, level_color, now))
+        if not results and polled_at is not None:
+            children.append({"type": "label", "text": "No sources.", "style": "dim"})
+        footer = [{"type": "label", "style": "small", "wrap": True,
+                   "text": (f"Sources from {pretty(str(self.sources_path))}" if (self.config or {}).get("found")
+                            else f"Found by looking around: list them in {pretty(str(self.sources_path))} to choose")}]
+        footer += [{"type": "label", "text": p, "style": "small", "color": "error", "wrap": True} for p in self.problems]
+        children.append({"type": "separator"})
+        children.append({"type": "column", "gap": 4, "children": footer})
+        return {"type": "column", "gap": 12, "children": children}
+
+    def source_card(self, src, s, alert, level_color, now):
+        a = {**alert, **{k: src[k] for k in OVERRIDES if k in src}}
+        kind = src["kind"]
+        title = [{"type": "label", "text": s.get("name", kind)}]
+        if s.get("detail"):
+            title.append({"type": "label", "text": s["detail"], "style": "small"})
+        rows = [{"type": "row", "gap": 10, "children": [
+            {"type": "glyph", "glyph": ROUTER if kind == "openrouter" else ROBOT, "size": 20, "color": "primary"},
+            {"type": "column", "children": title},
+        ]}]
+        if s.get("error"):
+            rows.append({"type": "label", "text": s["error"], "style": "small", "color": "error", "wrap": True})
+        if kind in ("claude", "codex"):
+            for w in s.get("windows", []):
+                resets = w.get("resets_at")
+                refilled = resets is not None and resets <= now
+                used = 0.0 if refilled else w["used"]
+                level, _ = window_level(w, a, s.get("saved_at"), now)
+                text = "refilled" if refilled else f"{used:.0f}%" + (f" · resets in {duration(resets - now)}" if resets else "")
+                bar = {"type": "progress", "value": min(1.0, used / 100)}
+                if level:
+                    bar["color"] = level_color[level]
+                rows += [{"type": "row", "children": [
+                    {"type": "label", "text": w["label"], "style": "dim"},
+                    {"type": "spacer"},
+                    {"type": "label", "text": text, **({"color": level_color[level]} if level else {})},
+                ]}, bar]
+            if s.get("hint"):
+                rows.append({"type": "label", "text": s["hint"], "style": "small", "wrap": True})
+            t = s.get("tokens") or {}
+            if any(t.values()):
+                rows.append({"type": "label", "style": "small",
+                             "text": "Tokens: " + " · ".join(f"{name} {tokens(t.get(name))}" for name, _ in SPANS)})
+            if s.get("windows") and s.get("saved_at"):
+                rows.append({"type": "label", "style": "small", "text": f"Limits as of {ago(s['saved_at'], now)}"})
+        else:
+            if s.get("balance") is not None:
+                low = 2 if s["balance"] <= a["critical_usd"] else 1 if s["balance"] <= a["warn_usd"] else 0
+                rows.append({"type": "row", "children": [
+                    {"type": "label", "text": "Balance", "style": "dim"},
+                    {"type": "spacer"},
+                    {"type": "label", "text": usd(s["balance"]), **({"color": level_color[low]} if low else {})},
+                ]})
+            limit, left = s.get("limit"), s.get("limit_remaining")
+            if limit and left is not None:
+                used = 100 * (limit - left) / limit
+                level = 2 if used >= a["critical"] else 1 if used >= a["warn"] else 0
+                reset = f" · resets {s['limit_reset']}" if s.get("limit_reset") else ""
+                bar = {"type": "progress", "value": min(1.0, max(0.0, used / 100))}
+                if level:
+                    bar["color"] = level_color[level]
+                rows += [{"type": "row", "children": [
+                    {"type": "label", "text": "Key limit", "style": "dim"},
+                    {"type": "spacer"},
+                    {"type": "label", "text": f"{usd(left)} of {usd(limit)} left{reset}"},
+                ]}, bar]
+            spend = s.get("spend") or {}
+            if any(v is not None for v in spend.values()):
+                rows.append({"type": "label", "style": "small",
+                             "text": "This key spent: " + " · ".join(f"{k} {usd(v)}" for k, v in spend.items() if v is not None)})
+        return {"type": "card", "child": {"type": "column", "gap": 6, "children": rows}}
+
+    # -------------------------------------------------------------- input
+
+    def refresh(self):
+        self.wake.set()
+
+
+def main():
+    usage = Usage()
+    send({"type": "hello", "api": 1, "title": "AI usage", "glyph": SPARKLES, "page": True,
+          "widgets": [{"id": "alert", "title": "AI usage (only near a limit)"}]})
+    started = False
+    while True:
+        ready, _, _ = select.select([sys.stdin, usage.pipe_r], [], [], 30)
+        if usage.pipe_r in ready:
+            os.read(usage.pipe_r, 4096)
+        if sys.stdin in ready:
+            line = sys.stdin.readline()
+            if not line:
+                break  # oppas went away
+            message = json.loads(line)
+            kind = message.get("type")
+            if kind == "init":
+                usage.configure(message.get("settings") or {})
+                if not started:
+                    started = True
+                    threading.Thread(target=usage.worker, daemon=True).start()
+            elif kind == "settings":
+                usage.configure(message.get("settings") or {})
+            elif kind == "visible":
+                usage.page_open = bool(message.get("page"))
+                if usage.page_open:
+                    usage.refresh()
+            elif kind == "event" and message.get("id") == "refresh":
+                usage.refresh()
+            elif kind == "ipc":
+                if (message.get("args") or [""])[0] == "refresh":
+                    usage.refresh()
+                else:
+                    log(f"unknown command `{' '.join(message.get('args') or [])}` (refresh)")
+            elif kind == "shutdown":
+                break
+        if started:
+            usage.publish()
+
+
+if __name__ == "__main__":
+    main()

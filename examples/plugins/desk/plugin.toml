@@ -1,0 +1,11 @@
+# The IKEA IDÅSEN / Linak desk over Bluetooth (ported from the noctalia plugin).
+name = "Desk"
+description = "Sit and stand, the desk's height, and switching automatically while you're at it, with a countdown you can cancel"
+glyph = "󱈹"
+exec = "./desk"
+api = 1
+
+# Defaults for its settings ([plugins.desk] in config.toml sets them).
+[settings]
+# The python that has idasen, bleak and pyyaml (`mise use -g pypi:idasen`).
+python = "~/.local/share/mise/installs/pypi-idasen/latest/idasen/bin/python"

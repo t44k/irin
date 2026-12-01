@@ -16,10 +16,13 @@ plugin's stdin and the plugin's on its stdout. stderr goes to oppas's log. The p
 its own process: it can't freeze or crash the compositor, and if it exits, oppas starts it
 again.
 
-Two plugins come with oppas as examples:
-[`examples/plugins/fans`](../examples/plugins/fans) (a real one: the fan speed from hwmon) and
-[`examples/plugins/demo`](../examples/plugins/demo) (everything a plugin can do, in one file).
-Both are Python with the standard library only.
+Four plugins come with oppas as examples, all Python with the standard library only:
+[`examples/plugins/demo`](../examples/plugins/demo) (everything a plugin can do, in one file),
+[`examples/plugins/fans`](../examples/plugins/fans) (the fan speed from hwmon),
+[`examples/plugins/desk`](../examples/plugins/desk) (a standing desk over Bluetooth: a helper
+process per job, a countdown notification with Cancel, a move with progress and Stop) and
+[`examples/plugins/ai-usage`](../examples/plugins/ai-usage) (sources from a config file, work
+in a thread, a widget that shows only when something needs attention).
 
 - [Quick start](#quick-start)
 - [Installing a plugin while you write it](#installing-a-plugin-while-you-write-it)

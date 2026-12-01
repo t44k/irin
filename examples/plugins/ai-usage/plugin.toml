@@ -1,0 +1,11 @@
+# AI usage across Claude Code, Codex and OpenRouter accounts (ported from the noctalia plugin).
+name = "AI usage"
+description = "Claude Code, Codex and OpenRouter limits and balances; an icon in the island only when one is about to run out"
+glyph = "󰙴"
+exec = "./ai-usage"
+api = 1
+
+# Defaults for its settings ([plugins.ai-usage] in config.toml sets them).
+[settings]
+# The sources and alert levels (see ai-usage.example.toml).
+sources = "~/.config/oppas/ai-usage.toml"
