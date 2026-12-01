@@ -340,7 +340,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Ctrl+Page_Up" = "workspace-move prev"
 "Mod+Ctrl+Page_Down" = "workspace-move next"
 "Mod+N" = "move-to-board new"
-# Boards by position on Mod+Alt; Shift moves the window there (Mod+Shift: and stays).
+# Boards by position on Mod+Alt; Mod+Alt+Shift moves the window there (and follows).
 "Mod+Alt+1" = "board select 1"
 "Mod+Alt+2" = "board select 2"
 "Mod+Alt+3" = "board select 3"
@@ -350,15 +350,6 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Alt+7" = "board select 7"
 "Mod+Alt+8" = "board select 8"
 "Mod+Alt+9" = "board select 9"
-"Mod+Shift+1" = "move-to-board 1 silent"
-"Mod+Shift+2" = "move-to-board 2 silent"
-"Mod+Shift+3" = "move-to-board 3 silent"
-"Mod+Shift+4" = "move-to-board 4 silent"
-"Mod+Shift+5" = "move-to-board 5 silent"
-"Mod+Shift+6" = "move-to-board 6 silent"
-"Mod+Shift+7" = "move-to-board 7 silent"
-"Mod+Shift+8" = "move-to-board 8 silent"
-"Mod+Shift+9" = "move-to-board 9 silent"
 "Mod+Alt+Shift+1" = "move-to-board 1"
 "Mod+Alt+Shift+2" = "move-to-board 2"
 "Mod+Alt+Shift+3" = "move-to-board 3"
@@ -430,8 +421,10 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+S" = "toggle-scratchboard"
 "Mod+Shift+S" = "move-to-scratchboard"
 "Mod+grave" = "toggle-special qconsole"
+"Mod+Shift+grave" = "move-to-special qconsole"
 
-# Workspaces by number on Mod; Ctrl+Shift moves the window there.
+# Workspaces by number on Mod; Shift moves the window there (you stay; Shift+S and Shift+~ move
+# it to the scratchboard and the console), Ctrl+Shift moves it there and follows.
 "Mod+1" = "workspace 1"
 "Mod+2" = "workspace 2"
 "Mod+3" = "workspace 3"
@@ -441,6 +434,15 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+7" = "workspace 7"
 "Mod+8" = "workspace 8"
 "Mod+9" = "workspace 9"
+"Mod+Shift+1" = "move-to-workspace 1 silent"
+"Mod+Shift+2" = "move-to-workspace 2 silent"
+"Mod+Shift+3" = "move-to-workspace 3 silent"
+"Mod+Shift+4" = "move-to-workspace 4 silent"
+"Mod+Shift+5" = "move-to-workspace 5 silent"
+"Mod+Shift+6" = "move-to-workspace 6 silent"
+"Mod+Shift+7" = "move-to-workspace 7 silent"
+"Mod+Shift+8" = "move-to-workspace 8 silent"
+"Mod+Shift+9" = "move-to-workspace 9 silent"
 "Mod+Ctrl+Shift+1" = "move-to-workspace 1"
 "Mod+Ctrl+Shift+2" = "move-to-workspace 2"
 "Mod+Ctrl+Shift+3" = "move-to-workspace 3"

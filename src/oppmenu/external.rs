@@ -48,7 +48,8 @@ struct ViewMsg {
 
 impl ViewMsg {
     fn into_view(self) -> WidgetView {
-        let role = |name: Option<String>| name.and_then(|n| Role::from_name(n.split('/').next().unwrap_or(&n)));
+        // Any colour (a role, `role/alpha`, hex); one that isn't a colour is left out.
+        let role = |spec: Option<String>| spec.and_then(|s| crate::theme::ColorRef::try_from(s).ok());
         WidgetView {
             glyph: self.glyph.map(|g| g.chars().take(8).collect()),
             text: self.text.map(|t| t.chars().take(64).collect()),
@@ -822,7 +823,13 @@ mod tests {
             serde_json::from_str(r#"{"type":"widget","id":"rpm","view":{"glyph":"f","text":"2.1k","progress":140,"color":"error/0.5"}}"#).unwrap();
         let FromPlugin::Widget { view: Some(view), .. } = widget else { panic!() };
         let view = view.into_view();
-        assert_eq!((view.progress, view.color), (Some(100), Some(Role::Error)));
+        assert_eq!((view.progress, view.color), (Some(100), Some(crate::theme::ColorRef::Role(Role::Error, Some(0.5)))));
+        // Hex works as everywhere; what isn't a colour is left out.
+        let hex: FromPlugin = serde_json::from_str(r##"{"type":"widget","id":"rpm","view":{"color":"#ff9800","bar":"orange"}}"##).unwrap();
+        let FromPlugin::Widget { view: Some(hex), .. } = hex else { panic!() };
+        let hex = hex.into_view();
+        assert!(matches!(hex.color, Some(crate::theme::ColorRef::Hex(_))));
+        assert_eq!(hex.bar, None);
         assert!(matches!(serde_json::from_str::<FromPlugin>(r#"{"type":"widget","id":"rpm","view":null}"#).unwrap(), FromPlugin::Widget { view: None, .. }));
         assert!(matches!(serde_json::from_str::<FromPlugin>(r#"{"type":"telepathy"}"#).unwrap(), FromPlugin::Unknown));
         let notify: FromPlugin = serde_json::from_str(

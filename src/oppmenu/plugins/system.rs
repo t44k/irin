@@ -122,7 +122,7 @@ impl Plugin for System {
                 let load = (info.cpu? * 100.0).round().clamp(0.0, 100.0) as u8;
                 let mut view = WidgetView::glyph(CPU).with_progress(load).with_percent(load);
                 if load >= 90 {
-                    view.bar = Some(Role::Error);
+                    view.bar = Some(Role::Error.into());
                 }
                 if let Some(memory) = info.memory {
                     view.segments = memory_segments(memory, info.swap.unwrap_or_default());
@@ -134,7 +134,7 @@ impl Plugin for System {
                 let percent = (used as f64 / total.max(1) as f64 * 100.0).round() as u8;
                 let gib = used as f64 / (1u64 << 30) as f64;
                 let view = WidgetView { reserve: Some("00.0G".into()), ..WidgetView::glyph(MEMORY).with_progress(percent).with_text(format!("{gib:.1}G")) };
-                Some(if percent >= 90 { WidgetView { bar: Some(Role::Error), ..view } } else { view })
+                Some(if percent >= 90 { WidgetView { bar: Some(Role::Error.into()), ..view } } else { view })
             }
             "temperature" => {
                 let celsius = info.temperature?;

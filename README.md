@@ -161,9 +161,10 @@ Actions:
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
 
 The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the hub
-(Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Ctrl+Shift+1–9 move
-the window there), Mod+Alt+1–9 bring up a board (Mod+Shift+1–9 move the window there,
-Mod+Alt+Shift+1–9 move it and follow), Mod+Up/Down walk the tiles and on through the rail's
+(Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Shift+1–9 move
+the window there, Mod+Shift+S to the scratchboard and Mod+Shift+~ to the console, staying where
+you are; Mod+Ctrl+Shift+1–9 move it and follow), Mod+Alt+1–9 bring up a board
+(Mod+Alt+Shift+1–9 move the window there and follow), Mod+Up/Down walk the tiles and on through the rail's
 boards, Mod+Shift+J back to the last board, Mod+N moves the window to a new board right after this one, Mod+Left/Right
 focus and Mod+Shift+arrows swap tiles (Mod+Shift+Up/Down past the board's edge move the window to
 the board above or below), Mod+Ctrl+arrows resize, Mod+Alt+Shift+arrows (held) grow the

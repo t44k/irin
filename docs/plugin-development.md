@@ -251,8 +251,8 @@ A widget is declared in `hello` and drawn from the last `widget` message:
 | `glyph` | A Nerd Font glyph (at most 8 characters). |
 | `text` | A short text (at most 64 characters). |
 | `progress` | 0–100: a small bar under the text. |
-| `color` | The glyph's and text's [colour role](#colours) (the island's text colour by default). |
-| `bar` | The bar's colour role (the accent by default). |
+| `color` | The glyph's and text's [colour](#colours): a role, `role/alpha` or hex (the island's text colour by default). |
+| `bar` | The bar's [colour](#colours) (the accent by default). |
 | `boxed` | Drawn in a rounded box (as the workspace number is). |
 | `reserve` | The widest text you expect (`"100%"`, `"8.8k"`): its width is kept, so the widgets beside it don't move as the text changes. Numbers keep the widest width they've had anyway. |
 

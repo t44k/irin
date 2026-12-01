@@ -139,6 +139,27 @@ pub enum ColorRef {
     Role(Role, Option<f32>),
 }
 
+// Colours come from parsing, never NaN: equal values have equal bits.
+impl Eq for ColorRef {}
+
+impl std::hash::Hash for ColorRef {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            ColorRef::Hex(color) => color.0.map(f32::to_bits).hash(state),
+            ColorRef::Role(role, alpha) => {
+                role.hash(state);
+                alpha.map(f32::to_bits).hash(state);
+            }
+        }
+    }
+}
+
+impl From<Role> for ColorRef {
+    fn from(role: Role) -> ColorRef {
+        ColorRef::Role(role, None)
+    }
+}
+
 impl ColorRef {
     pub fn resolve(self, palette: &Palette) -> Color {
         match self {

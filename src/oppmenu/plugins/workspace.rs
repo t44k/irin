@@ -31,7 +31,7 @@ impl Plugin for Workspace {
         let output = cx.output.as_ref()?;
         let view = match &output.workspace {
             WorkspaceLabel::Regular(n) => WidgetView { text: Some(n.to_string()), ..WidgetView::default() },
-            WorkspaceLabel::Special(label) => WidgetView { text: Some(label.clone()), color: Some(Role::Tertiary), ..WidgetView::default() },
+            WorkspaceLabel::Special(label) => WidgetView { text: Some(label.clone()), color: Some(Role::Tertiary.into()), ..WidgetView::default() },
         };
         Some(WidgetView { boxed: true, ..view })
     }
@@ -74,7 +74,7 @@ mod tests {
         let three = view(WorkspaceLabel::Regular(3));
         assert_eq!((three.text.as_deref(), three.boxed, three.color), (Some("3"), true, None));
         let special = view(WorkspaceLabel::Special("S".into()));
-        assert_eq!((special.text.as_deref(), special.color), (Some("S"), Some(Role::Tertiary)));
+        assert_eq!((special.text.as_deref(), special.color), (Some("S"), Some(Role::Tertiary.into())));
         assert_eq!(view(WorkspaceLabel::Special("~".into())).text.as_deref(), Some("~"));
     }
 }

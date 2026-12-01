@@ -11,7 +11,7 @@ use crate::config::edit::ConfigEdit;
 use crate::config::{Action, Config};
 use crate::services::ServiceCmd;
 use crate::services::state::ServicesState;
-use crate::theme::Role;
+use crate::theme::{ColorRef, Role};
 use crate::ui::node::{Node, UiEvent};
 use crate::ui::sysinfo::SysInfo;
 
@@ -84,10 +84,10 @@ pub struct WidgetView {
     pub text: Option<String>,
     /// 0..=100 for a small bar.
     pub progress: Option<u8>,
-    /// Glyph and text color; `on_surface` by default.
-    pub color: Option<Role>,
+    /// Glyph and text color (a role, `role/alpha` or hex); `on_surface` by default.
+    pub color: Option<ColorRef>,
     /// The bar's color; the accent by default.
-    pub bar: Option<Role>,
+    pub bar: Option<ColorRef>,
     /// Drawn in a rounded box (the workspace).
     pub boxed: bool,
     /// The text's widest likely value ("100%"): its width is kept, so changing values don't
@@ -130,8 +130,8 @@ impl WidgetView {
         self
     }
 
-    pub fn with_color(mut self, role: Role) -> WidgetView {
-        self.color = Some(role);
+    pub fn with_color(mut self, color: impl Into<ColorRef>) -> WidgetView {
+        self.color = Some(color.into());
         self
     }
 }

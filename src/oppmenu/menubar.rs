@@ -256,7 +256,7 @@ struct Style<'a> {
 
 impl Style<'_> {
     fn color(&self, view: &WidgetView, default: Color) -> Color {
-        view.color.map_or(default, |role| self.palette.get(role))
+        view.color.map_or(default, |c| c.resolve(self.palette))
     }
 }
 
@@ -316,7 +316,7 @@ pub fn draw_compact(
         let box_w = (tw + 12.0).max(box_h).min(width - 8.0);
         let x = (width - box_w) / 2.0;
         rounded_rect(cr, x + 0.75, y + 0.75, box_w - 1.5, box_h - 1.5, [5.0; 4]);
-        set_color(cr, view.color.map_or(colors.fg, |role| palette.get(role)));
+        set_color(cr, view.color.map_or(colors.fg, |c| c.resolve(palette)));
         cr.set_line_width(1.5);
         let _ = cr.stroke();
         cr.move_to((width - tw) / 2.0, y + (box_h - th) / 2.0);
@@ -1166,7 +1166,7 @@ fn draw_widget(cr: &cairo::Context, x: f64, cy: f64, view: &WidgetView, card_wid
     }
     if view.progress.is_some() || !view.segments.is_empty() {
         let w = bar_width(card_width);
-        let fill = view.bar.map_or(colors.accent, |role| style.palette.get(role));
+        let fill = view.bar.map_or(colors.accent, |c| c.resolve(style.palette));
         // With segments too, two thinner bars one over the other.
         let (h, cy_bar, cy_segments) = match (view.progress, view.segments.is_empty()) {
             (Some(_), false) => (3.5, cy - 2.5, cy + 2.5),
@@ -1226,7 +1226,7 @@ fn draw_flash(cr: &cairo::Context, x: f64, top: f64, line_h: f64, max_w: f64, vi
         cx += glyph_w;
     }
     if let (Some(percent), Some(w)) = (view.progress, bar_w) {
-        let fill = view.bar.map_or(colors.accent, |role| style.palette.get(role));
+        let fill = view.bar.map_or(colors.accent, |c| c.resolve(style.palette));
         draw_bar(cr, cx, cy, w, 5.0, f64::from(percent) / 100.0, colors.highlight, fill);
         cx += w + 6.0;
     }
