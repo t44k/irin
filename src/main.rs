@@ -85,10 +85,11 @@ fn validate(path: Option<&String>) -> anyhow::Result<()> {
         anyhow::bail!("{}:\n  {}", path.display(), config.compiled.problems.join("\n  "));
     }
     println!(
-        "{}: ok ({} binds, {} window rules, {} gestures)",
+        "{}: ok ({} binds, {} window rules, {} notification rules, {} gestures)",
         path.display(),
         config.compiled.binds.len(),
         config.compiled.rules.len(),
+        config.compiled.notify_rules.len() + config.notifications.app.len(),
         config.compiled.gestures.len()
     );
     Ok(())

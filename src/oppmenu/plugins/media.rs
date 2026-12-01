@@ -44,6 +44,8 @@ fn mixer(cx: &Cx<'_>) -> Vec<Node> {
                 enabled: true,
                 countdown: None,
                 submit: None,
+                color: None,
+                text_color: None,
             };
             let volume = Node::Slider {
                 id: format!("vol:{}", d.id),
@@ -96,6 +98,8 @@ fn control(id: &str, glyph: &str, variant: Variant, enabled: bool) -> Node {
         enabled,
         countdown: None,
         submit: None,
+        color: None,
+        text_color: None,
     }
 }
 

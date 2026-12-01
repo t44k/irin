@@ -6,6 +6,7 @@ pub mod blur;
 pub mod blur_gl;
 pub mod clipped;
 pub mod freeze;
+mod overlay;
 mod rail;
 pub mod shaders;
 pub mod thumbnail;
@@ -36,7 +37,7 @@ use smithay::wayland::shell::wlr_layer::Layer;
 use self::anim::{VisualFrame, frame_of};
 use self::clipped::ClippedSurfaceElement;
 use self::shaders::Shaders;
-use self::thumbnail::{Fill, PlaneParams, Thumbnail, ThumbnailElement, render_window};
+use self::thumbnail::{Due, Fill, PlaneParams, ThumbnailElement};
 use crate::layout::set::SetId;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
@@ -91,12 +92,28 @@ pub struct Renderables {
     lock_ids: HashMap<String, Id>,
     /// What's behind a shown special workspace, blurred, per output.
     blurs: HashMap<String, blur::Blur>,
+    /// The screen behind Alt+Tab's or Super+Tab's overlay, blurred, per output.
+    overlay_blurs: HashMap<String, blur::Blur>,
+    overlay_dim: Option<Id>,
+    /// The overlay's labels: a window's title, a column's workspace.
+    overlay_labels: HashMap<u64, UiBuffer>,
     /// For the blur behind translucent windows, this frame (none when it's off).
     blurring: Option<backdrop::Blurring>,
     /// Where this frame's elements below the overlay layer start (past the end when there's no
     /// such thing: the lock screen), for a screenshot's still picture.
     below_overlay: usize,
 }
+
+/// Which of an output's two scene blurs: behind a special workspace, or behind the overlay
+/// (which may have the first inside it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlurSlot {
+    Special,
+    Overlay,
+}
+
+/// How dark the screen behind the overlay gets.
+const OVERLAY_DIM: f64 = 0.22;
 
 /// Plane-shader elements keep a stable id per key and a commit counter that moves whenever
 /// what they draw changes, so damage tracking stays exact.
@@ -115,6 +132,16 @@ enum PlaneKey {
     Placement,
     /// The column behind the peeking rail.
     RailPeek,
+    /// Alt+Tab's switcher: a window's picture and its card, the selection and its tint.
+    SwitcherWindow(WindowId),
+    SwitcherCard(WindowId),
+    SwitcherRing,
+    SwitcherHighlight,
+    /// Super+Tab's overview: a window in a board, a board, in a workspace's column (a pinned
+    /// board shows in every column), and the selection.
+    OverviewWindow(WindowId, WorkspaceId),
+    OverviewPlate(SetId, WorkspaceId),
+    OverviewRing,
 }
 
 /// A slot's blur: its element id, and a commit that moves with its shape.
@@ -201,6 +228,51 @@ impl Oppas {
         layer_elements(renderer, output, Layer::Overlay, scale, blurring.as_ref(), &mut elements);
         self.renderables.below_overlay = elements.len();
 
+        // Alt+Tab's or Super+Tab's overlay, over everything else blurred (and dimmed).
+        let size = output_geo.size.to_physical_precise_round(scale);
+        let veil = self.overlay_shown_on(output);
+        if veil > 0.0 {
+            self.overlay_elements(renderer, shaders.as_deref(), output, scale, veil, &mut elements);
+            let mut scene = Vec::new();
+            self.scene_elements(renderer, output, scale, shaders.as_deref(), blurring.as_ref(), &mut scene);
+            let passes = self.config.decoration.special_blur.clamp(1, 8);
+            let dim = (OVERLAY_DIM * veil) as f32;
+            let id = self.renderables.overlay_dim.get_or_insert_with(Id::new).clone();
+            elements.push(OutputElements::Solid(SolidColorRenderElement::new(
+                id,
+                Rectangle::from_size(size),
+                CommitCounter::default(),
+                [0.0, 0.0, 0.0, dim],
+                Kind::Unspecified,
+            )));
+            match self.blurred(BlurSlot::Overlay, renderer, output, &scene, size, scale, passes, veil) {
+                Some(blurred) => {
+                    elements.push(OutputElements::Blur(blurred));
+                    if veil < 1.0 {
+                        elements.extend(scene);
+                    }
+                }
+                None => elements.extend(scene),
+            }
+            return elements;
+        }
+        self.blurred(BlurSlot::Overlay, renderer, output, &[], size, scale, 0, 0.0);
+        self.scene_elements(renderer, output, scale, shaders.as_deref(), blurring.as_ref(), &mut elements);
+        elements
+    }
+
+    /// Everything under the overlay layer: the launcher and the hub, pinned windows, the top
+    /// layer, the menu island, the special workspace, the workspace and what's under it.
+    fn scene_elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        scale: f64,
+        shaders: Option<&Shaders>,
+        blurring: Option<&backdrop::Blurring>,
+        elements: &mut Vec<OutputElements>,
+    ) {
+        let output_geo = output_geometry(output).to_f64();
         if let Some(launcher) = self.launcher_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(launcher));
         }
@@ -213,7 +285,7 @@ impl Oppas {
 
         self.update_thumbnails(renderer, output, scale);
 
-        let Some(os) = self.output_state(output) else { return elements };
+        let Some(os) = self.output_state(output) else { return };
         let regular = os.workspace;
         let special = os.special;
         let special_slide = self.animations.special_slide(output);
@@ -224,7 +296,7 @@ impl Oppas {
         for ws in special.into_iter().chain(std::iter::once(regular)) {
             let pinned = self.workspace(ws).map(|w| w.pinned_floating.clone()).unwrap_or_default();
             for &id in pinned.iter().rev() {
-                self.window_elements_at(renderer, shaders.as_deref(), id, output, Point::default(), scale, &mut elements);
+                self.window_elements_at(renderer, shaders, id, output, Point::default(), scale, elements);
             }
         }
 
@@ -236,23 +308,23 @@ impl Oppas {
             && workspace_slide.is_none()
         {
             if self.menu_visible(output) {
-                self.menu_elements(renderer, output, scale, &mut elements);
+                self.menu_elements(renderer, output, scale, elements);
             }
-            self.window_elements_at(renderer, shaders.as_deref(), id, output, Point::default(), scale, &mut elements);
-            return elements;
+            self.window_elements_at(renderer, shaders, id, output, Point::default(), scale, elements);
+            return;
         }
 
-        layer_elements(renderer, output, Layer::Top, scale, blurring.as_ref(), &mut elements);
+        layer_elements(renderer, output, Layer::Top, scale, blurring, elements);
 
         // The menubar stays above special workspaces: those keep clear of the strip column.
         if self.menu_visible(output) {
-            self.menu_elements(renderer, output, scale, &mut elements);
+            self.menu_elements(renderer, output, scale, elements);
         }
 
-        if let Some(shaders) = shaders.as_deref() {
-            self.placing_elements(shaders, output, scale, &mut elements);
+        if let Some(shaders) = shaders {
+            self.placing_elements(shaders, output, scale, elements);
             // A compact or hidden rail expanded by hovering, over the canvas.
-            self.peek_elements(shaders, output, scale, &mut elements);
+            self.peek_elements(shaders, output, scale, elements);
         }
 
         // The special workspace, possibly sliding in or out, over a dimmed (and blurred) regular
@@ -271,7 +343,7 @@ impl Oppas {
                 Some((false, p)) => (height * p, 1.0 - p),
                 None => (0.0, 1.0),
             };
-            self.workspace_elements(renderer, shaders.as_deref(), ws, output, Point::from((0.0, offset_y)), scale, &mut elements);
+            self.workspace_elements(renderer, shaders, ws, output, Point::from((0.0, offset_y)), scale, elements);
             veil = (dim_factor.clamp(0.0, 1.0), self.special_blur(ws));
             let dim = self.special_dim(ws) * dim_factor.clamp(0.0, 1.0) as f32;
             if dim > 0.0 {
@@ -294,23 +366,23 @@ impl Oppas {
                 let dir = f64::from(slide.direction);
                 let p = slide.progress;
                 if let Some(to) = slide.to {
-                    self.workspace_elements(renderer, shaders.as_deref(), to, output, Point::from((dir * width * (1.0 - p), 0.0)), scale, &mut behind);
+                    self.workspace_elements(renderer, shaders, to, output, Point::from((dir * width * (1.0 - p), 0.0)), scale, &mut behind);
                 }
-                self.workspace_elements(renderer, shaders.as_deref(), slide.from, output, Point::from((-dir * width * p, 0.0)), scale, &mut behind);
+                self.workspace_elements(renderer, shaders, slide.from, output, Point::from((-dir * width * p, 0.0)), scale, &mut behind);
             }
             None => {
-                self.workspace_elements(renderer, shaders.as_deref(), regular, output, Point::default(), scale, &mut behind);
+                self.workspace_elements(renderer, shaders, regular, output, Point::default(), scale, &mut behind);
             }
         }
-        layer_elements(renderer, output, Layer::Bottom, scale, blurring.as_ref(), &mut behind);
-        layer_elements(renderer, output, Layer::Background, scale, blurring.as_ref(), &mut behind);
+        layer_elements(renderer, output, Layer::Bottom, scale, blurring, &mut behind);
+        layer_elements(renderer, output, Layer::Background, scale, blurring, &mut behind);
         let size = output_geo.size.to_physical_precise_round(scale);
         if let Some(wallpaper) = self.wallpaper_element(renderer, output, size) {
             behind.push(OutputElements::Ui(wallpaper));
         }
 
         let (shown, passes) = veil;
-        match self.blurred(renderer, output, &behind, size, scale, passes, shown) {
+        match self.blurred(BlurSlot::Special, renderer, output, &behind, size, scale, passes, shown) {
             Some(blurred) => {
                 elements.push(OutputElements::Blur(blurred));
                 // Fading in or out over the sharp picture.
@@ -320,7 +392,6 @@ impl Oppas {
             }
             None => elements.extend(behind),
         }
-        elements
     }
 
     /// `behind` blurred `passes` times at `shown` opacity, while a special workspace shows;
@@ -328,6 +399,7 @@ impl Oppas {
     #[allow(clippy::too_many_arguments)]
     fn blurred(
         &mut self,
+        slot: BlurSlot,
         renderer: &mut GlesRenderer,
         output: &Output,
         behind: &[OutputElements],
@@ -336,18 +408,22 @@ impl Oppas {
         passes: u32,
         shown: f64,
     ) -> Option<blur::BlurElement> {
+        let blurs = match slot {
+            BlurSlot::Special => &mut self.renderables.blurs,
+            BlurSlot::Overlay => &mut self.renderables.overlay_blurs,
+        };
         if passes == 0 || shown <= 0.0 {
-            if let Some(blur) = self.renderables.blurs.remove(&output.name()) {
+            if let Some(blur) = blurs.remove(&output.name()) {
                 blur.destroy(renderer);
             }
             return None;
         }
         let shaders = Shaders::get(renderer)?;
-        let stale = self.renderables.blurs.get(&output.name()).is_none_or(|b| !b.fits(size, passes));
+        let stale = blurs.get(&output.name()).is_none_or(|b| !b.fits(size, passes));
         if stale {
             match blur::Blur::new(renderer, size, scale, passes) {
                 Ok(blur) => {
-                    if let Some(old) = self.renderables.blurs.insert(output.name(), blur) {
+                    if let Some(old) = blurs.insert(output.name(), blur) {
                         old.destroy(renderer);
                     }
                 }
@@ -357,10 +433,10 @@ impl Oppas {
                 }
             }
         }
-        let blur = self.renderables.blurs.get_mut(&output.name())?;
+        let blur = blurs.get_mut(&output.name())?;
         if let Err(err) = blur.update(renderer, behind) {
             tracing::warn!("blur failed: {err:?}");
-            if let Some(blur) = self.renderables.blurs.remove(&output.name()) {
+            if let Some(blur) = blurs.remove(&output.name()) {
                 blur.destroy(renderer);
             }
             return None;
@@ -386,6 +462,7 @@ impl Oppas {
             .iter()
             .filter_map(|p| p.image.as_deref())
             .chain(content.clips.iter().filter_map(|c| c.image.as_deref()))
+            .chain(content.stationary.iter().filter_map(|s| s.image.as_deref()))
             .chain(tray_srcs.iter().map(String::as_str))
         {
             if let Some(key) = src.strip_prefix("tray:") {
@@ -429,17 +506,7 @@ impl Oppas {
         let card = crate::oppmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, clips, images: &lookup };
         buffer.update(renderer, key, geometry.size, |cr| {
             drawn = Some(if compact {
-                crate::oppmenu::menubar::draw_compact(
-                    cr,
-                    scale,
-                    rect.size.w,
-                    rect.size.h,
-                    content.clock.as_deref(),
-                    content.workspace.as_ref(),
-                    ui,
-                    colors,
-                    palette,
-                )
+                crate::oppmenu::menubar::draw_compact(cr, scale, (rect.size.w, rect.size.h, self.config.menu.height), &content, &lookup, ui, colors, palette)
             } else {
                 crate::oppmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
             });
@@ -1016,7 +1083,8 @@ impl Oppas {
         let under_bar = self
             .workspace(mapped.workspace)
             .is_some_and(|w| w.titlebars.iter().any(|t| t.tabs.get(t.active) == Some(&id)));
-        let rounded = mapped.border && radius > 0.0;
+        // Rounded with a border or without (a borderless console still has round corners).
+        let rounded = radius > 0.0;
         let radii = match (rounded, under_bar) {
             (false, _) => [0.0; 4],
             (true, true) => [0.0, 0.0, radius, radius],
@@ -1263,54 +1331,24 @@ impl Oppas {
             // A window shown live next to its preview updates that preview less often.
             let interval = if live { interval * LIVE_PREVIEW_SLOWER } else { interval };
             let Some(mapped) = self.window_mut(id) else { continue };
-            let due = match &mapped.thumbnail {
-                None => true,
-                // Another size (a morph starting or ending): now.
-                Some(t) if (t.scale - scale).abs() > 1e-6 => true,
-                Some(t) if t.commits == mapped.commits => false,
-                Some(t) => {
-                    let since = now.saturating_sub(t.rendered_at);
-                    if since >= interval {
-                        true
-                    } else {
-                        let wait = interval - since;
-                        retry_in = Some(retry_in.map_or(wait, |r| r.min(wait)));
-                        false
-                    }
+            match thumbnail::due(mapped.thumbnail.as_ref(), mapped.commits, scale, interval, now) {
+                Due::Fresh => continue,
+                Due::Later(wait) => {
+                    retry_in = Some(retry_in.map_or(wait, |r| r.min(wait)));
+                    continue;
                 }
-            };
-            if !due {
-                continue;
+                Due::Now => {}
             }
-            let reuse = mapped.thumbnail.as_ref().map(|t| t.texture.clone());
-            match render_window(renderer, &mapped.window, scale, reuse) {
-                Ok(texture) => {
-                    let commits = mapped.commits;
-                    match &mut mapped.thumbnail {
-                        Some(t) => {
-                            t.texture = texture;
-                            t.commits = commits;
-                            t.rendered_at = now;
-                            t.scale = scale;
-                            t.commit.increment();
-                        }
-                        None => {
-                            mapped.thumbnail = Some(Thumbnail {
-                                texture,
-                                commits,
-                                rendered_at: now,
-                                scale,
-                                commit: CommitCounter::default(),
-                            });
-                        }
-                    }
-                }
-                Err(err) => tracing::debug!("thumbnail render failed: {err:?}"),
-            }
+            let commits = mapped.commits;
+            thumbnail::refresh(renderer, &mut mapped.thumbnail, &mapped.window, commits, scale, now);
         }
+        self.schedule_thumbnail_retry(output, retry_in);
+    }
 
-        // A throttled update must still land eventually, even if the client goes quiet.
-        if let Some(wait) = retry_in
+    /// A throttled thumbnail update must still land eventually, even if the client goes quiet:
+    /// `output` redraws in `wait`.
+    fn schedule_thumbnail_retry(&mut self, output: &Output, wait: Option<Duration>) {
+        if let Some(wait) = wait
             && self.renderables.thumbnail_timers.insert(output.name())
         {
             let output = output.clone();
@@ -1330,6 +1368,7 @@ impl Oppas {
         }
         self.renderables.pruned = Some(Instant::now());
         let alive: HashSet<WindowId> = self.windows.iter().map(|w| w.id).collect();
+        let overlay = self.overlay.is_some();
         let sets: HashSet<SetId> = self.workspaces.iter().flat_map(|w| w.strip.sets.iter().map(|s| s.id)).collect();
         let tiles: HashSet<TileId> = self
             .workspaces
@@ -1343,7 +1382,17 @@ impl Oppas {
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
             PlaneKey::Bar(tile) => tiles.contains(tile),
             PlaneKey::Placement | PlaneKey::RailPeek => true,
+            PlaneKey::SwitcherWindow(_)
+            | PlaneKey::SwitcherCard(_)
+            | PlaneKey::SwitcherRing
+            | PlaneKey::SwitcherHighlight
+            | PlaneKey::OverviewWindow(..)
+            | PlaneKey::OverviewPlate(..)
+            | PlaneKey::OverviewRing => overlay,
         });
+        if !overlay {
+            self.renderables.overlay_labels.clear();
+        }
         self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
         self.renderables.slot_blurs.retain(|set, _| sets.contains(set));
     }

@@ -1,5 +1,5 @@
-//! The workspace this output shows, in a box: its number, or "S" in the special color while a
-//! special workspace is up.
+//! The workspace this output shows, in a box: its number, or a special workspace's label ("S"
+//! unless its `label` says otherwise) in the special color while one is up.
 
 use crate::oppmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetInput, WidgetSpec, WidgetView, WorkspaceLabel};
 use crate::theme::Role;
@@ -31,7 +31,7 @@ impl Plugin for Workspace {
         let output = cx.output.as_ref()?;
         let view = match &output.workspace {
             WorkspaceLabel::Regular(n) => WidgetView { text: Some(n.to_string()), ..WidgetView::default() },
-            WorkspaceLabel::Special => WidgetView { text: Some("S".into()), color: Some(Role::Tertiary), ..WidgetView::default() },
+            WorkspaceLabel::Special(label) => WidgetView { text: Some(label.clone()), color: Some(Role::Tertiary), ..WidgetView::default() },
         };
         Some(WidgetView { boxed: true, ..view })
     }
@@ -67,12 +67,14 @@ mod tests {
                 clipboard: &Default::default(),
             monitors: &Default::default(),
             night: &Default::default(),
+            plugins: &[],
             };
             Workspace::new().widget("workspace", &cx).unwrap()
         };
         let three = view(WorkspaceLabel::Regular(3));
         assert_eq!((three.text.as_deref(), three.boxed, three.color), (Some("3"), true, None));
-        let special = view(WorkspaceLabel::Special);
+        let special = view(WorkspaceLabel::Special("S".into()));
         assert_eq!((special.text.as_deref(), special.color), (Some("S"), Some(Role::Tertiary)));
+        assert_eq!(view(WorkspaceLabel::Special("~".into())).text.as_deref(), Some("~"));
     }
 }

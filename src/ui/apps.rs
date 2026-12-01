@@ -64,7 +64,7 @@ impl AppIndex {
     pub fn find(&self, app_id: &str) -> Option<&App> {
         let wanted = app_id.to_lowercase();
         let by = |f: &dyn Fn(&App) -> bool| self.apps.iter().find(|a| f(a));
-        by(&|a| a.id.trim_end_matches(".desktop").to_lowercase() == wanted)
+        by(&|a| a.id.strip_suffix(".desktop").unwrap_or(&a.id).to_lowercase() == wanted)
             .or_else(|| by(&|a| a.wm_class.as_ref().is_some_and(|c| c.to_lowercase() == wanted)))
             .or_else(|| by(&|a| a.binary().to_lowercase() == wanted))
     }

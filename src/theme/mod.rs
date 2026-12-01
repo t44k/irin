@@ -180,6 +180,28 @@ impl TryFrom<String> for ColorRef {
     }
 }
 
+/// Text that reads on a `fill`: the role's own on-colour (`primary` → `on_primary`,
+/// `on_primary` → `primary`, the surfaces → `on_surface`), else near-black or white, whichever
+/// stands out more from the fill.
+pub fn ink_on(fill: ColorRef, palette: &Palette) -> Color {
+    if let ColorRef::Role(role, _) = fill {
+        let name = role.name();
+        let on = match name.strip_prefix("on_") {
+            Some(rest) => rest.to_string(),
+            None if name.starts_with("surface") || name == "background" => "on_surface".into(),
+            None => format!("on_{name}"),
+        };
+        if let Some(on) = Role::from_name(&on) {
+            return palette.get(on);
+        }
+    }
+    let [r, g, b, _] = fill.resolve(palette).0;
+    let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    // Where black and white contrast equally (WCAG).
+    if luminance > 0.179 { Color([0.08, 0.08, 0.1, 1.0]) } else { Color([1.0, 1.0, 1.0, 1.0]) }
+}
+
 /// `[theme]`: where the palette comes from.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -318,6 +340,21 @@ pub fn resolve(palette: &Palette, config: &Config) -> Colors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ink_suits_its_fill() {
+        let palette = Palette::builtin();
+        let role = |name: &str| ColorRef::try_from(name.to_string()).unwrap();
+        assert_eq!(ink_on(role("primary"), &palette), palette.get(Role::OnPrimary));
+        assert_eq!(ink_on(role("error_container"), &palette), palette.get(Role::OnErrorContainer));
+        assert_eq!(ink_on(role("on_primary"), &palette), palette.get(Role::Primary));
+        assert_eq!(ink_on(role("surface_container_high"), &palette), palette.get(Role::OnSurface));
+        assert_eq!(ink_on(role("#ffffff"), &palette).0[0], 0.08);
+        assert_eq!(ink_on(role("#b3261e"), &palette).0[0], 1.0);
+        assert_eq!(ink_on(role("#1e1e2e"), &palette).0[0], 1.0);
+        // No on-colour for it: by its lightness.
+        assert_eq!(ink_on(role("outline"), &palette).0[0], 1.0);
+    }
 
     #[test]
     fn color_refs_parse() {

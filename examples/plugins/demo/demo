@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""oppas plugin: a tour of everything a plugin can do (docs/plugin-development.md).
+
+A widget and a toolbar button, a home tile, a page using every node type, and buttons posting
+every kind of notification: one for a moment, one with coloured buttons, a timer counting down
+with a progress bar (updated in place every second, alerting when it's done), a critical one,
+one taking an answer. What oppas sends back shows on the page and in oppas's log.
+
+Install it by linking (or copying) its folder into the plugins folder:
+
+    ln -s ~/code/oppas/examples/plugins/demo ~/.local/share/oppas/plugins/demo
+
+then switch it on in the hub's Settings (Plugins). From a terminal:
+
+    oppas msg plugin demo notify timer      # or moment, buttons, critical, reply, quiet
+    oppas msg plugin demo close             # takes them all back
+"""
+
+import json
+import select
+import sys
+import time
+
+GLYPH = "\U000f0e4d"  # nf-md-puzzle
+TEA = "\U000f0176"
+BELL = "\U000f009a"
+
+state = {
+    "greeting": "Hello",  # a setting ([plugins.demo] greeting = "…")
+    "theme": "dark",
+    "visible": False,  # the page is on screen
+    "pings": 0,  # toolbar clicks
+    "events": [],  # the last things oppas told us
+    "toggle": True,
+    "choice": 0,
+    "level": 0.4,
+    "steps": 3,
+    "typed": "",
+    "load": [0.2] * 30,  # for the graph
+    "timer": None,  # seconds left on the tea timer, or None
+    "timer_total": 30,
+    "paused": False,
+}
+
+
+def send(message):
+    """One JSON object per line on stdout."""
+    print(json.dumps(message), flush=True)
+
+
+sent = {}
+
+
+def send_changed(key, message):
+    """Sends a view only when it changed (oppas keeps the last one; there's a rate limit)."""
+    if sent.get(key) != message:
+        sent[key] = message
+        send(message)
+
+
+def log(text):
+    """stderr goes to oppas's log (and the last line shows in Settings if we exit)."""
+    print(text, file=sys.stderr, flush=True)
+
+
+def remember(text):
+    state["events"] = ([text] + state["events"])[:8]
+    log(text)
+
+
+# ---------------------------------------------------------------------------- notifications
+
+
+def timer_notification(alert=False):
+    left = state["timer"]
+    total = state["timer_total"]
+    if left is None:
+        return
+    if left <= 0:
+        # Done: the same key, now alerting (it pops up again with its sound).
+        send({
+            "type": "notify", "id": "tea", "summary": "Tea is ready", "body": "Steeped for {} s".format(total),
+            "icon": "alarm-symbolic", "mode": "stationary", "sound": "complete", "alert": True,
+            "actions": [{"id": "done", "label": "Done", "color": "primary"}, {"id": "again", "label": "Again"}],
+        })
+        return
+    send({
+        "type": "notify", "id": "tea", "summary": "Tea timer",
+        "body": "{}:{:02d} left{}".format(left // 60, left % 60, " (paused)" if state["paused"] else ""),
+        "progress": round(100 * (total - left) / total),
+        "mode": "stationary", "resident": True, "alert": alert,
+        "actions": [
+            {"id": "pause", "label": "Resume" if state["paused"] else "Pause", "color": "secondary_container"},
+            {"id": "more", "label": "+10 s", "color": "primary"},
+            {"id": "stop", "label": "Stop", "color": "#b3261e", "text_color": "#ffffff"},
+        ],
+    })
+
+
+def notify(kind):
+    if kind == "moment":
+        send({"type": "notify", "id": "moment", "summary": "{}!".format(state["greeting"]), "body": "Gone in a moment.", "mode": "temporary", "timeout": 4000})
+    elif kind == "buttons":
+        send({
+            "type": "notify", "id": "buttons", "summary": "Pick a colour", "body": "Each button has its own; a click on the card picks Open.",
+            "default": "open",
+            "actions": [
+                {"id": "open", "label": "Open", "color": "primary"},
+                {"id": "tertiary", "label": "Tertiary", "color": "tertiary"},
+                {"id": "custom", "label": "Custom", "color": "#2e7d32"},
+                {"id": "plain", "label": "Plain"},
+            ],
+        })
+    elif kind == "timer":
+        state["timer"] = state["timer_total"]
+        state["paused"] = False
+        timer_notification()
+    elif kind == "critical":
+        send({"type": "notify", "id": "critical", "summary": "Something needs you", "body": "Critical ones show even while not disturbing.", "urgency": "critical",
+              "actions": [{"id": "ok", "label": "Got it", "color": "error"}]})
+    elif kind == "reply":
+        send({"type": "notify", "id": "reply", "summary": "A question", "body": "What's your favourite tea?",
+              "reply": {"placeholder": "Type it…", "submit": "Answer"}})
+    elif kind == "quiet":
+        send({"type": "notify", "id": "quiet", "summary": "A quiet one", "body": "Low urgency, no sound, kept out of the history.",
+              "urgency": "low", "sound": False, "transient": True})
+
+
+def close_all():
+    for key in ["moment", "buttons", "tea", "critical", "reply", "quiet"]:
+        send({"type": "notify-close", "id": key})
+    state["timer"] = None
+
+
+def notification_event(key, event):
+    kind = event.get("kind")
+    if kind == "action":
+        action = event.get("action")
+        remember("notification {}: {}".format(key, action))
+        if key == "tea":
+            if action == "pause":
+                state["paused"] = not state["paused"]
+                timer_notification()
+            elif action == "more" and state["timer"] is not None:
+                state["timer"] += 10
+                state["timer_total"] += 10
+                timer_notification()
+            elif action == "stop":
+                state["timer"] = None
+                send({"type": "notify-close", "id": "tea"})
+            elif action == "again":
+                state["timer_total"] = 30
+                notify("timer")
+            elif action == "done":
+                state["timer"] = None
+    elif kind == "reply":
+        remember("answer to {}: {}".format(key, event.get("text")))
+        send({"type": "notify", "id": "thanks", "summary": "Thanks!", "body": "You said: {}".format(event.get("text")), "mode": "temporary"})
+    elif kind == "closed":
+        remember("notification {} closed ({})".format(key, event.get("reason")))
+        if key == "tea":
+            state["timer"] = None  # dismissed: stop counting (sending it again would post a new one)
+
+
+# ---------------------------------------------------------------------------- the page
+
+
+def label(text, style="body", **extra):
+    return dict({"type": "label", "text": text, "style": style}, **extra)
+
+
+def section(title, *children):
+    return {"type": "card", "child": {"type": "column", "gap": 8, "children": [label(title, "title")] + list(children)}}
+
+
+def page():
+    events = state["events"] or ["Nothing yet: try a button."]
+    return {
+        "type": "column", "gap": 10, "children": [
+            label("{}, from a plugin ({} theme).".format(state["greeting"], state["theme"]), "dim", wrap=True),
+            section(
+                "Notifications",
+                {"type": "grid", "columns": 3, "gap": 6, "children": [
+                    {"type": "button", "id": "n:moment", "label": "A moment"},
+                    {"type": "button", "id": "n:buttons", "label": "Coloured"},
+                    {"type": "button", "id": "n:timer", "label": "Tea timer", "glyph": TEA, "variant": "primary"},
+                    {"type": "button", "id": "n:critical", "label": "Critical", "variant": "danger"},
+                    {"type": "button", "id": "n:reply", "label": "Ask"},
+                    {"type": "button", "id": "n:quiet", "label": "Quiet"},
+                ]},
+                {"type": "row", "children": [{"type": "spacer"}, {"type": "button", "id": "close-all", "label": "Take them back", "variant": "ghost"}]},
+            ),
+            section("What oppas said", {"type": "column", "gap": 2, "children": [label(e, "small") for e in events]}),
+            section(
+                "Buttons",
+                {"type": "row", "gap": 6, "children": [
+                    {"type": "button", "id": "b:normal", "label": "Normal"},
+                    {"type": "button", "id": "b:primary", "label": "Primary", "variant": "primary"},
+                    {"type": "button", "id": "b:danger", "label": "Danger", "variant": "danger"},
+                    {"type": "button", "id": "b:ghost", "glyph": BELL, "variant": "ghost"},
+                ]},
+                {"type": "row", "gap": 6, "children": [
+                    {"type": "button", "id": "b:tertiary", "label": "tertiary", "color": "tertiary"},
+                    {"type": "button", "id": "b:green", "label": "#2e7d32", "color": "#2e7d32"},
+                    {"type": "button", "id": "b:yellow", "label": "Own text", "color": "#fdd835", "text_color": "#3e2723"},
+                    {"type": "button", "id": "b:count", "glyph": TEA, "label": "Tall", "vertical": True, "countdown": 0.66},
+                ]},
+            ),
+            section(
+                "Inputs",
+                {"type": "toggle", "id": "toggle", "label": "A switch", "value": state["toggle"]},
+                {"type": "segmented", "id": "choice", "options": ["One", "Two", "Three"], "selected": state["choice"]},
+                {"type": "slider", "id": "level", "value": state["level"], "glyph": "\U000f057e", "label": "{}%".format(round(state["level"] * 100))},
+                {"type": "stepper", "id": "steps", "label": "Steps", "value": str(state["steps"])},
+                {"type": "row", "gap": 8, "children": [
+                    {"type": "input", "id": "text", "placeholder": "Type and press Enter"},
+                    {"type": "button", "id": "send", "label": "Send", "variant": "primary", "submit": "text"},
+                ]},
+                label("You typed: {}".format(state["typed"] or "nothing yet"), "small"),
+            ),
+            section(
+                "Showing things",
+                {"type": "row", "gap": 10, "children": [
+                    {"type": "image", "src": "icon:applications-system", "size": 40},
+                    {"type": "glyph", "glyph": GLYPH, "size": 28, "color": "tertiary"},
+                    {"type": "column", "children": [label("Big", "big"), label("small and dim", "small", color="on_surface/0.6")]},
+                ]},
+                {"type": "progress", "value": state["level"], "color": "tertiary"},
+                {"type": "graph", "values": state["load"], "color": "primary", "height": 48},
+                {"type": "strip", "id": "tiles", "cell": 150, "gap": 8, "children": [
+                    {"type": "tile", "id": "t:{}".format(i), "glyph": GLYPH, "label": "Tile {}".format(i), "detail": "scrolls sideways", "active": i == 1}
+                    for i in range(6)
+                ]},
+                {"type": "list", "id": "rows", "items": [
+                    {"key": "a", "title": "A row", "subtitle": "with a subtitle", "glyph": GLYPH, "trailing": "42"},
+                    {"key": "b", "title": "An open row", "active": True, "expanded": {"type": "row", "children": [label("Shown under it"), {"type": "spacer"}, {"type": "button", "id": "row-action", "label": "Act"}]}},
+                ]},
+                {"type": "separator"},
+                {"type": "scroll", "id": "long", "max_height": 90, "child": {"type": "column", "children": [label("Line {}".format(i), "small") for i in range(12)]}},
+            ),
+        ],
+    }
+
+
+def render():
+    pings = state["pings"]
+    second = int(time.time()) % 60
+    send_changed("clock", {"type": "widget", "id": "clock", "view": {"glyph": GLYPH, "text": "{:02d}s".format(second), "progress": round(second * 100 / 59), "color": "tertiary" if second % 10 == 0 else None, "reserve": "00s"}})
+    send_changed("ping", {"type": "tool", "id": "ping", "view": {"glyph": BELL, "active": pings > 0, "badge": str(pings) if pings else None}})
+    if state["visible"]:
+        send_changed("page", {"type": "page", "node": page()})
+
+
+def event(node_id, event):
+    kind = event.get("kind")
+    remember("event {} {}".format(node_id, json.dumps(event)))
+    if node_id.startswith("n:"):
+        notify(node_id[2:])
+    elif node_id == "close-all":
+        close_all()
+    elif node_id == "tool:ping":
+        state["pings"] += 1
+        send({"type": "flash", "id": "clock"})
+        send({"type": "notify", "id": "ping", "summary": "Ping {}".format(state["pings"]), "mode": "temporary"})
+    elif node_id == "toggle":
+        state["toggle"] = event.get("value")
+    elif node_id == "choice":
+        state["choice"] = event.get("index", 0)
+    elif node_id == "level":
+        state["level"] = event.get("value", 0)
+    elif node_id == "steps":
+        state["steps"] += event.get("delta", 0)
+    elif node_id in ("text", "send") and kind == "submit":
+        state["typed"] = event.get("text", "")
+    render()
+
+
+# ---------------------------------------------------------------------------- the loop
+
+send({
+    "type": "hello", "api": 1, "title": "Plugin demo", "glyph": GLYPH, "page": True,
+    "widgets": [{"id": "clock", "title": "Demo seconds"}],
+    "tools": [{"id": "ping", "title": "Ping", "glyph": BELL}],
+})
+send({"type": "tile", "node": {"type": "tile", "id": "home-tile", "glyph": GLYPH, "label": "Plugin demo", "detail": "Open its page"}})
+send({"type": "log", "level": "info", "message": "demo plugin up"})
+
+next_tick = 0.0
+while True:
+    ready, _, _ = select.select([sys.stdin], [], [], max(0.0, next_tick - time.monotonic()))
+    if ready:
+        line = sys.stdin.readline()
+        if not line:
+            break  # oppas went away
+        message = json.loads(line)
+        kind = message.get("type")
+        if kind == "init":
+            state["greeting"] = message.get("settings", {}).get("greeting", state["greeting"])
+            state["theme"] = message.get("theme", {}).get("mode", "dark")
+        elif kind == "settings":
+            state["greeting"] = message["settings"].get("greeting", state["greeting"])
+        elif kind == "theme":
+            state["theme"] = message["theme"].get("mode", "dark")
+        elif kind == "visible":
+            state["visible"] = message["page"]
+        elif kind == "event":
+            event(message.get("id", ""), message.get("event", {}))
+            continue
+        elif kind == "notification":
+            notification_event(message.get("id"), message.get("event", {}))
+        elif kind == "ipc":
+            args = message.get("args", [])
+            remember("ipc {}".format(" ".join(args)))
+            if args[:1] == ["notify"] and len(args) > 1:
+                notify(args[1])
+            elif args[:1] == ["close"]:
+                close_all()
+        elif kind == "shutdown":
+            break
+        render()
+    if time.monotonic() >= next_tick:
+        next_tick = time.monotonic() + 1
+        state["load"] = state["load"][1:] + [(time.time() % 7) / 7]
+        if state["timer"] is not None and not state["paused"] and state["timer"] > 0:
+            state["timer"] -= 1
+            timer_notification()
+        render()

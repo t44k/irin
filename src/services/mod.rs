@@ -26,7 +26,7 @@ pub use fprint::{FingerprintCmd, FingerprintEvent};
 pub use logind::LogindCmd;
 pub use mpris::{MediaCmd, PlayerCmd};
 pub use nm::{WifiCmd, signal_bars, ssid_from_key};
-pub use notify::NotifyCmd;
+pub use notify::{CloseReason, NotifyCmd};
 
 use std::cell::Cell;
 use std::panic::AssertUnwindSafe;
@@ -137,16 +137,18 @@ impl Services {
         // The notification server comes with D-Bus services, or alone for tests in a private
         // session bus (`dbus-run-session`, `OPPAS_NOTIFICATIONS=dbus`).
         let alone = std::env::var("OPPAS_NOTIFICATIONS").is_ok_and(|v| v == "dbus");
-        let notify = match notifications {
-            Some((take_over, first_id)) if mode == ServicesMode::Dbus => Some((notify_rx, take_over, first_id)),
-            Some((take_over, first_id)) if alone => {
+        // One book of ids for every run of the server (a restart goes on where it left off).
+        let ids = notifications.map(|(_, first_id)| std::sync::Arc::new(std::sync::Mutex::new(notify::Ids::starting_at(first_id))));
+        let notify = match (notifications, ids) {
+            (Some((take_over, _)), Some(ids)) if mode == ServicesMode::Dbus => Some((notify_rx, take_over, ids)),
+            (Some((take_over, _)), Some(ids)) if alone => {
                 let events = events.clone();
                 let spawned = std::thread::Builder::new().name("oppas-notify".into()).spawn(move || {
                     crate::priority::background();
                     async_io::block_on(async move {
                         match zbus::Connection::session().await {
                             Ok(session) => supervise("notifications", events.clone(), move || {
-                                notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over, first_id)
+                                notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over, ids.clone())
                             })
                             .await,
                             Err(err) => {
@@ -212,7 +214,7 @@ async fn run_dbus(
     events: channel::Sender<ServiceEvent>,
     inbox: async_channel::Receiver<ServiceCmd>,
     real: bool,
-    notify: Option<(async_channel::Receiver<NotifyCmd>, bool, u32)>,
+    notify: Option<(async_channel::Receiver<NotifyCmd>, bool, notify::SharedIds)>,
 ) {
     let ex = Rc::new(async_executor::LocalExecutor::new());
     // Services spawn their slow operations onto it too.
@@ -242,10 +244,10 @@ async fn run_dbus(
                     }))
                     .detach();
                 }
-                if let Some((notify_rx, take_over, first_id)) = notify {
+                if let Some((notify_rx, take_over, ids)) = notify {
                     let (session, events) = (session.clone(), events.clone());
                     ex.spawn(supervise("notifications", events.clone(), move || {
-                        notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over, first_id)
+                        notify::run(session.clone(), events.clone(), notify_rx.clone(), take_over, ids.clone())
                     }))
                     .detach();
                 }

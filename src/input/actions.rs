@@ -60,8 +60,10 @@ impl State {
             Action::Layout(name) => lb.set_layout(&name),
             Action::Group(cmd) => lb.group_cmd(cmd),
             Action::Place(cmd) => lb.place_cmd(cmd),
+            Action::Expand(cmd) => lb.expand_cmd(cmd),
             Action::MoveToSet { target, silent } => lb.move_to_set(target, silent),
             Action::SetMove(dir) => lb.set_move(dir),
+            Action::WorkspaceMove(next) => lb.workspace_move(next),
             Action::Workspace(target) => lb.workspace_action(&target),
             Action::MoveToWorkspace { target, silent } => {
                 if let Some(id) = lb.focused_window()
@@ -167,6 +169,9 @@ impl State {
                 self.pointer_button(button, ButtonState::Released, time);
             }
             Action::Touch(cmd) => self.touch_test(cmd),
+            Action::Key(cmd, sym) => self.key_test(cmd, sym, time),
+            Action::Switcher(cmd) => self.overlay_action(|lb| lb.switcher_cmd(cmd)),
+            Action::Overview(cmd) => self.overlay_action(|lb| lb.overview_cmd(cmd)),
             Action::Night(cmd) => {
                 use crate::config::action::NightCmd;
                 match cmd {

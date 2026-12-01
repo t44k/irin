@@ -170,6 +170,8 @@ fn monitor_card(cx: &Cx<'_>, m: &MonitorCx) -> Node {
                         enabled: true,
                         countdown: None,
                         submit: None,
+                        color: None,
+                        text_color: None,
                     },
                     Node::spacer(),
                 ]));

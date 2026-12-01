@@ -234,6 +234,18 @@ pub struct Oppas {
     /// The pointer moved the focus during this loop iteration (a click, or hovering with
     /// `focus_follows_mouse`): it's where the user wants it.
     pub focus_by_pointer: bool,
+    /// The window the pointer is in, for `focus_follows_mouse`: the focus follows when the
+    /// pointer enters another window, not on every move over one (so a board brought up with
+    /// the keys keeps the window it remembers until the pointer goes into another).
+    pub hover_window: Option<crate::wm::WindowId>,
+    /// Windows by when they were last used on purpose (clicked, touched, typed into), the most
+    /// recent first: the order Alt+Tab lists them in.
+    pub interactions: Vec<WindowId>,
+    /// Alt+Tab's windows or Super+Tab's boards over the blurred screen, while open (and while
+    /// fading out).
+    pub overlay: Option<crate::wm::overlay::Overlay>,
+    /// The focused tile's cover growing over its neighbours (`expand`), until the keys go.
+    pub expanding: Option<crate::wm::expand::Expanding>,
     /// Special workspaces waiting for the window their `spawn_on_empty` command opens.
     pub pending_spawn_targets: Vec<(WorkspaceId, std::time::Instant)>,
     /// Commands a special workspace starts with oppas (`[[special]] autostart`): their session
@@ -321,7 +333,8 @@ impl State {
             oppas.animations.is_running(output)
                 || oppas.menu_animating(output)
                 || oppas.placing_animating()
-                || oppas.rail_animating(output);
+                || oppas.rail_animating(output)
+                || oppas.overlay_animating(output);
         let locked = !matches!(oppas.lock, LockState::Unlocked);
         let Some(os) = oppas.output_state_mut(output) else {
             return;
@@ -461,11 +474,12 @@ impl Oppas {
         let notify = &config.notifications;
         // The saved notifications, so ids go on from theirs.
         let history = crate::oppmenu::history::load();
+        let first_id = history.live.next_id;
         let services = crate::services::Services::start(
             &loop_handle,
             crate::services::ServicesMode::from_env(headless),
             real,
-            notify.enabled.then_some((notify.take_over, history.next_id)),
+            notify.enabled.then_some((notify.take_over, first_id)),
         );
 
         let mut oppas = Oppas {
@@ -573,6 +587,10 @@ impl Oppas {
             pending_warp: None,
             followed_focus: None,
             focus_by_pointer: false,
+            hover_window: None,
+            interactions: Vec::new(),
+            overlay: None,
+            expanding: None,
             pending_spawn_targets: Vec::new(),
             pending_autostart: Vec::new(),
             ipc_subscribers: Vec::new(),
@@ -634,8 +652,10 @@ impl Oppas {
         if self.dnd_icon.as_ref().is_some_and(|s| !s.is_alive()) {
             self.dnd_icon = None;
         }
+        self.overlay_tick();
         self.refresh_focus();
         self.follow_focus_with_pointer();
+        self.read_on_focus();
         self.watch_workspaces();
         self.update_fingerprint();
         self.ext_workspace_refresh();
@@ -773,8 +793,11 @@ impl Oppas {
                 .output_state(output)
                 .filter(|os| os.special.is_some_and(|ws| self.special_blur(ws) > 0))
                 .map(|os| os.workspace);
+            // Behind Alt+Tab's or Super+Tab's overlay, everything is seen through its blur.
+            let veiled = self.overlay_shown_on(output) > 0.0;
             for id in self.window_ids_on_workspaces(&visible) {
-                let behind_blur = blurred.is_some() && self.window(id).is_some_and(|w| Some(w.workspace) == blurred);
+                let behind_blur =
+                    veiled || (blurred.is_some() && self.window(id).is_some_and(|w| Some(w.workspace) == blurred));
                 let thumbnail_only = self.is_thumbnail_only(id);
                 let on_stage = self.is_on_stage(id);
                 let Some(mapped) = self.window_mut(id) else { continue };
@@ -805,6 +828,21 @@ impl Oppas {
                 .collect();
             for id in hidden {
                 if let Some(mapped) = self.window(id) {
+                    mapped.window.send_frame(output, now, None, thumb_send);
+                }
+            }
+            // Windows out of sight that the overlay shows: at the thumbnail rate, so their
+            // pictures there stay live.
+            let listed: Vec<WindowId> = self
+                .overlay_windows_on(output)
+                .into_iter()
+                .filter(|id| self.window(*id).is_some_and(|w| !visible.contains(&w.workspace) && !w.pid.is_some_and(|pid| playing.contains(&pid))))
+                .collect();
+            for id in listed {
+                let Some(mapped) = self.window_mut(id) else { continue };
+                let due = mapped.last_thumbnail_frame.is_none_or(|last| now_dur.saturating_sub(last) >= thumbnail_interval);
+                if due {
+                    mapped.last_thumbnail_frame = Some(now_dur);
                     mapped.window.send_frame(output, now, None, thumb_send);
                 }
             }
@@ -954,6 +992,11 @@ impl Oppas {
         let old = std::mem::replace(&mut self.config, config);
         if self.config.idle.battery_sleep != old.idle.battery_sleep {
             self.check_battery_sleep();
+        }
+        // A mode chosen with the gear (or a rule) applies to what's on screen at once.
+        let (notify, before) = (&self.config.notifications, &old.notifications);
+        if notify.app != before.app || notify.rule != before.rule {
+            self.reapply_modes();
         }
         let kb = &self.config.input.keyboard;
         if kb != &old.input.keyboard

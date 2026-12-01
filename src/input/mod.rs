@@ -19,7 +19,7 @@ use smithay::input::pointer::{
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::utils::SERIAL_COUNTER;
 
-pub use pointer::PointerHit;
+pub use pointer::{HitOwner, PointerHit};
 
 use crate::config::action::Direction;
 use crate::state::State;

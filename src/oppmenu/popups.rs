@@ -9,12 +9,13 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
-use super::menubar::PopupView;
+use super::menubar::{PopupAction, PopupView};
 use crate::config::action::NotifyAction;
-use crate::services::state::{Notification, NotifyImage, Urgency, age_label};
+use crate::services::state::{Notification, NotifyImage, NotifyMode, NotifyRecord, ReadHow, Urgency, age_label};
 use crate::services::{NotifyCmd, ServiceCmd};
 use crate::state::Oppas;
 use crate::ui::node::text::{Fonts, Measure, PangoMeasure};
+use crate::wm::WindowId;
 
 /// Pop-up layout in logical pixels, shared by measuring and drawing.
 pub const MARGIN: f64 = 8.0;
@@ -26,6 +27,14 @@ pub const MORE_H: f64 = 24.0;
 /// Room above the first pop-up and below the last.
 pub const EDGE: f64 = 8.0;
 pub const BODY_LINES: usize = 2;
+/// The "+2 more from Slack" line at the bottom of a stack's card.
+pub const MORE_IN_H: f64 = 22.0;
+/// A progress bar under the body, with its gap.
+pub const PROGRESS_H: f64 = 10.0;
+/// A card with the gear's choice open is at least this tall.
+pub const CHOOSER_H: f64 = 132.0;
+/// A stack opened out shows this many of its app's at most.
+const EXPANDED_MAX: usize = 4;
 /// Pop-ups that couldn't show for this long (a fullscreen film, a panel left open) are left to
 /// the notifications page.
 const STALE: Duration = Duration::from_secs(300);
@@ -41,8 +50,46 @@ pub fn text_width(width: f64) -> f64 {
     (width - 2.0 * MARGIN - 2.0 * PAD - ICON - 10.0).max(40.0)
 }
 
+/// Between two action buttons, across and down.
+pub const ACTION_GAP: f64 = 6.0;
+
+/// Action buttons `widths` wide laid out in rows `room` wide, in order: the indices of each
+/// row's buttons (one wider than the room has a row of its own).
+pub fn action_rows(widths: &[f64], room: f64) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut used = 0.0;
+    for (i, &w) in widths.iter().enumerate() {
+        match rows.last_mut() {
+            Some(row) if used + ACTION_GAP + w <= room => {
+                row.push(i);
+                used += ACTION_GAP + w;
+            }
+            _ => {
+                rows.push(vec![i]);
+                used = w;
+            }
+        }
+    }
+    rows
+}
+
+/// How tall `rows` rows of action buttons are.
+pub fn actions_height(rows: usize) -> f64 {
+    if rows == 0 { 0.0 } else { rows as f64 * ACTIONS_H + (rows - 1) as f64 * ACTION_GAP }
+}
+
+/// What a card has besides its text, for measuring it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Extras {
+    /// Rows of action buttons.
+    pub actions: usize,
+    /// The "+N more" line of a stack.
+    pub more: bool,
+    pub progress: bool,
+}
+
 /// A pop-up's height and how many body lines it shows, on a card `width` wide.
-pub fn popup_height(measure: &mut dyn Measure, fonts: &Fonts, width: f64, summary: &str, body: &str, actions: bool) -> (f64, usize) {
+pub fn popup_height(measure: &mut dyn Measure, fonts: &Fonts, width: f64, summary: &str, body: &str, extras: Extras) -> (f64, usize) {
     let (app_font, summary_font, body_font) = popup_fonts(fonts);
     let app_h = measure.text(&app_font, "Ag", None, false).1;
     let summary_h = if summary.is_empty() { 0.0 } else { measure.text(&summary_font, "Ag", None, false).1 };
@@ -53,32 +100,67 @@ pub fn popup_height(measure: &mut dyn Measure, fonts: &Fonts, width: f64, summar
         let h = measure.text(&body_font, body, Some(text_width(width)), true).1;
         ((h / line_h.max(1.0)).round() as usize).clamp(1, BODY_LINES)
     };
-    let text_h = app_h + summary_h + line_h * lines as f64;
+    let progress = if extras.progress { PROGRESS_H } else { 0.0 };
+    let text_h = app_h + summary_h + line_h * lines as f64 + progress;
     let mut h = PAD + text_h.max(ICON) + PAD;
-    if actions {
-        h += 8.0 + ACTIONS_H;
+    if extras.actions > 0 {
+        h += 8.0 + actions_height(extras.actions);
+    }
+    if extras.more {
+        h += MORE_IN_H;
     }
     (h.ceil(), lines)
 }
 
-/// Where a notification's picture comes from, for the image lookups.
-fn image_src(n: &Notification, pixels: bool) -> Option<String> {
-    let file = |path: &str| {
-        let path = path.strip_prefix("file://").unwrap_or(path);
-        path.starts_with('/').then(|| format!("file:{path}"))
-    };
-    if pixels {
-        return Some(format!("notif:{}", n.id));
+/// One app's pop-ups, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stack {
+    pub key: String,
+    pub ids: Vec<u32>,
+}
+
+/// Pop-ups (newest first, with their app's key) gathered by app, each stack where its app's
+/// newest is.
+pub fn stacks(popups: &[(u32, String)]) -> Vec<Stack> {
+    let mut stacks: Vec<Stack> = Vec::new();
+    for (id, key) in popups {
+        match stacks.iter_mut().find(|s| s.key == *key) {
+            Some(stack) => stack.ids.push(*id),
+            None => stacks.push(Stack { key: key.clone(), ids: vec![*id] }),
+        }
     }
-    if let Some(NotifyImage::Path(path)) = &n.image
-        && let Some(src) = file(path)
-    {
-        return Some(src);
+    stacks
+}
+
+/// A card to draw: the notification it shows, how many of its app's hide behind it, and
+/// whether its stack is opened out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardPlan {
+    pub id: u32,
+    pub more: usize,
+    pub expanded: bool,
+}
+
+/// The cards for `stacks`: one per app for the first `max` apps (the stack `expanded` opened out,
+/// up to four of its own), how many pop-ups wait behind them, and the pop-ups on screen (every
+/// one of a shown stack: their clocks run together).
+pub fn cards(stacks: &[Stack], max: usize, expanded: Option<&str>) -> (Vec<CardPlan>, usize, Vec<u32>) {
+    let mut cards = Vec::new();
+    let mut on_screen = Vec::new();
+    for stack in stacks.iter().take(max) {
+        on_screen.extend(&stack.ids);
+        if expanded == Some(stack.key.as_str()) {
+            let shown = stack.ids.len().min(EXPANDED_MAX);
+            for (i, &id) in stack.ids[..shown].iter().enumerate() {
+                let more = if i + 1 == shown { stack.ids.len() - shown } else { 0 };
+                cards.push(CardPlan { id, more, expanded: true });
+            }
+        } else {
+            cards.push(CardPlan { id: stack.ids[0], more: stack.ids.len() - 1, expanded: false });
+        }
     }
-    match n.app_icon.as_str() {
-        "" => n.desktop_entry.as_ref().map(|entry| format!("icon:{entry}")),
-        icon => file(icon).or_else(|| Some(format!("icon:{icon}"))),
-    }
+    let waiting = stacks.iter().skip(max).map(|s| s.ids.len()).sum();
+    (cards, waiting, on_screen)
 }
 
 /// A pop-up on screen (or waiting for it).
@@ -89,6 +171,52 @@ pub struct Popup {
     /// Time left while stopped; `None`: it stays until dismissed.
     left: Option<Duration>,
     since: Instant,
+    /// It has been on screen (only one never seen goes stale).
+    shown: bool,
+    /// What its clock running out does.
+    then: Expiry,
+    /// A stationary one folded away into its icon on the icons-only island.
+    folded: bool,
+}
+
+/// What a pop-up's clock running out does to its notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expiry {
+    /// Only the pop-up goes: the notification waits under the bell.
+    Hide,
+    /// The notification goes to the history, read this way.
+    Retire(ReadHow),
+    /// A stationary one folds into its icon on an icons-only island (and stays in full).
+    Fold,
+}
+
+/// What a pop-up's end does: a temporary or transient one goes to the history, and so does a
+/// normal one whose app had focus when it came (seen there).
+fn expiry(n: &Notification, app_focused: bool) -> Expiry {
+    match n.mode {
+        NotifyMode::Stationary if n.urgency != Urgency::Critical => Expiry::Fold,
+        _ if n.transient => Expiry::Retire(ReadHow::Expired),
+        NotifyMode::Temporary => Expiry::Retire(ReadHow::Expired),
+        NotifyMode::Normal if app_focused => Expiry::Retire(ReadHow::Focused),
+        _ => Expiry::Hide,
+    }
+}
+
+/// The waiting notifications a window of `app_id` getting focus makes read: its app's normal
+/// ones (stationary ones wait to be dismissed, temporary ones keep their clocks).
+fn read_by(list: &[Notification], app_id: &str) -> Vec<u32> {
+    list.iter().filter(|n| n.mode == NotifyMode::Normal && n.matches_app_id(app_id)).map(|n| n.id).collect()
+}
+
+/// The live notification with `id`.
+fn notification_of(oppas: &Oppas, id: u32) -> Option<&Notification> {
+    oppas.services_state.notifications.list.iter().find(|n| n.id == id)
+}
+
+/// A pop-up that never got on screen and waited too long (a fullscreen film, a panel left
+/// open) is left to the notifications page; one that stays until dismissed never is.
+fn stale(popup: &Popup, now: Instant) -> bool {
+    !popup.shown && popup.left.is_some() && popup.then != Expiry::Fold && now.saturating_duration_since(popup.since) >= STALE
 }
 
 /// The pop-up area's height on the card, growing and shrinking as pop-ups come and go.
@@ -133,12 +261,29 @@ pub struct Popups {
     /// Activation tokens handed to apps with an action: honoured like a click.
     pub tokens: Vec<String>,
     measure: Option<PangoMeasure>,
-    /// The next notification id (kept in the saved history).
+    /// The next notification id (kept in the saved state).
     next_id: u32,
-    /// A history save is scheduled.
+    /// A save is scheduled.
     save_pending: bool,
     last_sound: Option<Instant>,
+    /// Read ones waiting to be added to the history file.
+    pending: Vec<NotifyRecord>,
+    /// Where reading the history file back goes on from (older pages lie before it).
+    history_before: u64,
+    /// The app whose stack is opened out (until the pointer leaves the card).
+    pub expanded: Option<String>,
+    /// The pop-up whose gear's choice is open.
+    pub chooser: Option<u32>,
+    /// The window that had focus when last looked (its app's notifications were read then).
+    read_focus: Option<WindowId>,
+    /// Live notifications from external plugins: which plugin, its key, its default action.
+    pub plugin_notes: HashMap<u32, super::plugin_notify::PluginNote>,
+    /// The last id given to a plugin's notification (they count up from `PLUGIN_IDS`).
+    pub last_plugin_id: u32,
 }
+
+/// How many read ones a page of the history brings back.
+const HISTORY_PAGE: usize = 100;
 
 /// A sound by file name or URI, or by name in the freedesktop sound theme (falling back from
 /// `message-new-instant` to `message-new` and `message`, and to the freedesktop theme).
@@ -195,24 +340,53 @@ pub(crate) fn surface(width: u32, height: u32, data: Vec<u8>) -> Option<cairo::I
     cairo::ImageSurface::create_for_data(data, cairo::Format::ARgb32, w, h, stride).ok()
 }
 
-impl Oppas {
-    /// How long a pop-up stays; `None`: until dismissed.
-    fn popup_timeout(&self, n: &Notification) -> Option<Duration> {
-        let base = Duration::from_secs_f64(self.config.notifications.timeout.clamp(1.0, 600.0));
-        match (n.urgency, n.expire_timeout) {
-            (_, 0) | (Urgency::Critical, ..0) => None,
-            (_, ms) if ms > 0 => Some(Duration::from_millis(ms as u64).clamp(Duration::from_millis(1500), Duration::from_secs(600))),
-            (Urgency::Low, _) => Some(base.mul_f64(0.6)),
-            _ => Some(base),
-        }
+/// How long a pop-up stays; `None`: until dismissed (critical ones). A stationary one stays too,
+/// but folds into its icon on an icons-only island after this long.
+fn popup_timeout(config: &crate::config::NotificationsConfig, n: &Notification) -> Option<Duration> {
+    if n.mode == NotifyMode::Stationary && n.urgency == Urgency::Critical {
+        return None;
     }
+    let base = Duration::from_secs_f64(config.timeout.clamp(1.0, 600.0));
+    match n.expire_timeout {
+        ms if ms > 0 => Some(Duration::from_millis(ms as u64).clamp(Duration::from_millis(1500), Duration::from_secs(600))),
+        _ if n.urgency == Urgency::Low => Some(base.mul_f64(0.6)),
+        _ => Some(base),
+    }
+}
 
-    /// A notification came, or replaced the one with its id.
+/// What a notification's arrival does about its pop-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    Pop,
+    /// No pop-up for now (not disturbing): a stationary one pops up when that ends.
+    Hold,
+    /// Straight into the history.
+    Retire(ReadHow),
+}
+
+/// Muted ones never show; while not disturbing, only critical ones pop up, temporary ones are
+/// left to the history and the rest wait.
+fn on_arrival(mode: NotifyMode, dnd: bool, critical: bool) -> Arrival {
+    match mode {
+        NotifyMode::Mute => Arrival::Retire(ReadHow::Muted),
+        _ if critical || !dnd => Arrival::Pop,
+        NotifyMode::Temporary => Arrival::Retire(ReadHow::Expired),
+        NotifyMode::Normal | NotifyMode::Stationary => Arrival::Hold,
+    }
+}
+
+impl Oppas {
+    /// A notification came, or replaced the one with its id: its mode decided, it pops up (or
+    /// waits, or goes straight to the history), with a sound when it's new.
     pub fn notification_arrived(&mut self, mut notification: Notification) {
         let id = notification.id;
-        let timeout = self.popup_timeout(&notification);
-        let pops = !self.is_locked() && (!self.services_state.notifications.dnd || notification.urgency == Urgency::Critical);
-        self.notify_popups.next_id = self.notify_popups.next_id.max(id.saturating_add(1));
+        notification.mode = crate::config::notify::delivery(&self.config.compiled.notify_rules, &self.config.notifications.app, &notification);
+        let arrival = on_arrival(notification.mode, self.services_state.notifications.dnd, notification.urgency == Urgency::Critical);
+        let timeout = popup_timeout(&self.config.notifications, &notification);
+        // Plugins' ids are apart from the ones the D-Bus server hands out (seeded from this).
+        if id < super::plugin_notify::PLUGIN_IDS {
+            self.notify_popups.next_id = self.notify_popups.next_id.max(id.saturating_add(1));
+        }
         // One with the same tag from the same app goes (volume pop-ups and the like); taking
         // its place makes no new sound either.
         let mut replacing = self.services_state.notifications.list.iter().any(|n| n.id == id);
@@ -227,7 +401,7 @@ impl Oppas {
                 .collect();
             replacing |= !older.is_empty();
             for old in older {
-                self.forget_notification(old);
+                self.retire(old, ReadHow::Replaced);
             }
         }
         // Pixels become a cairo surface once, kept by id, and a PNG for after a restart.
@@ -249,61 +423,151 @@ impl Oppas {
                 notification.image = other;
             }
         }
-        if !replacing {
+        if !replacing && arrival == Arrival::Pop {
             self.notification_sound(&notification);
         }
-        let history = self.config.notifications.history.max(1);
         let state = &mut self.services_state.notifications;
-        let trimmed = match state.list.iter().position(|n| n.id == id) {
-            Some(i) => {
-                state.list[i] = notification;
-                Vec::new()
-            }
-            None => {
-                state.list.insert(0, notification);
-                state.unread += 1;
-                state.list.split_off(history.min(state.list.len()))
-            }
-        };
-        for gone in trimmed {
-            self.notify_popups.images.remove(&gone.id);
-            super::history::remove_image(&gone);
+        match state.list.iter().position(|n| n.id == id) {
+            Some(i) => state.list[i] = notification,
+            None => state.list.insert(0, notification),
         }
-        if pops {
-            self.notify_popups.list.retain(|p| p.id != id);
-            self.notify_popups.list.insert(0, Popup { id, until: None, left: timeout, since: Instant::now() });
+        // Too many waiting under the bell: the oldest go to the history (stationary ones stay).
+        let cap = self.config.notifications.history.max(1);
+        let waiting: Vec<u32> = state.list.iter().filter(|n| n.mode != NotifyMode::Stationary).map(|n| n.id).collect();
+        for old in waiting.iter().skip(cap).copied().collect::<Vec<_>>() {
+            self.retire(old, ReadHow::Overflow);
+        }
+        let focused_app = self.focused_window().and_then(|w| self.window(w)).map(|w| w.app_id.clone());
+        let then = notification_of(self, id).map_or(Expiry::Hide, |n| expiry(n, focused_app.as_deref().is_some_and(|app| n.matches_app_id(app))));
+        match arrival {
+            Arrival::Retire(how) => {
+                self.retire(id, how);
+            }
+            // While locked it waits for the screen to come back (popups_showing).
+            Arrival::Pop => {
+                self.notify_popups.list.retain(|p| p.id != id);
+                self.notify_popups.list.insert(0, Popup { id, until: None, left: timeout, since: Instant::now(), shown: false, then, folded: false });
+            }
+            // No pop-up (not disturbing), and its app is in front: seen there already.
+            Arrival::Hold if then == Expiry::Retire(ReadHow::Focused) => {
+                self.retire(id, ReadHow::Focused);
+            }
+            Arrival::Hold => {}
         }
         self.history_changed();
         self.refresh_menu();
         self.refresh_panel();
     }
 
-    /// The app took its notification back.
+    /// The rules changed: live notifications whose mode changes follow at once (a muted one
+    /// goes, a pinned one stays, a temporary one gets its clock).
+    pub fn reapply_modes(&mut self) {
+        let config = &self.config;
+        let changes: Vec<(u32, NotifyMode)> = self
+            .services_state
+            .notifications
+            .list
+            .iter()
+            .filter_map(|n| {
+                let mode = crate::config::notify::delivery(&config.compiled.notify_rules, &config.notifications.app, n);
+                (mode != n.mode).then_some((n.id, mode))
+            })
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        for (id, mode) in changes {
+            self.set_mode(id, mode);
+        }
+        self.history_changed();
+        self.refresh_menu();
+        self.refresh_panel();
+    }
+
+    /// A live notification delivered another way from now on.
+    fn set_mode(&mut self, id: u32, mode: NotifyMode) {
+        let Some(n) = self.services_state.notifications.list.iter_mut().find(|n| n.id == id) else { return };
+        n.mode = mode;
+        let n = n.clone();
+        let timeout = popup_timeout(&self.config.notifications, &n);
+        let popup = self.notify_popups.list.iter_mut().find(|p| p.id == id);
+        match (mode, popup) {
+            (NotifyMode::Mute, _) => {
+                self.retire(id, ReadHow::Muted);
+            }
+            (NotifyMode::Temporary, None) => {
+                self.retire(id, ReadHow::Expired);
+            }
+            (_, Some(popup)) => {
+                popup.then = expiry(&n, false);
+                popup.folded = false;
+                if popup.left.is_none() && popup.until.is_none() {
+                    popup.left = timeout;
+                }
+            }
+            (_, None) => {}
+        }
+    }
+
+    /// The app took its notification back (the server told it already).
     pub fn notification_gone(&mut self, id: u32) {
-        self.forget_notification(id);
-        self.history_changed();
+        self.retire(id, ReadHow::ClosedByApp);
         self.refresh_menu();
         self.refresh_panel();
     }
 
-    /// Takes a notification out of the list, the pop-ups and the saved pictures.
-    fn forget_notification(&mut self, id: u32) -> Option<Notification> {
+    /// The focused window changed: its app's waiting notifications are read, into the history.
+    pub(crate) fn read_on_focus(&mut self) {
+        let focused = self.focused_window();
+        if focused == self.notify_popups.read_focus {
+            return;
+        }
+        self.notify_popups.read_focus = focused;
+        let Some(app_id) = focused.and_then(|id| self.window(id)).map(|w| w.app_id.clone()) else { return };
+        let read = read_by(&self.services_state.notifications.list, &app_id);
+        if read.is_empty() {
+            return;
+        }
+        for id in read {
+            self.retire(id, ReadHow::Focused);
+        }
+        self.refresh_menu();
+        self.refresh_panel();
+    }
+
+    /// Moves a live notification into the history (`how` it was read): off the screen, the app
+    /// told why, recorded (on disk too while `keep_history` is on) unless it's transient.
+    pub(crate) fn retire(&mut self, id: u32, how: ReadHow) -> bool {
         let list = &mut self.services_state.notifications.list;
-        let gone = list.iter().position(|n| n.id == id).map(|i| list.remove(i));
+        let Some(n) = list.iter().position(|n| n.id == id).map(|i| list.remove(i)) else { return false };
         self.notify_popups.list.retain(|p| p.id != id);
         self.notify_popups.images.remove(&id);
-        if let Some(n) = &gone {
-            super::history::remove_image(n);
-        }
-        gone
-    }
-
-    /// Gone by the user's hand (2), or expired (1, transient ones): the app hears why.
-    fn close_notification(&mut self, id: u32, reason: u32) {
-        if self.forget_notification(id).is_some() {
+        if n.plugin.is_some() {
+            // A plugin's is told to its plugin, never over D-Bus.
+            self.plugin_notification_event(id, serde_json::json!({ "kind": "closed", "reason": super::plugin_notify::reason_name(how) }));
+            self.notify_popups.plugin_notes.remove(&id);
+        } else if let Some(reason) = how.close_reason() {
             self.services.send(ServiceCmd::Notify(NotifyCmd::Closed { id, reason }));
-            self.history_changed();
         }
+        if n.transient {
+            super::history::remove_image(&n);
+        } else {
+            let keep = self.config.notifications.keep_history;
+            // Off the record, the picture goes; the history shows the app's icon instead.
+            let image = if keep {
+                super::history::keep_image(&n)
+            } else {
+                super::history::remove_image(&n);
+                None
+            };
+            let record = NotifyRecord::of(&n, how, chrono::Local::now().timestamp(), image);
+            if keep {
+                self.notify_popups.pending.push(record.clone());
+            }
+            self.services_state.notifications.history.insert(0, record);
+        }
+        self.history_changed();
+        true
     }
 
     /// Plays the sound for a new notification: the app's, or `[notifications] sound`; none for
@@ -331,7 +595,7 @@ impl Oppas {
         crate::spawn::spawn(self, player, &[&path.display().to_string()]);
     }
 
-    /// Saves the history a moment from now (changes come in bursts).
+    /// Saves a moment from now (changes come in bursts).
     fn history_changed(&mut self) {
         if self.notify_popups.save_pending {
             return;
@@ -343,31 +607,76 @@ impl Oppas {
         });
     }
 
-    /// Writes the history to disk now, if it changed.
+    /// Writes to disk now, if anything changed: the read ones added to the history file, then
+    /// the live state.
     pub fn save_history(&mut self) {
         if !self.notify_popups.save_pending {
             return;
         }
         self.notify_popups.save_pending = false;
+        let pending = std::mem::take(&mut self.notify_popups.pending);
+        if let Err(err) = super::history::append(&pending) {
+            tracing::warn!("notification history not saved: {err}");
+        }
         let state = &self.services_state.notifications;
-        let history = super::history::History {
+        let live = super::history::Live {
             next_id: self.notify_popups.next_id,
             dnd: state.dnd,
-            unread: state.unread,
             list: state.list.iter().filter(|n| !n.transient).cloned().collect(),
+            ..Default::default()
         };
-        if let Err(err) = super::history::save(&history) {
-            tracing::warn!("notification history not saved: {err}");
+        if let Err(err) = super::history::save(&live) {
+            tracing::warn!("notifications not saved: {err}");
         }
     }
 
-    /// The saved history, at start.
-    pub fn restore_history(&mut self, history: super::history::History) {
+    /// The saved notifications, at start: an older oppas's read ones are added to the history
+    /// file first (and the live state saved in the new form right after).
+    pub fn restore_history(&mut self, loaded: super::history::Loaded) {
+        let super::history::Loaded { live, mut migrated } = loaded;
+        super::history::prune_images(&live.list);
+        if !migrated.is_empty() {
+            super::history::migrate_images(&mut migrated);
+            if let Err(err) = super::history::append(&migrated) {
+                tracing::warn!("older notifications not moved to the history: {err}");
+            }
+            self.notify_popups.save_pending = true;
+        }
         let state = &mut self.services_state.notifications;
-        state.list = history.list;
-        state.dnd = history.dnd;
-        state.unread = history.unread;
-        self.notify_popups.next_id = history.next_id;
+        state.list = live.list;
+        state.dnd = live.dnd;
+        self.notify_popups.next_id = live.next_id;
+        // Plugins' restored ones (no longer theirs to update) keep their ids.
+        self.notify_popups.last_plugin_id = state.list.iter().map(|n| n.id).filter(|id| *id >= super::plugin_notify::PLUGIN_IDS).max().unwrap_or(0);
+        self.notify_popups.history_before = super::history::history_len();
+        state.history_more = self.notify_popups.history_before > 0;
+        self.save_history();
+    }
+
+    /// The next page of the history, read back from disk.
+    fn history_more(&mut self) {
+        let before = self.notify_popups.history_before;
+        if before == 0 {
+            self.services_state.notifications.history_more = false;
+            return;
+        }
+        match super::history::read_before(before, HISTORY_PAGE) {
+            Ok((page, next)) => {
+                self.services_state.notifications.history.extend(page);
+                self.notify_popups.history_before = next;
+                self.services_state.notifications.history_more = next > 0;
+            }
+            Err(err) => {
+                tracing::warn!("notification history unreadable: {err}");
+                self.services_state.notifications.history_more = false;
+            }
+        }
+    }
+
+    /// Live notifications of the app `key` (all with `None`) that `keep` picks.
+    fn live_of(&self, key: Option<&str>, keep: impl Fn(&Notification) -> bool) -> Vec<u32> {
+        let list = &self.services_state.notifications.list;
+        list.iter().filter(|n| key.is_none_or(|k| n.app_key() == k) && keep(n)).map(|n| n.id).collect()
     }
 
     /// Picks an action ("default": the notification itself), with a token the app may use to
@@ -381,7 +690,9 @@ impl Oppas {
             self.refresh_panel();
             return;
         }
-        if n.actions.iter().any(|(key, _)| key == action) {
+        if self.plugin_invoke(&n, action) {
+            // Its plugin was told (or its page opened).
+        } else if n.actions.iter().any(|(key, _)| key == action) {
             let token = self.xdg_activation_state.create_external_token(None).0.to_string();
             self.notify_popups.tokens.push(token.clone());
             if self.notify_popups.tokens.len() > 16 {
@@ -392,23 +703,13 @@ impl Oppas {
             self.focus_app(&n);
         }
         if !n.resident {
-            self.close_notification(id, 2);
+            self.retire(id, ReadHow::Opened);
         }
     }
 
     /// Brings up a window of the app that sent `n`, if one is open.
     fn focus_app(&mut self, n: &Notification) {
-        let names: Vec<String> = [n.desktop_entry.as_deref(), Some(n.app_name.as_str())]
-            .into_iter()
-            .flatten()
-            .map(|name| name.trim_end_matches(".desktop").to_lowercase())
-            .filter(|name| !name.is_empty())
-            .collect();
-        let window = self.windows.iter().find(|w| {
-            let app = w.app_id.to_lowercase();
-            names.iter().any(|name| app == *name || app.rsplit('.').next() == Some(name.as_str()))
-        });
-        if let Some(id) = window.map(|w| w.id) {
+        if let Some(id) = self.windows.iter().find(|w| n.matches_app_id(&w.app_id)).map(|w| w.id) {
             self.focus_window(id);
         }
     }
@@ -420,37 +721,117 @@ impl Oppas {
                 let state = &mut self.services_state.notifications;
                 state.dnd = on.unwrap_or(!state.dnd);
                 if state.dnd {
-                    let list = &state.list;
-                    self.notify_popups
+                    // Pop-ups that aren't critical go: temporary ones into the history, stationary
+                    // ones wait for the end of it.
+                    let gone: Vec<(u32, NotifyMode)> = state
                         .list
-                        .retain(|p| list.iter().any(|n| n.id == p.id && n.urgency == Urgency::Critical));
+                        .iter()
+                        .filter(|n| n.urgency != Urgency::Critical && self.notify_popups.list.iter().any(|p| p.id == n.id))
+                        .map(|n| (n.id, n.mode))
+                        .collect();
+                    self.notify_popups.list.retain(|p| !gone.iter().any(|(id, _)| *id == p.id));
+                    for (id, mode) in gone {
+                        if mode == NotifyMode::Temporary {
+                            self.retire(id, ReadHow::Expired);
+                        }
+                    }
+                } else {
+                    // Stationary ones held back pop up now, newest first.
+                    let held: Vec<Popup> = state
+                        .list
+                        .iter()
+                        .filter(|n| n.mode == NotifyMode::Stationary && !self.notify_popups.list.iter().any(|p| p.id == n.id))
+                        .map(|n| Popup { id: n.id, until: None, left: popup_timeout(&self.config.notifications, n), since: Instant::now(), shown: false, then: expiry(n, false), folded: false })
+                        .collect();
+                    self.notify_popups.list.splice(0..0, held);
                 }
             }
-            NotifyAction::Clear => {
-                let ids: Vec<u32> = self.services_state.notifications.list.iter().map(|n| n.id).collect();
-                for id in ids {
-                    self.close_notification(id, 2);
+            NotifyAction::Clear(app) => {
+                for id in self.live_of(app.as_deref(), |_| true) {
+                    self.retire(id, ReadHow::Dismissed);
                 }
-                self.services_state.notifications.unread = 0;
+            }
+            NotifyAction::MarkRead(app) => {
+                // Stationary ones wait to be dismissed by hand.
+                for id in self.live_of(app.as_deref(), |n| n.mode != NotifyMode::Stationary) {
+                    self.retire(id, ReadHow::MarkedRead);
+                }
             }
             NotifyAction::Dismiss(id) => {
                 if let Some(id) = id.or_else(|| self.notify_popups.list.first().map(|p| p.id)) {
-                    self.close_notification(id, 2);
+                    self.retire(id, ReadHow::Dismissed);
                 }
+            }
+            NotifyAction::HistoryMore => self.history_more(),
+            NotifyAction::SetMode(key, mode) => {
+                let n = self.services_state.notifications.for_app(&key);
+                let edits = crate::config::notify::app_mode_edits(&self.config.notifications.app, &n, mode);
+                self.edit_config(&edits);
+            }
+            NotifyAction::ClearHistory => {
+                super::history::clear();
+                self.notify_popups.pending.clear();
+                self.notify_popups.history_before = 0;
+                let state = &mut self.services_state.notifications;
+                state.history.clear();
+                state.history_more = false;
             }
             NotifyAction::Invoke(id, action) => self.invoke_notification(id, &action),
             NotifyAction::Reply(id, text) => {
                 if !text.is_empty() && self.services_state.notifications.list.iter().any(|n| n.id == id) {
-                    self.services.send(ServiceCmd::Notify(NotifyCmd::Reply { id, text }));
-                    self.close_notification(id, 2);
+                    let event = serde_json::json!({ "kind": "reply", "text": text.expose() });
+                    if !self.plugin_notification_event(id, event) {
+                        self.services.send(ServiceCmd::Notify(NotifyCmd::Reply { id, text }));
+                    }
+                    self.retire(id, ReadHow::Opened);
                 }
             }
-            NotifyAction::MarkRead => self.services_state.notifications.unread = 0,
             NotifyAction::TakeOver => self.services.send(ServiceCmd::Notify(NotifyCmd::TakeOver)),
         }
         self.history_changed();
         self.refresh_menu();
         self.refresh_panel();
+    }
+
+    /// The `notifications` query: the bell's count, the live ones with their mode and pop-up,
+    /// and the newest of the history.
+    pub fn notifications_snapshot(&self) -> serde_json::Value {
+        use serde_json::json;
+        let state = &self.services_state.notifications;
+        let popup = |id: u32| {
+            self.notify_popups.list.iter().find(|p| p.id == id).map(|p| if p.shown { "shown" } else { "waiting" })
+        };
+        json!({
+            "unread": state.unread(),
+            "dnd": state.dnd,
+            "keep_history": self.config.notifications.keep_history,
+            "live": state.list.iter().map(|n| json!({
+                "id": n.id,
+                "app": n.app_title(),
+                "key": n.app_key(),
+                "summary": n.summary,
+                "mode": n.mode.name(),
+                "popup": popup(n.id),
+                "body": n.body,
+                "progress": n.value,
+                "plugin": n.plugin,
+                "plugin_key": self.notify_popups.plugin_notes.get(&n.id).map(|note| note.key.clone()),
+                "actions": n.buttons().map(|(key, label)| json!({
+                    "id": key,
+                    "label": label,
+                    "color": n.action_colors.get(key).map(|c| c.fill.clone()),
+                })).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "history": state.history.iter().take(20).map(|r| json!({
+                "id": r.id,
+                "key": r.app_key(),
+                "summary": r.summary,
+                "mode": r.mode.name(),
+                "how": r.how,
+            })).collect::<Vec<_>>(),
+            "history_loaded": state.history.len(),
+            "history_more": state.history_more,
+        })
     }
 
     /// The output whose card shows pop-ups: the focused one.
@@ -476,33 +857,90 @@ impl Oppas {
         self.popup_output().filter(|o| self.menu_visible(o))
     }
 
-    /// The pop-ups as drawn on a card `width` wide, and how many more wait.
-    pub fn popup_views(&mut self, width: f64) -> (Vec<PopupView>, usize) {
+    /// Folded pop-ups stay away on `output`: its island is icons-only (or hidden) and not
+    /// hovered open, so their icons stand for them.
+    pub(crate) fn fold_here(&self, output: &Output) -> bool {
+        self.rail_mode(output) != crate::config::RailMode::Full && !self.rail_peeking(output)
+    }
+
+    /// The notifications staying on screen, newest first, as the icons-only island shows them.
+    pub fn stationary_icons(&self) -> Vec<super::menubar::StationaryView> {
+        let state = &self.services_state.notifications;
+        state
+            .list
+            .iter()
+            .filter(|n| n.mode == NotifyMode::Stationary)
+            .map(|n| super::menubar::StationaryView {
+                id: n.id,
+                image: n.image_src(self.notify_popups.images.contains_key(&n.id)),
+                initial: n.app_title().chars().next().map(|c| c.to_ascii_uppercase()),
+                critical: n.urgency == Urgency::Critical,
+            })
+            .collect()
+    }
+
+    /// The pop-ups by app, newest first, as `cards` takes them (without the folded ones, `fold`).
+    fn popup_stacks(&self, fold: bool) -> Vec<Stack> {
+        let list = &self.services_state.notifications.list;
+        let keyed: Vec<(u32, String)> = self
+            .notify_popups
+            .list
+            .iter()
+            .filter(|p| !(fold && p.folded))
+            .filter_map(|p| list.iter().find(|n| n.id == p.id).map(|n| (p.id, n.app_key())))
+            .collect();
+        stacks(&keyed)
+    }
+
+    /// The pop-ups as drawn on a card `width` wide (a card per app; the folded ones left out,
+    /// `fold`), and how many more wait.
+    pub fn popup_views(&mut self, width: f64, fold: bool) -> (Vec<PopupView>, usize) {
         let max = self.config.notifications.max_popups.max(1);
+        let (plans, waiting, _) = cards(&self.popup_stacks(fold), max, self.notify_popups.expanded.as_deref());
         let fonts = Fonts::new(&self.config.ui);
         let mut measure = self.notify_popups.measure.take().unwrap_or_else(PangoMeasure::new);
         let now = chrono::Local::now();
+        let config = &self.config;
         let list = &self.services_state.notifications.list;
         let mut views = Vec::new();
-        for popup in self.notify_popups.list.iter().take(max) {
-            let Some(n) = list.iter().find(|n| n.id == popup.id) else { continue };
-            let actions: Vec<(String, String)> = n.buttons().cloned().collect();
-            let (height, lines) = popup_height(&mut measure, &fonts, width, &n.summary, &n.body, !actions.is_empty());
+        for plan in plans {
+            let Some(n) = list.iter().find(|n| n.id == plan.id) else { continue };
+            let actions: Vec<PopupAction> = n
+                .buttons()
+                .map(|(key, label)| PopupAction { key: key.clone(), label: label.clone(), color: n.action_colors.get(key).cloned() })
+                .collect();
+            // The buttons wrap onto more rows where they don't fit in one.
+            let app_font = popup_fonts(&fonts).0;
+            let widths: Vec<f64> = actions.iter().map(|a| measure.text(&app_font, &a.label, Some(120.0), false).0 + 20.0).collect();
+            let rows = action_rows(&widths, text_width(width)).len();
+            let extras = Extras { actions: rows, more: plan.more > 0, progress: n.value.is_some() };
+            let (height, lines) = popup_height(&mut measure, &fonts, width, &n.summary, &n.body, extras);
+            let chooser = (self.notify_popups.chooser == Some(n.id))
+                .then(|| crate::config::notify::app_mode(&config.compiled.notify_rules, &config.notifications.app, n));
+            let height = if chooser.is_some() { height.max(CHOOSER_H) } else { height };
             views.push(PopupView {
                 id: n.id,
-                app: if n.app_name.is_empty() { "Notification".into() } else { n.app_name.clone() },
+                key: n.app_key(),
+                app: n.app_title().to_string(),
+                origin: n.origin.clone(),
                 age: age_label(n.received, now),
                 summary: n.summary.clone(),
                 body: n.body.clone(),
-                image: image_src(n, self.notify_popups.images.contains_key(&n.id)),
+                image: n.image_src(self.notify_popups.images.contains_key(&n.id)),
+                glyph: n.plugin.as_deref().and_then(|p| self.oppmenu.plugin_glyph(p)),
                 actions,
                 critical: n.urgency == Urgency::Critical,
+                stationary: n.mode == NotifyMode::Stationary,
+                progress: n.value,
+                more: plan.more,
+                expanded: plan.expanded,
+                chooser,
                 height: height as u32,
                 body_lines: lines as u8,
             });
         }
         self.notify_popups.measure = Some(measure);
-        (views, self.notify_popups.list.len().saturating_sub(max))
+        (views, waiting)
     }
 
     /// The pop-up area's height for `views` (and a "+N more" line).
@@ -536,7 +974,8 @@ impl Oppas {
         if self.popups_showing().is_none() {
             return (Vec::new(), 0);
         }
-        self.popup_views(rect.size.w)
+        let fold = self.fold_here(output);
+        self.popup_views(rect.size.w, fold)
     }
 
     /// Starts and stops the pop-ups' clocks (they run while shown and not under the pointer),
@@ -545,12 +984,16 @@ impl Oppas {
         let now = Instant::now();
         let list = &self.services_state.notifications.list;
         // Gone from the list, or waited too long to be seen: the page has them.
-        self.notify_popups.list.retain(|p| list.iter().any(|n| n.id == p.id) && (p.until.is_some() || now.duration_since(p.since) < STALE));
+        self.notify_popups.list.retain(|p| list.iter().any(|n| n.id == p.id) && !stale(p, now));
         let showing = self.popups_showing();
         let paused = showing.as_ref().is_some_and(|o| self.oppmenu.hover.as_ref().is_some_and(|h| h.output == o.name()));
         let max = self.config.notifications.max_popups.max(1);
-        for (i, popup) in self.notify_popups.list.iter_mut().enumerate() {
-            let runs = showing.is_some() && !paused && i < max;
+        let fold = showing.as_ref().is_some_and(|o| self.fold_here(o));
+        let (_, _, shown) = cards(&self.popup_stacks(fold), max, self.notify_popups.expanded.as_deref());
+        for popup in self.notify_popups.list.iter_mut() {
+            let on_screen = showing.is_some() && shown.contains(&popup.id);
+            popup.shown |= on_screen;
+            let runs = on_screen && !paused;
             match (runs, popup.until) {
                 (true, None) => popup.until = popup.left.map(|left| now + left),
                 (false, Some(until)) => {
@@ -565,7 +1008,7 @@ impl Oppas {
         let target = match &showing {
             Some(output) => {
                 let width = self.menu_rect_full(output).map_or(0.0, |r| r.size.w);
-                let (views, more) = self.popup_views(width);
+                let (views, more) = self.popup_views(width, fold);
                 Self::popup_area(&views, more)
             }
             None => 0.0,
@@ -607,15 +1050,22 @@ impl Oppas {
         }
     }
 
-    /// Pop-ups whose clock ran out go (transient notifications altogether).
+    /// Pop-ups whose clock ran out go, and their notifications as `then` says.
     fn expire_popups(&mut self) {
         let now = Instant::now();
-        let expired: Vec<u32> = self.notify_popups.list.iter().filter(|p| p.until.is_some_and(|until| until <= now)).map(|p| p.id).collect();
-        self.notify_popups.list.retain(|p| !expired.contains(&p.id));
+        let expired: Vec<(u32, Expiry)> =
+            self.notify_popups.list.iter().filter(|p| p.until.is_some_and(|until| until <= now)).map(|p| (p.id, p.then)).collect();
+        // A stationary one folds into its icon: it stays, without a clock.
+        for popup in self.notify_popups.list.iter_mut().filter(|p| expired.iter().any(|(id, then)| *id == p.id && *then == Expiry::Fold)) {
+            popup.folded = true;
+            popup.until = None;
+            popup.left = None;
+        }
+        self.notify_popups.list.retain(|p| !expired.iter().any(|(id, then)| *id == p.id && *then != Expiry::Fold));
         tracing::debug!("notifications: pop-ups {expired:?} done");
-        for id in expired {
-            if self.services_state.notifications.list.iter().any(|n| n.id == id && n.transient) {
-                self.close_notification(id, 1);
+        for (id, then) in expired {
+            if let Expiry::Retire(how) = then {
+                self.retire(id, how);
             }
         }
         self.refresh_menu();
@@ -626,29 +1076,111 @@ impl Oppas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_buttons_wrap() {
+        assert!(action_rows(&[], 200.0).is_empty());
+        assert_eq!(action_rows(&[60.0, 60.0, 60.0], 200.0), vec![vec![0, 1, 2]]);
+        assert_eq!(action_rows(&[60.0, 60.0, 80.0, 50.0], 200.0), vec![vec![0, 1], vec![2, 3]]);
+        // Too wide for any row: alone on its own.
+        assert_eq!(action_rows(&[50.0, 300.0, 50.0], 200.0), vec![vec![0], vec![1], vec![2]]);
+        assert_eq!(actions_height(0), 0.0);
+        assert_eq!(actions_height(2), 2.0 * ACTIONS_H + ACTION_GAP);
+    }
     use crate::ui::node::text::FixedMeasure;
 
     #[test]
     fn popups_grow_with_their_text() {
         let fonts = Fonts::new(&crate::config::UiConfig::default());
         let mut measure = FixedMeasure;
-        let (bare, lines) = popup_height(&mut measure, &fonts, 320.0, "Hi", "", false);
+        let none = Extras::default();
+        let (bare, lines) = popup_height(&mut measure, &fonts, 320.0, "Hi", "", none);
         assert_eq!((bare, lines), (PAD + ICON + PAD, 0), "the icon sets the height");
-        let (long, lines) = popup_height(&mut measure, &fonts, 320.0, "Hi", &"word ".repeat(80), false);
+        let body = "word ".repeat(80);
+        let (long, lines) = popup_height(&mut measure, &fonts, 320.0, "Hi", &body, none);
         assert_eq!(lines, BODY_LINES, "long bodies stop at two lines");
-        let (with_actions, _) = popup_height(&mut measure, &fonts, 320.0, "Hi", &"word ".repeat(80), true);
+        let (with_actions, _) = popup_height(&mut measure, &fonts, 320.0, "Hi", &body, Extras { actions: 1, ..none });
+        let (two_rows, _) = popup_height(&mut measure, &fonts, 320.0, "Hi", &body, Extras { actions: 2, ..none });
+        assert_eq!(two_rows - with_actions, ACTIONS_H + ACTION_GAP);
         assert_eq!(with_actions, long + 8.0 + ACTIONS_H);
+        let (stacked, _) = popup_height(&mut measure, &fonts, 320.0, "Hi", &body, Extras { more: true, progress: true, ..none });
+        assert_eq!(stacked, long + MORE_IN_H + PROGRESS_H);
     }
 
     #[test]
-    fn pictures_come_from_the_best_source() {
-        let n = Notification { id: 4, app_icon: "file:///tmp/a.png".into(), ..Default::default() };
-        assert_eq!(image_src(&n, true).as_deref(), Some("notif:4"));
-        assert_eq!(image_src(&n, false).as_deref(), Some("file:/tmp/a.png"));
-        let n = Notification { app_icon: "firefox".into(), image: Some(NotifyImage::Path("/x/y.jpg".into())), ..Default::default() };
-        assert_eq!(image_src(&n, false).as_deref(), Some("file:/x/y.jpg"));
-        let n = Notification { desktop_entry: Some("chromium".into()), ..Default::default() };
-        assert_eq!(image_src(&n, false).as_deref(), Some("icon:chromium"));
+    fn stacks_follow_each_apps_newest() {
+        let keyed: Vec<(u32, String)> = [(9, "chat"), (8, "mail"), (7, "chat"), (6, "cal"), (5, "chat")].iter().map(|(i, k)| (*i, k.to_string())).collect();
+        let stacks = stacks(&keyed);
+        let shape: Vec<(&str, &[u32])> = stacks.iter().map(|s| (s.key.as_str(), s.ids.as_slice())).collect();
+        assert_eq!(shape, [("chat", &[9, 7, 5][..]), ("mail", &[8][..]), ("cal", &[6][..])]);
+    }
+
+    #[test]
+    fn cards_respect_the_limit_and_open_out() {
+        let stack = |key: &str, ids: &[u32]| Stack { key: key.into(), ids: ids.to_vec() };
+        let all = [stack("chat", &[9, 7, 5, 4, 3, 2]), stack("mail", &[8]), stack("cal", &[6, 1])];
+        let (plans, waiting, shown) = cards(&all, 2, None);
+        assert_eq!(plans, [CardPlan { id: 9, more: 5, expanded: false }, CardPlan { id: 8, more: 0, expanded: false }]);
+        assert_eq!((waiting, shown), (2, vec![9, 7, 5, 4, 3, 2, 8]), "the third app waits; a stack's clocks run together");
+        let (plans, _, _) = cards(&all, 2, Some("chat"));
+        let ids: Vec<(u32, usize)> = plans.iter().map(|p| (p.id, p.more)).collect();
+        assert_eq!(ids, [(9, 0), (7, 0), (5, 0), (4, 2), (8, 0)], "four of its own, then the rest on the last");
+        assert!(plans[..4].iter().all(|p| p.expanded) && !plans[4].expanded);
+    }
+
+    #[test]
+    fn focus_reads_normal_ones_of_that_app() {
+        let n = |id: u32, app: &str, mode: NotifyMode| Notification { id, app_name: app.into(), mode, ..Default::default() };
+        let list = [n(1, "Slack", NotifyMode::Normal), n(2, "Mail", NotifyMode::Normal), n(3, "Slack", NotifyMode::Stationary), n(4, "slack", NotifyMode::Temporary), n(5, "Slack", NotifyMode::Normal)];
+        assert_eq!(read_by(&list, "com.slack.Slack"), [1, 5]);
+        assert_eq!(read_by(&list, "firefox"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn arrival_by_mode_dnd_and_urgency() {
+        use NotifyMode::*;
+        assert_eq!(on_arrival(Mute, false, false), Arrival::Retire(ReadHow::Muted));
+        assert_eq!(on_arrival(Mute, false, true), Arrival::Retire(ReadHow::Muted), "a rule muting critical ones is obeyed");
+        assert_eq!(on_arrival(Normal, false, false), Arrival::Pop);
+        assert_eq!(on_arrival(Normal, true, false), Arrival::Hold, "not disturbing: waits under the bell");
+        assert_eq!(on_arrival(Temporary, true, false), Arrival::Retire(ReadHow::Expired));
+        assert_eq!(on_arrival(Stationary, true, false), Arrival::Hold, "pops up when it ends");
+        assert_eq!(on_arrival(Stationary, true, true), Arrival::Pop, "critical ones always");
+    }
+
+    #[test]
+    fn timeouts_by_mode() {
+        let config = crate::config::NotificationsConfig::default();
+        let n = |mode: NotifyMode, ms: i32, urgency: Urgency| Notification { mode, expire_timeout: ms, urgency, ..Default::default() };
+        assert_eq!(popup_timeout(&config, &n(NotifyMode::Stationary, 5000, Urgency::Normal)), Some(Duration::from_secs(5)), "then it folds");
+        assert_eq!(popup_timeout(&config, &n(NotifyMode::Stationary, -1, Urgency::Critical)), None, "critical ones never fold");
+        assert_eq!(popup_timeout(&config, &n(NotifyMode::Normal, -1, Urgency::Normal)), Some(Duration::from_secs(6)));
+        assert_eq!(popup_timeout(&config, &n(NotifyMode::Normal, 2000, Urgency::Normal)), Some(Duration::from_secs(2)));
+        assert_eq!(popup_timeout(&config, &n(NotifyMode::Temporary, 0, Urgency::Normal)), Some(Duration::from_secs(6)), "a rule's choice over the hint");
+        assert_eq!(popup_timeout(&config, &n(NotifyMode::Normal, -1, Urgency::Low)), Some(Duration::from_secs_f64(3.6)));
+    }
+
+    #[test]
+    fn what_a_popups_end_does() {
+        let normal = Notification { mode: NotifyMode::Normal, ..Default::default() };
+        assert_eq!(expiry(&normal, false), Expiry::Hide, "waits under the bell");
+        assert_eq!(expiry(&normal, true), Expiry::Retire(ReadHow::Focused), "its app was in front");
+        assert_eq!(expiry(&Notification { transient: true, ..normal.clone() }, false), Expiry::Retire(ReadHow::Expired));
+        assert_eq!(expiry(&Notification { mode: NotifyMode::Stationary, ..normal.clone() }, true), Expiry::Fold);
+        assert_eq!(expiry(&Notification { mode: NotifyMode::Stationary, urgency: Urgency::Critical, ..normal.clone() }, false), Expiry::Hide);
+        assert_eq!(expiry(&Notification { mode: NotifyMode::Temporary, ..normal }, false), Expiry::Retire(ReadHow::Expired));
+    }
+
+    #[test]
+    fn only_unseen_popups_go_stale() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(STALE + Duration::from_secs(1)).unwrap();
+        let popup = |left: Option<Duration>, shown: bool| Popup { id: 1, until: None, left, since: long_ago, shown, then: Expiry::Hide, folded: false };
+        assert!(stale(&popup(Some(Duration::from_secs(6)), false), now), "never seen, waited too long");
+        assert!(!stale(&popup(Some(Duration::from_secs(6)), true), now), "seen once (hovered since): stays");
+        assert!(!stale(&popup(None, false), now), "until dismissed: never stale");
+        assert!(!stale(&Popup { then: Expiry::Fold, ..popup(Some(Duration::from_secs(6)), false) }, now), "stationary: never stale either");
+        assert!(!stale(&Popup { since: now, ..popup(Some(Duration::from_secs(6)), false) }, now));
     }
 
     #[test]

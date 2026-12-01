@@ -272,6 +272,8 @@ impl Plugin for Power {
             enabled: true,
             countdown: None,
             submit: None,
+            color: None,
+            text_color: None,
         });
 
         let t = cx.config.idle_timeouts();

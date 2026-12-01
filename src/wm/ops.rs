@@ -35,6 +35,11 @@ pub enum FocusTarget {
     Layer(WlrLayerSurface),
 }
 
+/// The number a workspace numbered `n` moves to, one place on (`next`) or back; none before 1.
+fn swapped_number(n: u32, next: bool) -> Option<u32> {
+    if next { n.checked_add(1) } else { n.checked_sub(1).filter(|&m| m >= 1) }
+}
+
 impl Oppas {
     // ---------------------------------------------------------------- lookups
 
@@ -259,13 +264,37 @@ impl Oppas {
             stage: Rectangle::default(),
             tiling_area: Rectangle::default(),
         });
+        self.sort_workspaces();
+        id
+    }
+
+    /// Regular workspaces by number, then the special ones by name.
+    fn sort_workspaces(&mut self) {
         self.workspaces.sort_by(|a, b| match (&a.kind, &b.kind) {
             (WorkspaceKind::Regular(x), WorkspaceKind::Regular(y)) => x.cmp(y),
             (WorkspaceKind::Regular(_), WorkspaceKind::Special(_)) => std::cmp::Ordering::Less,
             (WorkspaceKind::Special(_), WorkspaceKind::Regular(_)) => std::cmp::Ordering::Greater,
             (WorkspaceKind::Special(x), WorkspaceKind::Special(y)) => x.cmp(y),
         });
-        id
+    }
+
+    /// Moves the active output's workspace one place on (`next`) or back: it takes the next
+    /// number, and the workspace that had it (if any) takes its old one. Its windows and boards
+    /// stay; only where it sits among the others changes.
+    pub fn workspace_move(&mut self, next: bool) {
+        let Some(output) = self.active_output() else { return };
+        let Some(ws) = self.output_state(&output).map(|o| o.workspace) else { return };
+        let Some(WorkspaceKind::Regular(n)) = self.workspace(ws).map(|w| w.kind.clone()) else { return };
+        let Some(target) = swapped_number(n, next) else { return };
+        if let Some(other) = self.workspaces.iter_mut().find(|w| w.kind == WorkspaceKind::Regular(target)) {
+            other.kind = WorkspaceKind::Regular(n);
+        }
+        if let Some(w) = self.workspace_mut(ws) {
+            w.kind = WorkspaceKind::Regular(target);
+        }
+        self.sort_workspaces();
+        self.refresh_menu();
+        self.queue_redraw_all();
     }
 
     pub fn regular_workspace(&mut self, index: u32) -> WorkspaceId {
@@ -375,6 +404,18 @@ impl Oppas {
             None => FocusTarget::None,
         };
         self.refresh_focus();
+    }
+
+    /// Takes the special workspace shown on `output` (if any) off it, without moving the focus.
+    pub fn hide_special(&mut self, output: &Output) {
+        let Some(ws) = self.output_state(output).and_then(|o| o.special) else { return };
+        if let Some(os) = self.output_state_mut(output) {
+            os.special = None;
+        }
+        self.animations.special_toggled(output, ws, false);
+        self.carry_pinned(output);
+        self.cleanup_workspaces();
+        self.queue_redraw(output);
     }
 
     pub fn toggle_special(&mut self, name: &str) {
@@ -697,6 +738,8 @@ impl Oppas {
         let ws = self.windows[idx].workspace;
         self.animations.window_closed(id, &self.windows[idx]);
         self.detach_from_workspace(id, ws);
+        self.interactions.retain(|w| *w != id);
+        self.overlay_forget_window(id);
         let mapped = self.windows.remove(idx);
         self.arrange_workspace(ws);
         if let Some(output) = self.showing_output(ws) {
@@ -1025,7 +1068,19 @@ impl Oppas {
 
     /// Height kept free above the strip column: oppmenu's card, level with the windows' tops (the
     /// slots keep `strip_margin` from it).
-    pub fn strip_top_reserved(&self, _output: &Output) -> f64 {
+    pub fn strip_top_reserved(&self, output: &Output) -> f64 {
+        if !self.config.menu.enabled {
+            return 0.0;
+        }
+        // The icons-only island grows for the bell and the notifications staying on screen.
+        match self.rail_mode(output) {
+            crate::config::RailMode::Compact => self.compact_island_height(output),
+            _ => self.config.menu.height,
+        }
+    }
+
+    /// The same for the full rail (as it peeks out over the canvas).
+    pub fn full_top_reserved(&self) -> f64 {
         let menu = &self.config.menu;
         if menu.enabled { menu.height } else { 0.0 }
     }
@@ -1331,6 +1386,11 @@ impl Oppas {
                 }
             }
         }
+        // Alt+Tab's and Super+Tab's overlay has the keyboard: no app sees the keys (or the
+        // modifiers coming and going) until it closes.
+        if self.overlay_open() {
+            return None;
+        }
         match &self.focus {
             FocusTarget::Layer(layer) if layer.alive() => {
                 let interactive = with_states(layer.wl_surface(), |states| {
@@ -1377,12 +1437,14 @@ impl Oppas {
         {
             self.focus = FocusTarget::Window(id);
         }
-        // Its board remembers it, to give the focus back when the next one goes.
+        // Its board remembers it, however it got the focus: to give it back when the board comes
+        // up again, and to the one before when it goes.
         if let FocusTarget::Window(id) = self.focus
             && let Some(ws) = self.window(id).map(|w| w.workspace)
             && let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id))
         {
             set.note_focus(id);
+            set.focus = Some(id);
         }
 
         let desired = self.desired_focus();
@@ -1420,6 +1482,12 @@ impl Oppas {
             return;
         }
         self.followed_focus = focused;
+        if !by_pointer {
+            // Moved with the keys (a board or workspace brought up, a tile walked to): the window
+            // under the pointer counts as entered, so focus follows the mouse only once it goes
+            // into another.
+            self.hover_window = self.hover_target(self.pointer_location());
+        }
         if !self.config.general.mouse_follows_focus || by_pointer || self.is_locked() {
             return;
         }
@@ -1429,6 +1497,7 @@ impl Oppas {
         let Some(rect) = focused.and_then(|id| self.placement(id)).map(|p| p.rect) else { return };
         if !rect.contains(self.pointer_location()) {
             self.pending_warp = Some(rect.loc + rect.size.downscale(2.0).to_point());
+            self.hover_window = focused;
         }
     }
 }
@@ -1516,6 +1585,13 @@ pub fn window_surface_under(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspaces_swap_numbers() {
+        assert_eq!(swapped_number(3, true), Some(4));
+        assert_eq!(swapped_number(3, false), Some(2));
+        assert_eq!(swapped_number(1, false), None, "nothing before the first");
+    }
 
     #[test]
     fn picture_in_picture_titles() {

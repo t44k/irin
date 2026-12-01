@@ -1,95 +1,85 @@
 # oppas plugins
 
-Every hub page and menu island widget (oppmenu) comes from a plugin. The built-in ones (home,
-power, Wi-Fi, Bluetooth, media, weather, settings, …) are part of oppas; external ones are
-programs you write in any language. They talk to oppas with **JSON lines**: one JSON object
-per line, on the plugin's stdin and stdout. stderr goes to oppas's log.
+Every hub page and menu island widget comes from a plugin. The built-in ones (home, power,
+Wi-Fi, Bluetooth, media, weather, notifications, settings…) are part of oppas. **External
+plugins** are programs that add their own: widgets in the menu island, toolbar buttons, a page
+in the hub, a tile on its home page, and notifications (with buttons in colours of their own,
+progress bars, timers that count down in place).
 
-A plugin runs as its own process, started with the session and stopped with it. If it exits,
-oppas starts it again after 1 s, 2 s, 4 s… (up to a minute). It can't freeze or crash the
-compositor.
+Writing one? See [plugin-development.md](plugin-development.md), the complete guide.
 
-## Enabling one
+## Installing one
+
+A plugin is a folder with a `plugin.toml` in it. Put the folder (or a link to it) in the
+plugins folder, `~/.local/share/oppas/plugins` (`$XDG_DATA_HOME/oppas/plugins`):
+
+```sh
+mkdir -p ~/.local/share/oppas/plugins
+cp -r ~/Downloads/some-plugin ~/.local/share/oppas/plugins/
+# or, to follow a checkout:
+ln -s ~/code/oppas/examples/plugins/fans ~/.local/share/oppas/plugins/fans
+```
+
+The folder's name is the plugin's id.
+
+Then open the hub's **Settings** (Mod+Z): **Plugins** lists every plugin found. A new one is
+**off**: nothing dropped into the folder runs until you switch it on. Its switch writes its
+table into `config.toml`:
 
 ```toml
 [plugins.fans]
-exec = "~/code/oppas/examples/plugins/fan-speed"
-# enabled = false        # keep it configured but stopped
-units = "krpm"           # anything else is passed to the plugin as its settings
+enabled = true          # false: installed but stopped
+units = "krpm"          # anything else is the plugin's own settings
 ```
 
-The table name (`fans`) is the plugin's id. Its widgets are named `<id>:<widget>` in the
-`[menu]` lanes, e.g. `top = ["workspace", "fans:rpm"]`, or pick them in Settings.
+Once it runs, its widgets appear in Settings' **Menu island** rows (named `<plugin>:<widget>`
+in `[menu]`, e.g. `top = ["workspace", "fans:rpm"]`), its toolbar buttons in the **Toolbar**
+rows, and its page as a tab in the hub. **Open folder** under Plugins opens the plugins folder.
 
-The program runs through `/bin/sh -c "exec …"` with the session environment
-(`WAYLAND_DISPLAY`, `OPPAS_SOCKET`, so it can call `oppas msg …` itself) and
-`OPPAS_PLUGIN=<id>`.
+To uninstall one, delete its folder (its `[plugins.<id>]` table can stay, or go too).
 
-## From the plugin
+## Its settings
 
-| Message | Meaning |
-|---|---|
-| `{"type":"hello","api":1,"title":"Fans","glyph":"󰈐","widgets":[{"id":"rpm","title":"Fan speed"}],"page":true}` | Who it is: send this first. `page` gives it a tab in the hub. |
-| `{"type":"widget","id":"rpm","view":{"glyph":"󰈐","text":"2.1k","progress":40,"color":"error","bar":"primary","boxed":false,"reserve":"8.8k"}}` | A widget's look (all fields optional). `reserve` is the widest text you expect: its width is kept so other widgets don't shift (numbers are also kept at their widest seen width). `"view":null` hides it. |
-| `{"type":"tool","id":"boost","view":{"glyph":"󰓅","active":true,"badge":"2"}}` | A toolbar button's look: lit when `active`, with a small `badge`. `"view":null` hides it. Declare buttons in `hello` as `"tools":[{"id":"boost","title":"Boost","glyph":"󰓅"}]`; they're named `<id>:<tool>` in `[menu] toolbar`. |
-| `{"type":"flash","id":"rpm"}` | Shows the widget across the row under the clock for a moment. |
-| `{"type":"page","node":{…}}` | Its page, as a node tree (below); `null` clears it. |
-| `{"type":"tile","node":{…}}` | A tile for the home page (usually a `tile` node). |
-| `{"type":"log","level":"info","message":"…"}` | Into oppas's log (`info`, `warn`, `error`). |
+What a plugin can be told is up to the plugin (see its own documentation): any keys in its
+`[plugins.<id>]` table besides `enabled` (and `exec`) are handed to it, over the defaults its
+`plugin.toml` gives, and again whenever `config.toml` is saved.
 
-Colors are theme role names (`primary`, `on_surface`, `tertiary`, `error`, …), optionally with
-an alpha (`on_surface/0.5`), or `#rrggbb`.
+## Its notifications
 
-## To the plugin
+A plugin's notifications are like any app's: the gear on one picks how its notifications show
+(muted, for a moment, under the bell, or until dismissed), and `[[notifications.app]]` entries
+and `[[notifications.rule]]` rules match it by its id:
 
-| Message | When |
-|---|---|
-| `{"type":"init","api":1,"id":"fans","settings":{…},"theme":{"mode":"dark","colors":{"primary":"#ffb4ab",…}}}` | Right after start. |
-| `{"type":"settings","settings":{…}}` | Its `[plugins.<id>]` table changed. |
-| `{"type":"theme","theme":{…}}` | The palette changed (a new wallpaper). |
-| `{"type":"visible","page":true}` | Its page was shown (or hidden): a good time to start or stop work. |
-| `{"type":"event","id":"units","event":{"kind":"select","index":1}}` | Something happened on its page. |
-| `{"type":"ipc","args":["…"]}` | `oppas msg plugin <id> …` was run. |
-| `{"type":"event","id":"tool:boost","event":{"kind":"click","button":272}}` | One of its toolbar buttons was clicked (272 left, 273 right, 274 middle). |
-| `{"type":"shutdown"}` | It's about to be stopped. |
+```toml
+[[notifications.app]]
+match = "fans"
+mode = "temporary"
+```
 
-Event kinds: `click`, `toggle` (`value`), `select` (`index`), `slide` (`value` 0..1, `done`),
-`step` (`delta` ±1), `item` (`key`, with the list's id as `id`), `submit` (`text`).
+## Running one without the folder
 
-## Nodes
+A table with its own `exec` runs a program straight from the config, wherever it is:
 
-A tree of objects tagged by `"type"`. Interactive nodes have an `id`, which comes back in
-events.
+```toml
+[plugins.fans]
+exec = "~/code/oppas/examples/plugins/fans/fan-speed"
+```
 
-| Type | Fields |
-|---|---|
-| `column`, `row` | `children`, `gap`, `align` (`start`, `center`, `end`) |
-| `grid` | `columns`, `children`, `gap` |
-| `card` | `child`, `fill`, `padding` |
-| `scroll` | `id`, `max_height`, `child` |
-| `strip` | `id`, `cell` (each child's width), `children`, `gap`: one row scrolled sideways (a swipe, or the wheel over it) when they don't fit |
-| `label` | `text`, `style` (`body`, `title`, `dim`, `small`, `big`), `color`, `wrap` |
-| `glyph` | `glyph` (a Nerd Font icon), `size`, `color` |
-| `image` | `src` (`file:<path>`, `icon:<name>`, `url:<https…>`), `size`, `round` |
-| `button` | `id`, `label`, `glyph`, `variant` (`normal`, `primary`, `danger`, `ghost`), `vertical`, `enabled`, `submit` (an input id to submit) |
-| `tile` | `id`, `glyph`, `label`, `detail`, `active` |
-| `toggle` | `id`, `label`, `value`, `enabled` |
-| `segmented` | `id`, `options`, `selected` |
-| `slider` | `id`, `value` (0..1), `glyph`, `label` |
-| `stepper` | `id`, `label`, `value` |
-| `progress` | `value` (0..1), `color` |
-| `list` | `id`, `items`: `key`, `title`, `subtitle`, `glyph`, `trailing`, `active`, `expanded` (a node shown under the row) |
-| `input` | `id`, `placeholder`, `secret` |
-| `separator`, `spacer` | `spacer` takes `size`; without one it fills a row |
+An `exec` there also wins over an installed plugin of the same id.
 
-Unknown types render as nothing, so newer plugins degrade gracefully.
+## When one doesn't work
 
-## Limits
+- **Settings → Plugins** says what each plugin is doing; for one that isn't running, why (how
+  it exited, and the last line it wrote), or what's wrong with its `plugin.toml`.
+- `oppas msg plugins` says the same as JSON.
+- Everything a plugin writes to its stderr is in oppas's log, as `plugin <id>: …`.
+- A plugin that exits is started again after 1 s, then 2, 4… up to a minute between tries. It
+  runs as its own process, so it can't freeze or crash the session.
 
-A line may be up to 256 KiB, a page up to 2,000 nodes and 32 levels deep; a plugin may send
-about 30 messages a second. Anything beyond that is dropped (and logged).
+## Examples
 
-## Example
-
-[`examples/plugins/fan-speed`](../examples/plugins/fan-speed) (Python, standard library only)
-shows the fan speed from hwmon in the menu island and lists the fans on its page.
+- [`examples/plugins/fans`](../examples/plugins/fans): the fastest fan's speed from hwmon in the
+  menu island, and every fan on its page.
+- [`examples/plugins/demo`](../examples/plugins/demo): everything a plugin can do: widgets, a
+  toolbar button, a page with every kind of node, and every kind of notification (try its
+  tea timer).

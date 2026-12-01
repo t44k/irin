@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::config::edit::{ConfigEdit, EditValue};
-use crate::oppmenu::plugin::{Cx, Effect, Plugin, PluginInfo, ToolEntry, ToolSpec, ToolView, WidgetEntry};
+use crate::oppmenu::plugin::{Cx, Effect, Plugin, PluginEntry, PluginInfo, PluginState, ToolEntry, ToolSpec, ToolView, WidgetEntry};
 use crate::theme::{SchemeKind, ThemeMode, ThemeSource};
 use crate::ui::node::{Align, Node, Num, TextStyle, UiEvent, Variant};
 
@@ -128,6 +128,57 @@ fn tool_rows(config: &Config, tools: &[ToolEntry]) -> Vec<Node> {
         .collect()
 }
 
+/// Switching external plugin `id` on or off: its `[plugins.<id>]` table says so (made when
+/// it isn't there yet).
+fn plugin_toggle(id: &str, on: bool) -> Effect {
+    Effect::EditConfig(vec![ConfigEdit::set(&["plugins", id, "enabled"], EditValue::Bool(on))])
+}
+
+/// An external plugin: its name, a switch, and what it's doing (or why it isn't).
+fn plugin_row(entry: &PluginEntry) -> Node {
+    let (detail, trouble) = match &entry.state {
+        PluginState::Off => (entry.description.clone().unwrap_or_else(|| "Off".into()), false),
+        PluginState::Starting => ("Starting…".into(), false),
+        PluginState::Running if entry.widgets.is_empty() => ("Running".into(), false),
+        PluginState::Running => (format!("Running · widgets: {}", entry.widgets.join(", ")), false),
+        PluginState::NotRunning { reason, error: Some(error) } => (format!("Not running ({reason}): {error}"), true),
+        PluginState::NotRunning { reason, error: None } => (format!("Not running: {reason}"), true),
+        PluginState::NotInstalled => ("Not installed: the config names it, but there's no folder for it and no `exec`".into(), true),
+        PluginState::Broken(err) => (format!("Can't be used: {err}"), true),
+    };
+    let usable = !matches!(entry.state, PluginState::Broken(_) | PluginState::NotInstalled);
+    // Its id beside its name, when that says more.
+    let source = match (entry.installed, entry.title == entry.id) {
+        (true, true) => String::new(),
+        (true, false) => entry.id.clone(),
+        (false, _) => format!("{} · from the config", entry.id),
+    };
+    Node::Column {
+        gap: Some(Num(2.0)),
+        align: Align::Default,
+        children: vec![
+            Node::row(vec![
+                Node::label(&entry.title),
+                Node::styled(source, TextStyle::Small),
+                Node::spacer(),
+                Node::Toggle { id: format!("plugin:{}", entry.id), label: None, value: entry.enabled && usable, enabled: usable },
+            ]),
+            Node::Label { text: detail, style: TextStyle::Small, color: trouble.then(|| "error".into()), wrap: true },
+        ],
+    }
+}
+
+/// The plugins folder, with `~` for the home folder.
+fn plugins_folder() -> (String, String) {
+    let path = crate::oppmenu::installed::plugins_dir().display().to_string();
+    let home = crate::paths::home().display().to_string();
+    let shown = match path.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => path.clone(),
+    };
+    (path, shown)
+}
+
 fn lane_edits(lanes: [Vec<String>; 3]) -> Effect {
     let [top, bottom, temporary] = lanes;
     Effect::EditConfig(vec![
@@ -156,7 +207,7 @@ impl Settings {
 }
 
 fn icon_button(id: String, glyph: &str, enabled: bool) -> Node {
-    Node::Button { id, label: None, glyph: Some(glyph.into()), variant: Variant::Ghost, vertical: false, enabled, countdown: None, submit: None }
+    Node::Button { id, label: None, glyph: Some(glyph.into()), variant: Variant::Ghost, vertical: false, enabled, countdown: None, submit: None, color: None, text_color: None }
 }
 
 fn widget_row(config: &Config, widget: &WidgetEntry) -> Node {
@@ -244,6 +295,24 @@ impl Plugin for Settings {
         ];
         toolbar.extend(tool_rows(config, cx.tools));
 
+        let (_, folder) = plugins_folder();
+        let mut plugins = vec![
+            Node::styled("Plugins", TextStyle::Title),
+            Node::Label {
+                text: format!(
+                    "Programs that add widgets, toolbar buttons, pages and notifications. Put a plugin's folder in {folder} and switch it on here."
+                ),
+                style: TextStyle::Small,
+                color: None,
+                wrap: true,
+            },
+        ];
+        if cx.plugins.is_empty() {
+            plugins.push(Node::styled("None installed yet.", TextStyle::Dim));
+        }
+        plugins.extend(cx.plugins.iter().map(plugin_row));
+        plugins.push(Node::row(vec![Node::spacer(), Node::button("plugins-folder", "Open folder")]));
+
         let theme = &config.theme;
         let source = SOURCES.iter().position(|(s, _, _)| *s == theme.source).unwrap_or(0);
         let mode = THEME_MODES.iter().position(|(m, _, _)| *m == theme.mode).unwrap_or(0);
@@ -272,7 +341,26 @@ impl Plugin for Settings {
                 Node::Separator,
                 Node::Column { gap: Some(Num(6.0)), align: Align::Default, children: toolbar },
                 Node::Separator,
+                Node::Column { gap: Some(Num(8.0)), align: Align::Default, children: plugins },
+                Node::Separator,
                 Node::Column { gap: Some(Num(8.0)), align: Align::Default, children: colors },
+                Node::Separator,
+                Node::Row {
+                    gap: Some(Num(8.0)),
+                    align: Align::Center,
+                    children: vec![
+                        Node::Column {
+                            gap: Some(Num(2.0)),
+                            align: Align::Default,
+                            children: vec![
+                                Node::styled("Notifications", TextStyle::Title),
+                                Node::styled("Each app's mode, and filters by content", TextStyle::Small),
+                            ],
+                        },
+                        Node::spacer(),
+                        Node::button("notification-rules", "Rules…"),
+                    ],
+                },
             ],
         })
     }
@@ -281,6 +369,13 @@ impl Plugin for Settings {
         let config = cx.config;
         let set = |path: &[&str], value: EditValue| Effect::EditConfig(vec![ConfigEdit::set(path, value)]);
         match event {
+            UiEvent::Click { id } if id == "notification-rules" => out.push(Effect::OpenPageAt("notifications".into(), "rules".into())),
+            UiEvent::Click { id } if id == "plugins-folder" => {
+                let (path, _) = plugins_folder();
+                let quoted = format!("'{}'", path.replace('\'', r"'\''"));
+                out.push(Effect::Action(crate::config::Action::Spawn(format!("mkdir -p {quoted} && xdg-open {quoted}"))));
+            }
+            UiEvent::Toggle { id, value } if id.starts_with("plugin:") => out.push(plugin_toggle(&id["plugin:".len()..], value)),
             UiEvent::Select { id, index } => {
                 if let Some(widget) = id.strip_prefix("mode:") {
                     out.push(lane_edits(moved(config, widget, index)));
@@ -335,6 +430,38 @@ impl Plugin for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_switches_write_their_table() {
+        let Effect::EditConfig(edits) = plugin_toggle("fans", true) else { panic!() };
+        let text = crate::config::edit::apply("[plugins.weather]\nlocation = \"x\"\n", &edits).unwrap();
+        assert!(text.contains("[plugins.fans]\nenabled = true"), "{text}");
+        let Effect::EditConfig(edits) = plugin_toggle("fans", false) else { panic!() };
+        let text = crate::config::edit::apply(&text, &edits).unwrap();
+        assert!(text.contains("enabled = false") && !text.contains("enabled = true"), "{text}");
+        // And the config takes a table without `exec`.
+        assert!(crate::config::Config::parse(&text, None).is_ok());
+    }
+
+    #[test]
+    fn plugin_rows_say_what_is_wrong() {
+        let entry = |state| PluginEntry {
+            id: "fans".into(),
+            title: "Fans".into(),
+            description: Some("From hwmon".into()),
+            installed: true,
+            enabled: true,
+            widgets: vec!["Fan speed".into()],
+            glyph: None,
+            state,
+        };
+        let text = |node: &Node| format!("{node:?}");
+        assert!(text(&plugin_row(&entry(PluginState::Running))).contains("widgets: Fan speed"));
+        let failed = plugin_row(&entry(PluginState::NotRunning { reason: "exited (1)".into(), error: Some("no hwmon".into()) }));
+        assert!(text(&failed).contains("Not running (exited (1)): no hwmon"));
+        let broken = plugin_row(&entry(PluginState::Broken("bad manifest".into())));
+        assert!(text(&broken).contains("enabled: false"));
+    }
 
     #[test]
     fn widgets_move_between_lanes_and_reorder() {

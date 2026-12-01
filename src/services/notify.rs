@@ -5,8 +5,8 @@
 //! The name is never taken from another server (noctalia, mako, …) holding it: oppas queues
 //! for it and gets it when that one exits, or on `TakeOver` if that one allows replacement.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use futures_lite::{FutureExt, StreamExt};
 use smithay::reexports::calloop::channel;
@@ -24,13 +24,57 @@ const PATH: &str = "/org/freedesktop/Notifications";
 /// Pictures are kept this small (drawn at 40 px at most).
 const IMAGE_MAX: usize = 96;
 
+/// Why a notification went away, numbered as the spec does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseReason {
+    Expired = 1,
+    Dismissed = 2,
+    /// The app took it back (`CloseNotification`).
+    Closed = 3,
+    /// Anything else: another one with its tag took its place.
+    Undefined = 4,
+}
+
+/// The ids handed out and not closed yet. One book for every run of the server, so a restart
+/// neither hands out ids again nor forgets which are still open.
+#[derive(Debug, Default)]
+pub struct Ids {
+    next: u32,
+    open: HashSet<u32>,
+}
+
+impl Ids {
+    /// Fresh ids from `first` on (past the saved history's).
+    pub fn starting_at(first: u32) -> Ids {
+        Ids { next: first.max(1), open: HashSet::new() }
+    }
+
+    /// The id for a notification: `replaces` while that one is still open, else a fresh one.
+    pub fn assign(&mut self, replaces: u32) -> u32 {
+        if replaces != 0 && self.open.contains(&replaces) {
+            return replaces;
+        }
+        let id = self.next.max(1);
+        self.next = id.wrapping_add(1).max(1);
+        self.open.insert(id);
+        id
+    }
+
+    /// Closes `id`: whether it was open (only then does its app hear about it).
+    pub fn close(&mut self, id: u32) -> bool {
+        self.open.remove(&id)
+    }
+}
+
+pub type SharedIds = Arc<Mutex<Ids>>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotifyCmd {
     /// An action was picked ("default": the notification itself), with a token the app may use
     /// to bring its window up.
     Invoke { id: u32, action: String, token: Option<String> },
-    /// It went away: 1 expired, 2 dismissed, 3 closed by the app.
-    Closed { id: u32, reason: u32 },
+    /// It went away, for `reason`; the app hears it once.
+    Closed { id: u32, reason: CloseReason },
     /// An answer typed in place ("inline-reply").
     Reply { id: u32, text: Secret },
     /// Takes the name from the server holding it, if that one allows it.
@@ -183,6 +227,8 @@ fn parse(
         expire_timeout,
         image,
         desktop_entry: string("desktop-entry"),
+        display_name: string("x-kde-display-appname").map(|t| truncate(t, 64)),
+        origin: string("x-kde-origin-name").map(|t| truncate(t, 128)),
         category: string("category"),
         transient: flag("transient"),
         resident: flag("resident"),
@@ -194,11 +240,15 @@ fn parse(
         suppress_sound: flag("suppress-sound"),
         reply_placeholder: string("x-kde-reply-placeholder-text").map(|t| truncate(t, 80)),
         reply_submit: string("x-kde-reply-submit-button-text").map(|t| truncate(t, 24)),
+        mode: Default::default(),
+        plugin: None,
+        action_colors: Default::default(),
+        requested_mode: None,
     }
 }
 
 struct Server {
-    next_id: AtomicU32,
+    ids: SharedIds,
     events: channel::Sender<ServiceEvent>,
 }
 
@@ -220,15 +270,20 @@ impl Server {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let id = if replaces_id != 0 { replaces_id } else { self.next_id.fetch_add(1, Ordering::Relaxed).max(1) };
+        let id = self.ids.lock().map(|mut ids| ids.assign(replaces_id)).unwrap_or(replaces_id.max(1));
         let notification = parse(id, app_name, app_icon, summary, body, actions, &hints, expire_timeout);
         let _ = self.events.send(ServiceEvent::Notified(Box::new(notification)));
         id
     }
 
+    /// An app takes its notification back; one that's gone already gets an empty error, as the
+    /// spec says, and no second signal.
     async fn close_notification(&self, id: u32, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> zbus::fdo::Result<()> {
+        if !self.ids.lock().is_ok_and(|mut ids| ids.close(id)) {
+            return Err(zbus::fdo::Error::Failed(String::new()));
+        }
         let _ = self.events.send(ServiceEvent::NotificationGone(id));
-        Self::notification_closed(&emitter, id, 3).await?;
+        Self::notification_closed(&emitter, id, CloseReason::Closed as u32).await?;
         Ok(())
     }
 
@@ -275,12 +330,13 @@ pub async fn run(
     events: channel::Sender<ServiceEvent>,
     requests: async_channel::Receiver<NotifyCmd>,
     take_over: bool,
-    first_id: u32,
+    ids: SharedIds,
 ) -> anyhow::Result<()> {
     let server = session.object_server();
     let _ = server.remove::<Server, _>(PATH).await;
-    // Ids go on from the saved history's, so new notifications never take restored ones' ids.
-    server.at(PATH, Server { next_id: AtomicU32::new(first_id.max(1)), events: events.clone() }).await?;
+    // Ids go on from the saved history's (and from the last run's), so new notifications never
+    // take restored or live ones' ids.
+    server.at(PATH, Server { ids: ids.clone(), events: events.clone() }).await?;
     let iface = server.interface::<_, Server>(PATH).await?;
     let dbus = DBusProxy::new(&session).await?;
     let mut owners = dbus.receive_name_owner_changed_with_args(&[(0, NAME)]).await?;
@@ -314,7 +370,9 @@ pub async fn run(
                 let _ = Server::action_invoked(emitter, id, &action).await;
             }
             Next::Request(Some(NotifyCmd::Closed { id, reason })) => {
-                let _ = Server::notification_closed(iface.signal_emitter(), id, reason).await;
+                if ids.lock().is_ok_and(|mut ids| ids.close(id)) {
+                    let _ = Server::notification_closed(iface.signal_emitter(), id, reason as u32).await;
+                }
             }
             Next::Request(Some(NotifyCmd::Reply { id, text })) => {
                 let _ = Server::notification_replied(iface.signal_emitter(), id, text.expose()).await;
@@ -357,11 +415,27 @@ mod tests {
     }
 
     #[test]
+    fn ids_reuse_only_what_is_open() {
+        let mut ids = Ids::starting_at(5);
+        assert_eq!(ids.assign(0), 5);
+        assert_eq!(ids.assign(0), 6);
+        assert_eq!(ids.assign(5), 5, "an open one is replaced in place");
+        assert_eq!(ids.assign(4242), 7, "one never handed out gets a fresh id");
+        assert!(ids.close(5));
+        assert!(!ids.close(5), "closed once");
+        assert!(!ids.close(99), "never open");
+        assert_eq!(ids.assign(5), 8, "a closed one isn't taken back");
+        assert_eq!(Ids::starting_at(0).assign(0), 1, "ids start at 1");
+    }
+
+    #[test]
     fn notify_arguments_become_a_notification() {
         let hints: HashMap<String, OwnedValue> = [
             ("urgency".to_string(), OwnedValue::from(2u8)),
             ("desktop-entry".to_string(), OwnedValue::try_from(Value::from("firefox")).unwrap()),
             ("transient".to_string(), OwnedValue::from(true)),
+            ("x-kde-display-appname".to_string(), OwnedValue::try_from(Value::from("Firefox Nightly")).unwrap()),
+            ("x-kde-origin-name".to_string(), OwnedValue::try_from(Value::from("github.com")).unwrap()),
         ]
         .into_iter()
         .collect();
@@ -371,5 +445,13 @@ mod tests {
         assert_eq!(n.desktop_entry.as_deref(), Some("firefox"));
         assert_eq!(n.actions.len(), 2, "the odd one out is dropped");
         assert_eq!(n.buttons().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["reply"]);
+        assert_eq!((n.display_name.as_deref(), n.origin.as_deref()), (Some("Firefox Nightly"), Some("github.com")));
+        assert_eq!(n.app_title(), "Firefox Nightly");
+    }
+
+    #[test]
+    fn links_keep_their_text() {
+        // `body-hyperlinks` isn't offered, so a link shows as its text.
+        assert_eq!(plain("see <a href=\"https://example.com\">the page</a>"), "see the page");
     }
 }

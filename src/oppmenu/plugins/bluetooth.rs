@@ -26,13 +26,13 @@ fn device_glyph(icon: &str) -> &'static str {
 }
 
 fn button(id: String, label: &str, variant: Variant) -> Node {
-    Node::Button { id, label: Some(label.into()), glyph: None, variant, vertical: false, enabled: true, countdown: None, submit: None }
+    Node::Button { id, label: Some(label.into()), glyph: None, variant, vertical: false, enabled: true, countdown: None, submit: None, color: None, text_color: None }
 }
 
 fn disabled(node: Node) -> Node {
     match node {
-        Node::Button { id, label, glyph, variant, vertical, countdown, submit, .. } => {
-            Node::Button { id, label, glyph, variant, vertical, enabled: false, countdown, submit }
+        Node::Button { id, label, glyph, variant, vertical, countdown, submit, color, text_color, .. } => {
+            Node::Button { id, label, glyph, variant, vertical, enabled: false, countdown, submit, color, text_color }
         }
         other => other,
     }
@@ -57,6 +57,8 @@ fn request_card(request: &AgentRequest) -> Node {
         enabled: true,
         countdown: None,
         submit: submit.map(str::to_string),
+        color: None,
+        text_color: None,
     };
     let name = &request.name;
     let mut children = vec![Node::styled(format!("Pairing with {name}"), TextStyle::Title)];

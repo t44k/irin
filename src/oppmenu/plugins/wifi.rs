@@ -26,6 +26,8 @@ fn danger_button(id: String, label: &str) -> Node {
         enabled: true,
         countdown: None,
         submit: None,
+        color: None,
+        text_color: None,
     }
 }
 
@@ -67,6 +69,8 @@ impl Wifi {
                 enabled: true,
                 countdown: None,
                 submit,
+                color: None,
+                text_color: None,
             };
             let mut actions = vec![Node::spacer()];
             if let Some(uuid) = saved_uuid {
@@ -140,6 +144,8 @@ impl Wifi {
                 enabled: true,
                 countdown: None,
                 submit: None,
+                color: None,
+                text_color: None,
             }
         };
         children.push(Node::row(vec![Node::styled("Networks", TextStyle::Title), Node::spacer(), scan]));

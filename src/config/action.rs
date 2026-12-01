@@ -82,12 +82,23 @@ pub enum StageCmd {
 pub enum GroupCmd {
     /// Turn the focused tile into a group, or split a group into one tile per window.
     Toggle,
-    /// Take the focused window out of its group.
-    Pop,
+    /// Take the focused window out of its group (to that side of it).
+    Pop(Option<Direction>),
     Next,
     Prev,
     /// Move the focused window into the group of the neighbouring tile.
     Add(Direction),
+    /// `group <dir>`: out of its group to that side, or (not in one) into the neighbour's.
+    Side(Direction),
+}
+
+/// `expand <dir>|commit|cancel`: grows the focused tile's cover over its neighbours, a step at
+/// a time; letting go of the keys (or `commit`) applies it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpandCmd {
+    Dir(Direction),
+    Commit,
+    Cancel,
 }
 
 /// What `place …` does: chooses where the next window opens next to the focused tile.
@@ -137,6 +148,45 @@ pub enum Shortcut {
     Copy,
     Cut,
     Paste,
+}
+
+/// The Alt+Tab switcher: every window, the most recently used on the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitcherCmd {
+    /// Opens it on the window used before this one, or moves on to an older one.
+    Next,
+    /// Opens it on the oldest window, or moves back to a newer one.
+    Prev,
+    /// Goes to the selected window.
+    Commit,
+    Cancel,
+}
+
+/// The Super+Tab overview: a column of boards per workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverviewCmd {
+    /// Opens it, or moves to the next workspace's column.
+    Next,
+    /// Opens it, or moves to the previous workspace's column.
+    Prev,
+    /// The board above in the selected column.
+    Up,
+    /// The board below in the selected column.
+    Down,
+    Left,
+    Right,
+    /// Brings up the selected board.
+    Commit,
+    Cancel,
+}
+
+/// A key as from a keyboard, through the binds like a real one (for testing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCmd {
+    Press,
+    Release,
+    /// Pressed and released.
+    Tap,
 }
 
 /// A finger as from a touchscreen, at global logical coordinates.
@@ -217,15 +267,22 @@ pub enum PickCmd {
 pub enum NotifyAction {
     /// Do not disturb: on, off, or (`None`) the other way.
     Dnd(Option<bool>),
-    Clear,
+    /// Every live notification (or one app's) into the history.
+    Clear(Option<String>),
+    /// The waiting ones (all, or one app's) read: into the history; stationary ones stay.
+    MarkRead(Option<String>),
     /// The newest pop-up, or the notification with this id.
     Dismiss(Option<u32>),
     /// Picks an action ("default" is the notification itself).
     Invoke(u32, String),
     /// An answer typed in place.
     Reply(u32, crate::secret::Secret),
-    /// The notifications page was looked at.
-    MarkRead,
+    /// The next page of the history, from disk.
+    HistoryMore,
+    /// Deletes the history, on disk too.
+    ClearHistory,
+    /// An app's notifications delivered this way from now on (`[[notifications.app]]`).
+    SetMode(String, crate::services::state::NotifyMode),
     TakeOver,
 }
 
@@ -271,9 +328,14 @@ pub enum Action {
     Group(GroupCmd),
     /// `place <dir>|clear`: where the next window opens next to the focused tile.
     Place(PlaceCmd),
+    /// `expand <dir>|commit|cancel`: the focused tile over its neighbours.
+    Expand(ExpandCmd),
     MoveToSet { target: SetTarget, silent: bool },
     /// Moves the staged set up or down in the strip.
     SetMove(Direction),
+    /// Moves the workspace shown one place on (`true`) or back among the others: it swaps numbers
+    /// with the one there.
+    WorkspaceMove(bool),
     Workspace(WorkspaceTarget),
     MoveToWorkspace { target: WorkspaceTarget, silent: bool },
     ToggleSpecial(String),
@@ -310,6 +372,14 @@ pub enum Action {
     /// `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>`: acts as a
     /// touchscreen would (for testing).
     Touch(TouchCmd),
+    /// `key press|release|tap <keysym>`: acts as the keyboard would, binds and all (for
+    /// testing).
+    Key(KeyCmd, smithay::input::keyboard::Keysym),
+    /// `switcher next|prev|commit|cancel`: the Alt+Tab list of windows.
+    Switcher(SwitcherCmd),
+    /// `overview [next|prev|up|down|left|right|commit|cancel]`: the Super+Tab overview of
+    /// every workspace's boards.
+    Overview(OverviewCmd),
     /// `night on|off|toggle|auto` (by hand until the schedule next changes; `auto` goes back to
     /// it), or `night preview <kelvin|off>` (every monitor at that warmth for now).
     Night(NightCmd),
@@ -428,11 +498,18 @@ impl Action {
             }
             "group" => Action::Group(match need(0)? {
                 "toggle" => GroupCmd::Toggle,
-                "pop" => GroupCmd::Pop,
+                "pop" => GroupCmd::Pop(arg(1).map(Direction::parse).transpose()?),
                 "next" => GroupCmd::Next,
                 "prev" | "previous" => GroupCmd::Prev,
                 "add" => GroupCmd::Add(Direction::parse(need(1)?)?),
-                other => bail!("unknown group command `{other}` (toggle, pop, next, prev, add <dir>)"),
+                other => GroupCmd::Side(Direction::parse(other).map_err(|_| {
+                    anyhow::anyhow!("unknown group command `{other}` (toggle, pop [dir], next, prev, add <dir>, <dir>)")
+                })?),
+            }),
+            "expand" => Action::Expand(match need(0)? {
+                "commit" | "apply" => ExpandCmd::Commit,
+                "cancel" => ExpandCmd::Cancel,
+                dir => ExpandCmd::Dir(Direction::parse(dir)?),
             }),
             "place" => {
                 if args.len() > 1 {
@@ -470,6 +547,11 @@ impl Action {
                 _ => bail!("`{verb}` takes up or down"),
             },
             "workspace" => Action::Workspace(WorkspaceTarget::parse(need(0)?)?),
+            "workspace-move" => Action::WorkspaceMove(match need(0)? {
+                "next" | "+1" | "right" | "down" => true,
+                "prev" | "previous" | "-1" | "left" | "up" => false,
+                other => bail!("`workspace-move` takes next or prev, not `{other}`"),
+            }),
             "move-to-workspace" => {
                 let target = WorkspaceTarget::parse(need(0)?)?;
                 let silent = match arg(1) {
@@ -576,7 +658,10 @@ impl Action {
                 Action::Menu(match arg(0) {
                     None => MenuCmd::Toggle(None),
                     Some("toggle") => MenuCmd::Toggle(page()),
-                    Some("open") => MenuCmd::Open(page()),
+                    Some("open") => match arg(2) {
+                        Some(at) => MenuCmd::OpenAt(arg(1).unwrap_or_default().to_string(), at.to_string()),
+                        None => MenuCmd::Open(page()),
+                    },
                     Some("close") => MenuCmd::Close,
                     Some("press") => MenuCmd::Press(arg(1).with_context(|| format!("`{verb} press` needs a region, see `oppas msg panel`"))?.to_string()),
                     Some("type") => MenuCmd::Type(rest["type".len()..].trim_start().to_string()),
@@ -658,6 +743,37 @@ impl Action {
                     _ => bail!(USAGE),
                 })
             }
+            "key" => {
+                const USAGE: &str = "`key` takes press, release or tap and a key name (as in binds)";
+                let cmd = match arg(0) {
+                    Some("press") => KeyCmd::Press,
+                    Some("release") => KeyCmd::Release,
+                    Some("tap") => KeyCmd::Tap,
+                    _ => bail!(USAGE),
+                };
+                let name = arg(1).context(USAGE)?;
+                anyhow::ensure!(args.len() == 2, USAGE);
+                let sym = crate::config::keys::keysym_from_name(name).with_context(|| format!("unknown key `{name}`"))?;
+                Action::Key(cmd, sym)
+            }
+            "switcher" => Action::Switcher(match arg(0) {
+                Some("next") | None => SwitcherCmd::Next,
+                Some("prev") => SwitcherCmd::Prev,
+                Some("commit") | Some("accept") => SwitcherCmd::Commit,
+                Some("cancel") | Some("close") => SwitcherCmd::Cancel,
+                Some(other) => bail!("`switcher` takes next, prev, commit or cancel, not `{other}`"),
+            }),
+            "overview" => Action::Overview(match arg(0) {
+                Some("next") | None => OverviewCmd::Next,
+                Some("prev") => OverviewCmd::Prev,
+                Some("up") => OverviewCmd::Up,
+                Some("down") => OverviewCmd::Down,
+                Some("left") => OverviewCmd::Left,
+                Some("right") => OverviewCmd::Right,
+                Some("commit") | Some("accept") => OverviewCmd::Commit,
+                Some("cancel") | Some("close") => OverviewCmd::Cancel,
+                Some(other) => bail!("`overview` takes next, prev, up, down, left, right, commit or cancel, not `{other}`"),
+            }),
             "night" => Action::Night(match arg(0) {
                 Some("on") => NightCmd::Set(Some(true)),
                 Some("off") => NightCmd::Set(Some(false)),
@@ -706,14 +822,21 @@ impl Action {
                     "toggle" => None,
                     other => bail!("`notifications dnd` takes on, off or toggle, not `{other}`"),
                 }),
-                Some("clear") => NotifyAction::Clear,
+                Some("clear") => NotifyAction::Clear(arg(1).map(str::to_lowercase)),
+                Some("read") => NotifyAction::MarkRead(arg(1).map(str::to_lowercase)),
+                Some("clear-history") => NotifyAction::ClearHistory,
+                Some("mode") => {
+                    const USAGE: &str = "`notifications mode` takes an app and mute, temporary, normal or stationary";
+                    let app = arg(1).context(USAGE)?.to_lowercase();
+                    NotifyAction::SetMode(app, arg(2).and_then(crate::services::state::NotifyMode::parse).context(USAGE)?)
+                }
                 Some("dismiss") => NotifyAction::Dismiss(arg(1).and_then(|id| id.parse().ok())),
                 Some("invoke") => NotifyAction::Invoke(
                     arg(1).and_then(|id| id.parse().ok()).context("`notifications invoke` takes an id")?,
                     arg(2).unwrap_or("default").to_string(),
                 ),
                 Some("take-over") => NotifyAction::TakeOver,
-                _ => bail!("`notifications` takes dnd, clear, dismiss, invoke or take-over"),
+                _ => bail!("`notifications` takes dnd, read, clear, clear-history, mode, dismiss, invoke or take-over"),
             }),
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,
@@ -726,6 +849,25 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_verbs() {
+        let n = |s: &str| match Action::parse(s).unwrap() {
+            Action::Notifications(a) => a,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(n("notifications read"), NotifyAction::MarkRead(None));
+        assert_eq!(n("notifications read Firefox"), NotifyAction::MarkRead(Some("firefox".into())));
+        assert_eq!(n("notifications clear slack"), NotifyAction::Clear(Some("slack".into())));
+        assert_eq!(n("notifications clear-history"), NotifyAction::ClearHistory);
+        assert_eq!(n("notifications mode Slack mute"), NotifyAction::SetMode("slack".into(), crate::services::state::NotifyMode::Mute));
+        assert!(Action::parse("notifications mode slack loud").is_err());
+        assert!(matches!(
+            Action::parse("menu open notifications rules:firefox").unwrap(),
+            Action::Menu(crate::oppmenu::panel::MenuCmd::OpenAt(page, at)) if page == "notifications" && at == "rules:firefox"
+        ));
+        assert!(Action::parse("notifications bogus").is_err());
+    }
 
     #[test]
     fn spawn_keeps_the_whole_command() {
@@ -773,6 +915,14 @@ mod tests {
             Action::MoveToSet { target: SetTarget::Index(3), silent: false }
         );
         assert_eq!(Action::parse("group add left").unwrap(), Action::Group(GroupCmd::Add(Direction::Left)));
+        assert_eq!(Action::parse("group pop").unwrap(), Action::Group(GroupCmd::Pop(None)));
+        assert_eq!(Action::parse("group pop up").unwrap(), Action::Group(GroupCmd::Pop(Some(Direction::Up))));
+        assert_eq!(Action::parse("group right").unwrap(), Action::Group(GroupCmd::Side(Direction::Right)));
+        assert!(Action::parse("group sideways").is_err());
+        assert_eq!(Action::parse("expand left").unwrap(), Action::Expand(ExpandCmd::Dir(Direction::Left)));
+        assert_eq!(Action::parse("expand commit").unwrap(), Action::Expand(ExpandCmd::Commit));
+        assert_eq!(Action::parse("expand cancel").unwrap(), Action::Expand(ExpandCmd::Cancel));
+        assert!(Action::parse("expand").is_err());
         assert_eq!(Action::parse("place up").unwrap(), Action::Place(PlaceCmd::Side(Direction::Up)));
         assert_eq!(Action::parse("place clear").unwrap(), Action::Place(PlaceCmd::Clear));
         assert_eq!(Action::parse("place show").unwrap(), Action::Place(PlaceCmd::Show));
@@ -810,6 +960,9 @@ mod tests {
         assert_eq!(Action::parse("resize right").unwrap(), Action::Resize { dir: Direction::Right, px: 40 });
         assert_eq!(Action::parse("resize up 80").unwrap(), Action::Resize { dir: Direction::Up, px: 80 });
         assert_eq!(Action::parse("set-move down").unwrap(), Action::SetMove(Direction::Down));
+        assert_eq!(Action::parse("workspace-move next").unwrap(), Action::WorkspaceMove(true));
+        assert_eq!(Action::parse("workspace-move prev").unwrap(), Action::WorkspaceMove(false));
+        assert!(Action::parse("workspace-move 3").is_err());
         assert!(Action::parse("set-move left").is_err());
         assert!(Action::parse("layout spiral").is_err());
         assert!(Action::parse("move-to-set 0").is_err());
@@ -842,6 +995,22 @@ mod tests {
         assert_eq!(Action::parse("touch down 1 10 20").unwrap(), Action::Touch(TouchCmd::Down(1, 10.0, 20.0)));
         assert_eq!(Action::parse("touch move 1 15 25").unwrap(), Action::Touch(TouchCmd::Move(1, 15.0, 25.0)));
         assert_eq!(Action::parse("touch up 1").unwrap(), Action::Touch(TouchCmd::Up(1)));
+        assert_eq!(
+            Action::parse("key press Control_L").unwrap(),
+            Action::Key(KeyCmd::Press, smithay::input::keyboard::Keysym::Control_L)
+        );
+        assert_eq!(Action::parse("key tap Tab").unwrap(), Action::Key(KeyCmd::Tap, smithay::input::keyboard::Keysym::Tab));
+        assert!(Action::parse("key tap").is_err());
+        assert!(Action::parse("key hold a").is_err());
+        assert!(Action::parse("key tap NotAKey").is_err());
+        assert_eq!(Action::parse("switcher").unwrap(), Action::Switcher(SwitcherCmd::Next));
+        assert_eq!(Action::parse("switcher prev").unwrap(), Action::Switcher(SwitcherCmd::Prev));
+        assert_eq!(Action::parse("switcher commit").unwrap(), Action::Switcher(SwitcherCmd::Commit));
+        assert_eq!(Action::parse("switcher cancel").unwrap(), Action::Switcher(SwitcherCmd::Cancel));
+        assert_eq!(Action::parse("overview").unwrap(), Action::Overview(OverviewCmd::Next));
+        assert_eq!(Action::parse("overview down").unwrap(), Action::Overview(OverviewCmd::Down));
+        assert_eq!(Action::parse("overview commit").unwrap(), Action::Overview(OverviewCmd::Commit));
+        assert!(Action::parse("overview sideways").is_err());
         assert!(Action::parse("touch down 1 10").is_err());
     }
 

@@ -43,6 +43,12 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
     ]
 }
 
+/// Ids of the built-in plugins: an installed plugin can't take one.
+pub const BUILTIN_PLUGINS: &[&str] = &[
+    "home", "clock", "workspace", "power", "monitors", "wifi", "bluetooth", "media", "weather", "notifications", "clipboard",
+    "audio", "display", "system", "launcher", "screenshot", "settings",
+];
+
 /// Ids of the built-in widgets, for checking `[menu]` lanes; external ones are `plugin:widget`.
 pub const BUILTIN_WIDGETS: &[&str] = &[
     "clock", "date", "workspace", "battery", "power-profile", "keep-awake", "wifi", "bluetooth", "media", "weather",
@@ -59,4 +65,15 @@ pub const BUILTIN_TOOLS: &[&str] = &[
 pub(super) fn ramp(glyphs: &[&'static str], percent: u8) -> &'static str {
     let last = glyphs.len().saturating_sub(1);
     glyphs[(usize::from(percent.min(100)) * last + 50) / 100]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_ids_are_listed() {
+        let ids: Vec<String> = builtin().iter().map(|p| p.info().id.clone()).collect();
+        assert_eq!(ids, BUILTIN_PLUGINS.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    }
 }

@@ -12,6 +12,8 @@ MOZ_ENABLE_WAYLAND = "1"
 [general]
 # What `Mod` means in binds below. In the nested development backend it is always Alt.
 mod = "Super"
+# The pointer going into a window focuses it (moving it within one doesn't, so a board brought
+# up with the keys keeps the window it remembers).
 focus_follows_mouse = false
 # Move the pointer into a window that gets the focus from the keyboard, or by opening or closing.
 mouse_follows_focus = true
@@ -171,19 +173,42 @@ toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "night",
 [notifications]
 enabled = true
 take_over = false
-max_popups = 3      # under the menu island at once; the rest wait ("+2 more")
+max_popups = 3      # apps under the menu island at once, a card each; the rest wait ("+2 more")
 timeout = 6         # seconds, when the app doesn't say; critical ones stay
-history = 100
+history = 100       # waiting under the bell at most; older ones move to the history
+keep_history = true # read ones are saved (notification-history.jsonl) until "Clear history"
 sound = "message-new-instant"   # a sound theme name or a file; "" for none (apps may ask for theirs)
 sound_theme = "freedesktop"
 
-# Plugins: built-in ones take their settings here, external ones are any program speaking
-# JSON lines (see docs/plugins.md).
+# How notifications show: mute (straight to the history), temporary (a moment, then the
+# history, never on the bell), normal (a moment, then under the bell) or stationary (until
+# dismissed; folded into its icon on an icons-only island). The gear on a notification sets
+# its app's; opening an app reads its waiting ones. Critical ones always show and stay.
+# [[notifications.app]]
+# match = "slack"              # desktop entry or app name, any case
+# mode = "temporary"
+#
+# Rules by app and content are checked first; the first that matches wins (regular
+# expressions; the rules page writes them with a name).
+# [[notifications.rule]]
+# name = "Standups"
+# app = "(?i)^slack$"
+# text = "(?i)standup"         # summary or body; also `summary`, `body`
+# category = "im"              # and its subcategories (im.received)
+# urgency = "low"
+# mode = "stationary"
+
+# Plugins: built-in ones take their settings here. External ones are folders in
+# ~/.local/share/oppas/plugins, switched on in the hub's Settings (Plugins), which writes their
+# table here; any other keys in it are their settings (see docs/plugins.md).
 # [plugins.weather]
 # location = "Budapest, Hungary"   # looked up once; latitude/longitude are saved next to it
 # units = "metric"                 # or "imperial"
 # [plugins.fans]
-# exec = "~/code/oppas/examples/plugins/fan-speed"
+# enabled = true
+# units = "krpm"
+# [plugins.mine]                   # or a program run straight from here
+# exec = "~/bin/my-plugin"
 
 # The built-in lock screen (Mod+Shift+L, `oppas msg lock`). Lockers that use
 # ext-session-lock keep working.
@@ -234,6 +259,7 @@ name = "special"
 # A dropdown console covering the top half of the screen (Mod+grave).
 [[special]]
 name = "qconsole"
+label = "~"                    # what the workspace indicator shows while it's up ("S" by default)
 spawn_on_empty = "alacritty"
 height = 0.5
 gaps = 0
@@ -308,8 +334,11 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Up" = "focus-or-board up"
 "Mod+Down" = "focus-or-board down"
 "Mod+Shift+J" = "board toggle-last"
-"Mod+Ctrl+Shift+Up" = "board-move up"
-"Mod+Ctrl+Shift+Down" = "board-move down"
+"Mod+Page_Up" = "board-move up"
+"Mod+Page_Down" = "board-move down"
+# The workspace shown, one place back or on among the others (it swaps numbers with that one).
+"Mod+Ctrl+Page_Up" = "workspace-move prev"
+"Mod+Ctrl+Page_Down" = "workspace-move next"
 "Mod+N" = "move-to-board new"
 # Boards by position on Mod+Alt; Shift moves the window there (Mod+Shift: and stays).
 "Mod+Alt+1" = "board select 1"
@@ -353,7 +382,6 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Ctrl+Right" = { action = "resize right", repeat = true }
 "Mod+Ctrl+Up" = { action = "resize up", repeat = true }
 "Mod+Ctrl+Down" = { action = "resize down", repeat = true }
-"Mod+J" = "toggle-split"
 # Where the next window opens next to the focused tile: on that side, halving it; the same
 # arrow again shares the space with the neighbour that way. Mod+Alt+BackSpace: automatic.
 # Holding Mod+Alt shows the spot.
@@ -365,15 +393,38 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # The launcher with the spot still marked: what it opens goes there.
 "Mod+Alt+Space" = "launcher"
 
-# Tab groups: group or ungroup, pop a tab out, switch tabs, join a neighbour.
+# Grow the focused tile over its neighbours: hold Mod+Alt+Shift (its cover shows), and each
+# arrow pushes that edge over the next window: a window reaching past the tile's side loses
+# that part, one that would be covered whole gives up half. Where it can't grow that way, it
+# shrinks toward it and the windows behind take the space (Up then Right turns two side by
+# side into one over the other). The same arrow again goes on, the opposite one steps back;
+# letting go applies it, Escape drops it.
+"Mod+Alt+Shift+Left" = "expand left"
+"Mod+Alt+Shift+Right" = "expand right"
+"Mod+Alt+Shift+Up" = "expand up"
+"Mod+Alt+Shift+Down" = "expand down"
+
+# Tab groups: group or ungroup, pop a tab out, switch tabs. Mod+Ctrl+Shift+arrows join the
+# neighbour's group that way, or (in a group) leave it to that side.
 "Mod+G" = "group toggle"
 "Mod+Ctrl+G" = "group pop"
-"Mod+Tab" = "group next"
-"Mod+Shift+Tab" = "group prev"
-"Mod+Alt+Shift+Left" = "group add left"
-"Mod+Alt+Shift+Right" = "group add right"
-"Mod+Alt+Shift+Up" = "group add up"
-"Mod+Alt+Shift+Down" = "group add down"
+"Mod+bracketright" = "group next"
+"Mod+bracketleft" = "group prev"
+"Mod+Ctrl+Shift+Left" = "group left"
+"Mod+Ctrl+Shift+Right" = "group right"
+"Mod+Ctrl+Shift+Up" = "group up"
+"Mod+Ctrl+Shift+Down" = "group down"
+
+# Alt+Tab: every window, the one used last (clicked, touched or typed into) on the left and
+# the one before it picked; Tab with Alt held goes right to older ones (Shift+Tab back, or the
+# arrows), letting go of Alt goes to it, wherever it is. Escape: stay.
+"Alt+Tab" = "switcher next"
+"Alt+Shift+Tab" = "switcher prev"
+# Mod+Tab: every workspace's boards, a column each, the boards up in the middle row; with Mod
+# held, Up/Down slide the picked column and Left/Right (or Tab) pick another; letting go of Mod
+# brings the board up. Escape: stay.
+"Mod+Tab" = "overview"
+"Mod+Shift+Tab" = "overview prev"
 
 # Scratchboard and dropdown console
 "Mod+S" = "toggle-scratchboard"

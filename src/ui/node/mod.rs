@@ -190,6 +190,12 @@ pub enum Node {
         /// Submits this input (its typed text) instead of sending a click.
         #[serde(default)]
         submit: Option<String>,
+        /// Its fill, in place of the variant's: a role (`primary`), `role/alpha` or `#rrggbb`.
+        #[serde(default)]
+        color: Option<String>,
+        /// Its text and glyph colour; without one, picked to suit the fill.
+        #[serde(default)]
+        text_color: Option<String>,
     },
     /// A shortcut on the home page: a glyph, a label, a detail line; `active` lights it up.
     Tile {
@@ -311,6 +317,8 @@ impl Node {
             enabled: true,
             countdown: None,
             submit: None,
+            color: None,
+            text_color: None,
         }
     }
 

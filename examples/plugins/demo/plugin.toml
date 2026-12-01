@@ -1,0 +1,10 @@
+# An oppas plugin: what Settings shows, and what to run (in this folder).
+name = "Plugin demo"
+description = "Every widget, page node and notification a plugin can make"
+glyph = "󰹍"
+exec = "./demo"
+api = 1
+
+# Defaults for its settings ([plugins.demo] in config.toml sets them).
+[settings]
+greeting = "Hello"

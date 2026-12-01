@@ -2,9 +2,14 @@
 
 pub mod ops;
 pub mod boards;
+pub mod expand;
+pub mod interactions;
+pub mod overlay;
+pub mod overview;
 pub mod placing;
 pub mod rail;
 pub mod swipe;
+pub mod switcher;
 mod sets;
 
 use std::time::Duration;

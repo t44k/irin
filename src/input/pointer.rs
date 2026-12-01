@@ -64,6 +64,20 @@ impl Oppas {
         layer_map_for_output(&output).layer_under(Layer::Overlay, local).is_some()
     }
 
+    /// The window `focus_follows_mouse` would focus at `pos`: one drawn live there, in its tile
+    /// (not a buffer that hasn't shrunk to a new layout yet: a window that just opened beside it
+    /// would lose the focus to it as the pointer moves in).
+    pub fn hover_target(&self, pos: Point<f64, Logical>) -> Option<WindowId> {
+        match self.hit_test(pos) {
+            PointerHit::Surface { owner: HitOwner::Window(id), .. }
+                if !self.is_thumbnail_only(id) && self.placement(id).is_some_and(|p| p.rect.contains(pos)) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
     pub fn hit_test(&self, pos: Point<f64, Logical>) -> PointerHit {
         let Some(output) = self.output_under(pos) else {
             return PointerHit::Nothing;
@@ -107,6 +121,10 @@ impl Oppas {
         // The overlay layer (slurp picking a region) is over the launcher and the hub too.
         if let Some(hit) = layer_hit(Layer::Overlay) {
             return hit;
+        }
+        // Alt+Tab's and Super+Tab's overlay takes the pointer (for itself) everywhere.
+        if self.overlay_open() {
+            return PointerHit::Blocked;
         }
         if self.launcher_hit(pos).is_some() {
             return PointerHit::Launcher;
@@ -412,7 +430,9 @@ impl State {
         if self.oppas.tray_menu_open() {
             self.oppas.tray_menu_motion(pos);
         }
-        if self.oppas.oppmenu.panel.is_open() {
+        if self.oppas.overlay_open() {
+            self.oppas.overlay_hover(pos);
+        } else if self.oppas.oppmenu.panel.is_open() {
             self.oppas.panel_motion(pos);
             self.run_effects();
         } else if self.oppas.launcher.output.is_none() && !pointer.is_grabbed() {
@@ -444,17 +464,18 @@ impl State {
             self.oppas.queue_redraw(output);
         }
 
-        if self.oppas.config.general.focus_follows_mouse
-            && !pointer.is_grabbed()
-            && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = self.oppas.hit_test(pos)
-            && self.oppas.focused_window() != Some(id)
-            && !self.oppas.is_thumbnail_only(id)
-            // Its tile, not a buffer that hasn't shrunk to a new layout yet (a window that just
-            // opened beside it would lose the focus to it as the pointer moves in).
-            && self.oppas.placement(id).is_some_and(|p| p.rect.contains(pos))
-        {
-            self.oppas.focus_by_pointer = true;
-            self.oppas.focus_window(id);
+        if self.oppas.config.general.focus_follows_mouse && !pointer.is_grabbed() {
+            // Only going into another window moves the focus.
+            let under = self.oppas.hover_target(pos);
+            let entered = under != self.oppas.hover_window;
+            self.oppas.hover_window = under;
+            if entered
+                && let Some(id) = under
+                && self.oppas.focused_window() != Some(id)
+            {
+                self.oppas.focus_by_pointer = true;
+                self.oppas.focus_window(id);
+            }
         }
     }
 
@@ -483,6 +504,15 @@ impl State {
             self.oppas.focus_by_pointer = true;
             // A click on the overlay layer (slurp) goes to it, past anything modal.
             let overlay = self.oppas.overlay_at(pos);
+            // Alt+Tab's and Super+Tab's overlay: a click picks what's under it, or outside
+            // closes it.
+            if self.oppas.overlay_open() && !overlay {
+                self.oppas.overlay_click(pos);
+                self.oppas.swallowed_button = Some(button);
+                self.apply_pending_focus();
+                self.apply_pending_warp();
+                return;
+            }
             // The control center is modal too: a click outside closes it.
             if self.oppas.oppmenu.panel.is_open() && !overlay {
                 self.oppas.panel_press(pos);
@@ -593,6 +623,12 @@ impl State {
             self.apply_pending_focus();
         }
 
+        // A press that reaches a window (or one of its popup menus) is using it on purpose.
+        if state == ButtonState::Pressed
+            && let Some(surface) = pointer.current_focus()
+        {
+            self.oppas.note_surface_interaction(&surface);
+        }
         pointer.button(self, &ButtonEvent { button, state, serial, time });
         pointer.frame(self);
     }

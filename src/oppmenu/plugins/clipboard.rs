@@ -19,7 +19,7 @@ fn act(action: ClipAction) -> Effect {
 }
 
 fn button(id: String, label: &str, variant: Variant) -> Node {
-    Node::Button { id, label: Some(label.into()), glyph: None, variant, vertical: false, enabled: true, countdown: None, submit: None }
+    Node::Button { id, label: Some(label.into()), glyph: None, variant, vertical: false, enabled: true, countdown: None, submit: None, color: None, text_color: None }
 }
 
 /// The first lines of `text`, cut short.
@@ -73,6 +73,8 @@ fn card(clip: &Clip, current: bool, picture: bool, now: chrono::DateTime<chrono:
             enabled: true,
             countdown: None,
             submit: None,
+            color: None,
+            text_color: None,
         },
         button(format!("copy:{}", clip.id), "Copy", Variant::Normal),
         button(format!("paste:{}", clip.id), "Paste", Variant::Primary),

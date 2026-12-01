@@ -29,6 +29,13 @@ pub enum Reach {
     Share,
 }
 
+/// A part of a layout: a tile, or empty space (left by `open_gap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell {
+    Tile(TileId),
+    Space,
+}
+
 /// Where the next tile goes next to a given one (`place`), instead of the automatic split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placement {
@@ -60,6 +67,11 @@ pub trait Tiling: std::fmt::Debug {
     /// does at the outer edge. False when the tile shares its row.
     fn open_gap(&mut self, tile: TileId, dir: Direction, delta: f64, area: Rect) -> bool;
     fn toggle_split(&mut self, tile: TileId) -> bool;
+    /// The tiles and empty spaces filling `area`, without gaps between them.
+    fn cells(&self, area: Rect) -> Vec<(Cell, Rect)>;
+    /// Lays the tiles out as `cells` (a partition of `area` holding every tile) says. False
+    /// when that can't be done (it isn't cut by straight lines all the way across).
+    fn rebuild(&mut self, cells: &[(Cell, Rect)], area: Rect) -> bool;
 }
 
 pub fn new_tiling(name: &str) -> Box<dyn Tiling> {
@@ -134,6 +146,19 @@ impl Node {
                 let (ra, rb) = split_rect(area, *horizontal, *ratio, gap);
                 a.arrange(ra, gap, out);
                 b.arrange(rb, gap, out);
+            }
+        }
+    }
+
+    /// Like `arrange` without gaps, with the empty spaces too.
+    fn cells(&self, area: Rect, out: &mut Vec<(Cell, Rect)>) {
+        match self {
+            Node::Leaf(id) => out.push((Cell::Tile(*id), area)),
+            Node::Gap => out.push((Cell::Space, area)),
+            Node::Split { horizontal, ratio, a, b } => {
+                let (ra, rb) = split_rect(area, *horizontal, *ratio, 0.0);
+                a.cells(ra, out);
+                b.cells(rb, out);
             }
         }
     }
@@ -448,6 +473,91 @@ impl Tiling for Dwindle {
         });
         changed
     }
+
+    fn cells(&self, area: Rect) -> Vec<(Cell, Rect)> {
+        let mut out = Vec::new();
+        if let Some(root) = &self.root {
+            root.cells(area, &mut out);
+        }
+        out
+    }
+
+    fn rebuild(&mut self, cells: &[(Cell, Rect)], area: Rect) -> bool {
+        let mut had = self.tiles();
+        let mut has: Vec<TileId> = cells.iter().filter_map(|(c, _)| if let Cell::Tile(t) = c { Some(*t) } else { None }).collect();
+        had.sort();
+        has.sort();
+        if had != has {
+            return false;
+        }
+        match build(cells, area) {
+            Some(root) => {
+                self.root = Some(root);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// How close two edges have to be to count as one (rects are whole pixels, give or take
+/// rounding).
+const EDGE: f64 = 1.0;
+
+/// A tree laying out `cells`, a partition of `region`: cut by a line all the way across that no
+/// cell straddles (across the longer side first, the one nearest the middle), and so on in
+/// each half. Empty space alone becomes one gap. None when no such line is left (a pinwheel).
+fn build(cells: &[(Cell, Rect)], region: Rect) -> Option<Node> {
+    if cells.is_empty() || cells.iter().all(|(c, _)| *c == Cell::Space) {
+        return Some(Node::Gap);
+    }
+    if let [(Cell::Tile(id), _)] = cells {
+        return Some(Node::Leaf(*id));
+    }
+    // (start, end) of a rect along an axis; `horizontal`: side by side, so along x.
+    let along = |r: &Rect, horizontal: bool| if horizontal { (r.loc.x, r.loc.x + r.size.w) } else { (r.loc.y, r.loc.y + r.size.h) };
+    let wide = region.size.w >= region.size.h;
+    for horizontal in [wide, !wide] {
+        let (start, end) = along(&region, horizontal);
+        let mut lines: Vec<f64> =
+            cells.iter().map(|(_, r)| along(r, horizontal).0).filter(|x| *x > start + EDGE && *x < end - EDGE).collect();
+        lines.retain(|&x| cells.iter().all(|(_, r)| {
+            let (a, b) = along(r, horizontal);
+            b <= x + EDGE || a >= x - EDGE
+        }));
+        let middle = (start + end) / 2.0;
+        let Some(&x) = lines.iter().min_by(|a, b| (*a - middle).abs().total_cmp(&(*b - middle).abs())) else { continue };
+        let (first, second): (Vec<_>, Vec<_>) = cells.iter().partition(|(_, r)| along(r, horizontal).1 <= x + EDGE);
+        let (ra, rb) = if horizontal {
+            (
+                Rectangle::new(region.loc, (x - start, region.size.h).into()),
+                Rectangle::new((x, region.loc.y).into(), (end - x, region.size.h).into()),
+            )
+        } else {
+            (
+                Rectangle::new(region.loc, (region.size.w, x - start).into()),
+                Rectangle::new((region.loc.x, x).into(), (region.size.w, end - x).into()),
+            )
+        };
+        let a = build(&first, ra)?;
+        let b = build(&second, rb)?;
+        return Some(Node::Split { horizontal, ratio: (x - start) / (end - start), a: Box::new(a), b: Box::new(b) });
+    }
+    None
+}
+
+/// Whether `cells` can be laid out as a tree (see `build`).
+pub fn buildable(cells: &[(Cell, Rect)], area: Rect) -> bool {
+    build(cells, area).is_some()
+}
+
+/// The tiles of `cells` laid out in `area` with `gap` between them, as a tree built for them
+/// would (None when it can't be built).
+pub fn arrange_cells(cells: &[(Cell, Rect)], area: Rect, gap: f64) -> Option<Vec<(TileId, Rect)>> {
+    let root = build(cells, area)?;
+    let mut out = Vec::new();
+    root.arrange(area, gap, &mut out);
+    Some(out)
 }
 
 /// The axis of a split line on `side` of a tile, and whether the tile is in the split's first
@@ -866,6 +976,69 @@ mod tests {
         assert_eq!(edge_tile(&rects, true, None), Some(1));
         assert_eq!(edge_tile(&rects, false, Some(1200.0)), Some(3));
         assert_eq!(edge_tile::<u8>(&[], true, None), None);
+    }
+
+    /// A few trees made by inserting, resizing and leaving gaps, the way layouts come about.
+    fn sample_trees() -> Vec<Dwindle> {
+        let a = area();
+        let mut out = Vec::new();
+        for n in 1..=6u64 {
+            let mut d = Dwindle::default();
+            let ids: Vec<TileId> = (0..n).map(|i| TileId(1000 + i)).collect();
+            for (i, id) in ids.iter().enumerate() {
+                let near = if i % 2 == 0 { ids.get(i.saturating_sub(1)).copied() } else { ids.first().copied() };
+                d.insert(*id, near, a);
+            }
+            d.resize(ids[0], Direction::Right, 37.0, a);
+            out.push(d.clone());
+            if n == 1 {
+                d.open_gap(ids[0], Direction::Left, 200.0, a);
+                out.push(d);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn rebuilding_gives_back_the_same_layout() {
+        let a = area();
+        for tree in sample_trees() {
+            let cells = tree.cells(a);
+            let mut copy = Dwindle::default();
+            for (cell, _) in &cells {
+                if let Cell::Tile(id) = cell {
+                    copy.insert(*id, None, a);
+                }
+            }
+            assert!(copy.rebuild(&cells, a), "{cells:?}");
+            let mut again = copy.cells(a);
+            let mut cells = cells;
+            let key = |c: &(Cell, Rect)| (c.1.loc.x as i64, c.1.loc.y as i64);
+            again.sort_by_key(key);
+            cells.sort_by_key(key);
+            assert_eq!(again, cells);
+        }
+    }
+
+    #[test]
+    fn a_pinwheel_cant_be_built() {
+        // Four tiles around a fifth in the middle, none spanning the area.
+        let cells = [
+            (Cell::Tile(TileId(1)), rect(0.0, 0.0, 600.0, 400.0)),
+            (Cell::Tile(TileId(2)), rect(600.0, 0.0, 400.0, 600.0)),
+            (Cell::Tile(TileId(3)), rect(400.0, 600.0, 600.0, 400.0)),
+            (Cell::Tile(TileId(4)), rect(0.0, 400.0, 400.0, 600.0)),
+            (Cell::Tile(TileId(5)), rect(400.0, 400.0, 200.0, 200.0)),
+        ];
+        let a = rect(0.0, 0.0, 1000.0, 1000.0);
+        assert!(!buildable(&cells, a));
+        let mut d = Dwindle::default();
+        for i in 1..=5 {
+            d.insert(TileId(i), None, a);
+        }
+        assert!(!d.rebuild(&cells, a));
+        // Nor with a tile missing or extra.
+        assert!(!d.rebuild(&cells[..2], a));
     }
 
     #[test]

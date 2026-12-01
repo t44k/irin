@@ -30,6 +30,9 @@ pub enum ConfigEdit {
     /// In the `[[array]]` entry whose `select.0` key is `select.1` (`[[output]]` with
     /// `match = "eDP-1"`), `key` set to the value; a new entry is appended where none is.
     SetIn { array: Vec<String>, select: (String, String), key: String, value: EditValue },
+    /// The `[[array]]` entries whose `select.0` key is `select.1` taken out (the array too, once
+    /// empty).
+    RemoveIn { array: Vec<String>, select: (String, String) },
 }
 
 impl ConfigEdit {
@@ -39,6 +42,10 @@ impl ConfigEdit {
 
     pub fn remove(path: &[&str]) -> ConfigEdit {
         ConfigEdit::Remove(path.iter().map(|s| s.to_string()).collect())
+    }
+
+    pub fn remove_in(array: &[&str], select: (&str, &str)) -> ConfigEdit {
+        ConfigEdit::RemoveIn { array: array.iter().map(|s| s.to_string()).collect(), select: (select.0.to_string(), select.1.to_string()) }
     }
 
     pub fn set_in(array: &[&str], select: (&str, &str), key: &str, value: EditValue) -> ConfigEdit {
@@ -102,6 +109,16 @@ pub fn apply(text: &str, edits: &[ConfigEdit]) -> anyhow::Result<String> {
                     table.remove(key);
                 }
             }
+            ConfigEdit::RemoveIn { array, select } => {
+                let (name, tables) = array.split_last().context("empty key path")?;
+                let Some(table) = existing_table(doc.as_table_mut(), tables) else { continue };
+                let Some(Item::ArrayOfTables(entries)) = table.get_mut(name) else { continue };
+                let (field, wanted) = select;
+                entries.retain(|t| t.get(field).and_then(|v| v.as_str()) != Some(wanted.as_str()));
+                if entries.is_empty() {
+                    table.remove(name);
+                }
+            }
         }
     }
     Ok(doc.to_string())
@@ -119,6 +136,15 @@ fn set_value(table: &mut Table, key: &str, value: &EditValue) {
             table.insert(key, Item::Value(to_value(value)));
         }
     }
+}
+
+/// The table at `path`, if it's there.
+fn existing_table<'a>(root: &'a mut Table, path: &[String]) -> Option<&'a mut Table> {
+    let mut table = root;
+    for name in path {
+        table = table.get_mut(name)?.as_table_mut()?;
+    }
+    Some(table)
 }
 
 /// The table at `path`, created (as a `[section]`) where missing.
@@ -230,6 +256,18 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "# my config\n\n[menu]\n# the lanes\ntop = [\"workspace\"]   # keep this\nheight = 64\n\n[lock]\nidle_timeout = 300\n";
+
+    #[test]
+    fn array_entries_are_removed() {
+        let text = "# mine\n[notifications]\ntimeout = 5\n\n[[notifications.app]]\nmatch = \"a\"\nmode = \"mute\"\n\n# keep me\n[[notifications.app]]\nmatch = \"b\"\nmode = \"temporary\"\n";
+        let out = apply(text, &[ConfigEdit::remove_in(&["notifications", "app"], ("match", "a"))]).unwrap();
+        assert!(!out.contains("\"a\"") && out.contains("\"b\"") && out.contains("# mine"), "{out}");
+        let same = apply(&out, &[ConfigEdit::remove_in(&["notifications", "app"], ("match", "zzz"))]).unwrap();
+        assert_eq!(same, out, "nothing to take out");
+        let none = apply(&out, &[ConfigEdit::remove_in(&["notifications", "app"], ("match", "b"))]).unwrap();
+        assert!(!none.contains("notifications.app") && none.contains("timeout = 5"), "the array goes once empty: {none}");
+        assert_eq!(apply("", &[ConfigEdit::remove_in(&["notifications", "app"], ("match", "a"))]).unwrap(), "", "nothing there");
+    }
 
     #[test]
     fn edits_keep_comments_and_layout() {

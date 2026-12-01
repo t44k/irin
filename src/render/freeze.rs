@@ -13,7 +13,7 @@ use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind, Color32F, Frame as _, Offscreen, Renderer};
 use smithay::output::Output;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay::utils::{Buffer, Physical, Point, Rectangle, Size, Transform};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Size, Transform};
 use smithay::wayland::shell::wlr_layer::Layer;
 use tracing::warn;
 
@@ -76,11 +76,15 @@ impl Oppas {
         self.cursor_elements(renderer, output, scale, &mut elements);
         layer_elements(renderer, output, Layer::Overlay, scale, None, &mut elements);
         let size = output_geometry(output).size;
+        // The picture is the screen's pixels: all of them, drawn over the screen's logical size
+        // (without saying so, only its top-left corner would be, scaled up, on a scaled screen).
+        let pixels = output.current_mode().map(|mode| output.current_transform().transform_size(mode.size))?;
+        let whole = Rectangle::<f64, Logical>::from_size((f64::from(pixels.w), f64::from(pixels.h)).into());
         elements.push(OutputElements::Frozen(TextureRenderElement::from_texture_buffer(
             Point::<f64, Physical>::from((0.0, 0.0)),
             &buffer,
             None,
-            None,
+            Some(whole),
             Some(size),
             Kind::Unspecified,
         )));
@@ -96,6 +100,12 @@ impl Oppas {
         }
         // The toolbar button that asked for it isn't part of the moment.
         if self.fold_showing() || self.menu_animating(output) {
+            return;
+        }
+        // Nor is Alt+Tab's or Super+Tab's overlay half faded in or out: the next frame tries
+        // again (the fade may end without another one).
+        if self.overlay_animating(output) {
+            self.queue_redraw(output);
             return;
         }
         let Some(mode) = output.current_mode() else { return };

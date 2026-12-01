@@ -6,9 +6,11 @@
 
 pub mod external;
 pub mod history;
+pub mod installed;
 pub mod menubar;
 pub mod panel;
 pub mod plugin;
+pub mod plugin_notify;
 pub mod plugins;
 pub mod popups;
 pub mod traymenu;
@@ -101,6 +103,8 @@ pub struct Oppmenu {
     last_views: HashMap<(String, Option<String>), Option<WidgetView>>,
     /// Each output's workspace label, to notice switches cheaply.
     labels: Vec<(String, WorkspaceLabel)>,
+    /// The icons-only island's height per output, as last arranged for.
+    island_heights: HashMap<String, f64>,
     /// Widget boxes of each output's card from its last render (global logical).
     layouts: HashMap<String, (Point<f64, Logical>, BarLayout)>,
     /// Plugins' pending `WakeIn` timers.
@@ -119,6 +123,10 @@ pub struct Oppmenu {
     /// A tray icon's menu: asked for (its item, the output and where), then shown.
     pub tray_pending: Option<(String, String, f64)>,
     pub tray_menu: Option<traymenu::TrayMenuView>,
+    /// The plugin folders found (`installed::scan`), and every external plugin as the settings
+    /// page lists it.
+    pub installed: Vec<installed::Installed>,
+    pub plugin_entries: Vec<plugin::PluginEntry>,
 }
 
 impl Oppmenu {
@@ -140,6 +148,7 @@ impl Oppmenu {
             shown: HashMap::new(),
             last_views: HashMap::new(),
             labels: Vec::new(),
+            island_heights: HashMap::new(),
             layouts: HashMap::new(),
             ticks: HashMap::new(),
             templates: HashMap::new(),
@@ -149,6 +158,8 @@ impl Oppmenu {
             folds: HashMap::new(),
             tray_pending: None,
             tray_menu: None,
+            installed: Vec::new(),
+            plugin_entries: Vec::new(),
         };
         oppmenu.refresh_tool_list();
         oppmenu
@@ -175,6 +186,16 @@ impl Oppmenu {
 
     fn per_output(&self, widget: &str) -> bool {
         self.plugins.iter().any(|slot| slot.plugin.info().widgets.iter().any(|w| w.id == widget && w.per_output))
+    }
+
+    /// Whether plugin `id` has a page in the hub.
+    pub fn has_page(&self, id: &str) -> bool {
+        self.plugins.iter().any(|s| s.crashed.is_none() && s.plugin.info().id == id && s.plugin.info().page)
+    }
+
+    /// Plugin `id`'s glyph (its hub tab's).
+    pub fn plugin_glyph(&self, id: &str) -> Option<String> {
+        self.plugins.iter().find(|s| s.plugin.info().id == id).map(|s| s.plugin.info().glyph.clone())
     }
 
     pub fn external_mut(&mut self, id: &str) -> Option<&mut external::External> {
@@ -338,6 +359,11 @@ impl Oppas {
             return;
         }
         let before = std::mem::replace(&mut self.oppmenu.hover, hover.clone());
+        // Leaving the card puts an opened-out stack and the gear's choice away.
+        if hover.is_none() {
+            self.notify_popups.expanded = None;
+            self.notify_popups.chooser = None;
+        }
         if !self.config.menu.toolbar.is_empty() || !self.services_state.tray.is_empty() {
             if let Some(hover) = &hover {
                 self.fold(&hover.output, true, true);
@@ -386,12 +412,10 @@ impl Oppas {
 
     fn workspace_label(&self, output: &Output) -> Option<WorkspaceLabel> {
         let os = self.output_state(output)?;
-        if os.special.is_some() {
-            return Some(WorkspaceLabel::Special);
-        }
-        match &self.workspace(os.workspace)?.kind {
+        let shown = os.special.unwrap_or(os.workspace);
+        match &self.workspace(shown)?.kind {
             WorkspaceKind::Regular(n) => Some(WorkspaceLabel::Regular(*n)),
-            WorkspaceKind::Special(_) => Some(WorkspaceLabel::Special),
+            WorkspaceKind::Special(name) => Some(WorkspaceLabel::Special(self.config.special_label(name))),
         }
     }
 
@@ -435,16 +459,32 @@ impl Oppas {
         let tray: Vec<menubar::TrayView> = self.services_state.tray.iter().map(|item| self.tray_view(item)).collect();
         // The hovered button's name (or what a click on a copy does, or a tray icon's tooltip)
         // shows where the date is.
+        let popup_hint = match &hover_popup {
+            Some(PopupTarget::Gear(id)) => {
+                let app = self.services_state.notifications.list.iter().find(|n| n.id == *id).map(|n| n.app_title().to_string());
+                Some(format!("How {} notifications show", app.unwrap_or_default()))
+            }
+            Some(PopupTarget::SetMode(_, mode)) => Some(mode.hint().to_string()),
+            Some(PopupTarget::Rules(_)) => Some("All the rules".to_string()),
+            _ => None,
+        };
         let hint = match &hover_clip {
             Some(ClipTarget::Item(_)) => Some("Click: paste · right: copy".to_string()),
             Some(ClipTarget::More) => Some("The whole clipboard".to_string()),
+            None if popup_hint.is_some() => popup_hint,
             None => hover_tray
                 .as_ref()
                 .and_then(|k| self.services_state.tray.iter().find(|i| i.key == *k))
                 .map(|i| i.tooltip.clone())
                 .or_else(|| hover_tool.as_ref().and_then(|t| self.oppmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone())),
         };
+        // The icons-only island shows the bell and what stays on screen under the clock.
+        let compact = self.rail_mode(output) == crate::config::RailMode::Compact;
+        let bell = if compact { self.widget_view("notifications", Some(output)) } else { None };
+        let stationary = if compact { self.stationary_icons() } else { Vec::new() };
         BarContent {
+            bell,
+            stationary,
             clock: menu.clock.then(|| self.widget_view("clock", Some(output))).flatten().and_then(|v| v.text),
             workspace: self.widget_view("workspace", Some(output)),
             date: menu.clock.then(|| self.widget_view("date", Some(output))).flatten().and_then(|v| v.text),
@@ -463,6 +503,22 @@ impl Oppas {
             peek: self.pick_peek(),
             tray,
             hover_tray,
+        }
+    }
+
+    /// The icons-only island got taller or shorter (the bell, what stays on screen): the rails
+    /// under it move.
+    fn plan_island(&mut self) {
+        let outputs: Vec<Output> = self.outputs.iter().map(|o| o.output.clone()).collect();
+        for output in outputs {
+            if self.rail_mode(&output) != crate::config::RailMode::Compact {
+                continue;
+            }
+            let height = self.compact_island_height(&output);
+            let before = self.oppmenu.island_heights.insert(output.name(), height);
+            if before.is_some_and(|h| (h - height).abs() > 0.5) {
+                self.arrange_output(&output);
+            }
         }
     }
 
@@ -510,6 +566,7 @@ impl Oppas {
 
     /// Queues a redraw where a menubar's content changed.
     pub fn refresh_menu(&mut self) {
+        self.plan_island();
         self.plan_popups();
         self.plan_clips();
         self.flash_changes();
@@ -574,6 +631,29 @@ impl Oppas {
                 PopupTarget::Close(id) => self.notify_action(NotifyAction::Dismiss(Some(id))),
                 PopupTarget::Action(id, key) => self.notify_action(NotifyAction::Invoke(id, key)),
                 PopupTarget::More => self.pending_effects.push((None, Effect::OpenPage("notifications".into()))),
+                PopupTarget::Expand(key) => {
+                    let open = self.notify_popups.expanded.as_deref() == Some(key.as_str());
+                    self.notify_popups.expanded = (!open).then_some(key);
+                    self.refresh_menu();
+                }
+                PopupTarget::Gear(id) => {
+                    self.notify_popups.chooser = (self.notify_popups.chooser != Some(id)).then_some(id);
+                    self.refresh_menu();
+                }
+                PopupTarget::SetMode(id, mode) => {
+                    self.notify_popups.chooser = None;
+                    let n = self.services_state.notifications.list.iter().find(|n| n.id == id).cloned();
+                    if let Some(n) = n {
+                        let edits = crate::config::notify::app_mode_edits(&self.config.notifications.app, &n, mode);
+                        self.edit_config(&edits);
+                    }
+                    self.refresh_menu();
+                }
+                PopupTarget::Rules(id) => {
+                    self.notify_popups.chooser = None;
+                    let key = self.services_state.notifications.list.iter().find(|n| n.id == id).map(|n| n.app_key()).unwrap_or_default();
+                    self.pending_effects.push((None, Effect::OpenPageAt("notifications".into(), format!("rules:{key}"))));
+                }
             }
             return;
         }
@@ -692,6 +772,7 @@ impl State {
                     Effect::Service(cmd) => lb.service_cmd(cmd),
                     Effect::Flash(widget) => lb.flash_widget(&widget, None),
                     Effect::OpenPage(page) => lb.open_panel(None, Some(page)),
+                    Effect::OpenPageAt(page, arg) => lb.open_page_at(&page, &arg),
                     Effect::ClosePanel => lb.close_panel(),
                     Effect::EditConfig(edits) => lb.edit_config(&edits),
                     Effect::WakeIn(after) => {
@@ -793,6 +874,7 @@ mod tests {
             clipboard: &Default::default(),
             monitors: &Default::default(),
             night: &Default::default(),
+            plugins: &[],
         };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();

@@ -22,21 +22,23 @@ still work through the usual protocols.
 
 | Area | State |
 |---|---|
+| Expanding a tile over its neighbours (Mod+Alt+Shift+arrows): its cover grows a window at a time while held (cutting off what a window reaching past it has there, halfway into one it would cover whole), or where it can't, shrinks toward that side and the windows behind take the space; the opposite arrow steps back, letting go re-tiles in one go (shrink one way and grow another to turn tiles around); any layout cut by straight lines all the way across | done, unit-tested, verified headless |
 | Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it, the pointer going into it) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute with the workspace under it, as far from the screen's edge as from the windows, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
+| Alt+Tab: every window in a row over the blurred screen, by when each was last used on purpose (a click, a touch or a key typed into it, not focus that only passed by), the focused one on the left and the one before picked (older ones on to the right); Tab with Alt held goes on, letting go switches (workspace, board and tab), Escape stays; titles, icons and workspaces under live pictures, also of windows out of sight; hover, click and touch pick. Mod+Tab: every workspace as a column of its boards (pinned ones leading each), the boards up in the middle row; Up/Down slide the picked column, Left/Right/Tab pick another, letting go brings the board up. While open, no app has the keyboard | done, unit-tested, verified headless (`key`, `pointer` and `touch` test actions, a client's keyboard events traced) |
 | The menu island (oppmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week; a refresh button, and a failed fetch, as just after waking up, tried again after 30 s, then less often), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: oppas is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by oppas and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
-| Notifications: a server (org.freedesktop.Notifications, queued behind any other), pop-ups under the menu island (three at most), a history page kept in `~/.local/state/oppas/notifications.json`, do not disturb, sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
+| Notifications: a server (org.freedesktop.Notifications, queued behind any other; ids that survive its restarts, the right close reasons, no signal for unknown ids), pop-ups under the menu island (a card per app, "+N more from Slack" opening the stack, progress bars, the origin), four ways to show them chosen per app with the gear on a notification or by rules on app and content (mute, temporary, normal under the bell, stationary until dismissed), opening an app reads its waiting ones, the page grouped by app with a history kept on disk without a limit (`notification-history.jsonl`, a "Keep history" switch, paging, "Clear history"), the bell and the stationary ones' icons under the clock of an icons-only island (they fold into it after their moment), do not disturb (holding stationary ones until it ends), sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while oppas's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
 | Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/oppas/clipboard.json`), the latest under the menu island for a minute after a copy (the rail moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; oppas holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
 | Mod+C/X/V copy, cut and paste in any app: Ctrl+Shift+C/V in terminals (recognised by their .desktop files), Ctrl+C/X/V elsewhere | done, verified headless (Alacritty, zenity) |
 | Blur behind translucent windows and bars that ask for it (ext-background-effect-v1 and KDE's org_kde_kwin_blur, e.g. kitty's `background_blur`): a smithay framebuffer effect behind the window copies what's under it on the GPU (a halving blit) and blurs it with the same dual-Kawase passes, only when what's behind changed (a terminal redrawing itself costs nothing; a recompute is under 1 ms for a 2340×1773 window); rounded like the window, in screenshots and screencasts too; `[decoration] window_blur` | done, verified headless with kitty |
 | Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `OPPAS_BLUR_TIMING=<frames>` measures it) | done |
-| External plugins (JSON lines, see [docs/plugins.md](docs/plugins.md)) | done, with an example |
+| External plugins: programs speaking JSON lines that add widgets, toolbar buttons, a hub page, a home tile and notifications (buttons in colours of their own, progress bars, updates in place for timers, answers typed in place, every event back to the plugin); installed as folders in `~/.local/share/oppas/plugins`, found but off until switched on in Settings → Plugins, which shows each one's state and why one isn't running ([docs/plugins.md](docs/plugins.md); writing one: [docs/plugin-development.md](docs/plugin-development.md)) | done, unit-tested, verified headless with the two examples (fans, demo) |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, the menu island, the launcher, tab bars and the lock screen | done |
 | Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
 | opplaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
-| Workspaces, the scratchboard and other special workspaces (with their own `autostart` apps, whose windows open there out of sight), floating windows, fullscreen, maximize | done |
+| Workspaces, the scratchboard and other special workspaces (with their own `autostart` apps, whose windows open there out of sight, and a `label` of your choosing in the workspace indicator, "~" for a console), floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
 | Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
 | Night light: warmer colours through each monitor's gamma table, by hand, from sunset to sunrise (worked out from the weather's place or `[night]` latitude and longitude), between two times or always, fading in and out; a warmth slider previewed live; per monitor; an app that sets colours itself (noctalia) goes first and night light comes back after it; the hub's Monitors page, a toolbar button and a home tile | done, unit-tested (sun times, schedules), verified headless (where there's no gamma table); the colours to be confirmed on hardware |
@@ -69,7 +71,9 @@ Actions:
 - **Boards:** `board <next|prev|toggle-last|select N|pin|unpin|toggle-pin>` (N past the end
   picks the empty board; N counts pinned boards first), `move-to-board <N|next|prev|new> [silent]` (`new`: a new board right after the current one),
   `move-or-board <up|down>` (the tile swapped that way; past the board's edge the window goes to
-  the board above or below), `board-move <up|down>`. The old names
+  the board above or below), `board-move <up|down>` (Mod+PgUp/PgDn; a pinned board moves among
+  the pinned ones), `workspace-move <prev|next>` (Mod+Ctrl+PgUp/PgDn: the workspace swaps numbers
+  with the one there, its windows and boards staying). The old names
   (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
 - **Swipes:** three fingers on a touchpad or a touchscreen walk the boards (up: the next one,
   down: the previous one) and the workspaces (left: the next one, right: the previous one). The
@@ -82,16 +86,47 @@ Actions:
   ones, and `action = "none"` leaves that many fingers to the apps. On a touchscreen the fingers
   have to come down together (within 0.3 s), and what they had started in an app is cancelled.
 - **Tiles of the current board:** `focus <dir|next|prev>` (past the edge, focus moves to the next
-  output), `focus-or-board <up|down>` (past the edge, the board above or below, entered at the
-  tile nearest that edge), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
+  output), `focus-or-board <up|down>` (past the edge, the board above or below, with the window
+  it last had focused; one that had none is entered at the tile nearest that edge), `move <dir>` (swap), `resize <dir> [px]` (moves the edge facing `dir`, or at the
   canvas's edge the one behind it; a tile with no other tile in its row or column shrinks and
   leaves empty space, which the next window opened beside it fills, and which a window pinned
   from there leaves free on every board; a floating window's edges move within the work area),
   `toggle-split`, `layout <name>`, `place <dir|clear>` (where the next window opens next to
   the focused tile: on that side, halving it; the same side again toggles to sharing the
   space equally with the neighbour that way; `clear` goes back to the automatic split; `show`
-  and `hide` keep the indicator of that spot up without holding the modifiers).
-- **Tab groups:** `group <toggle|pop|next|prev|add <dir>>`; new windows join a focused group.
+  and `hide` keep the indicator of that spot up without holding the modifiers),
+  `expand <dir|commit|cancel>` (the focused tile over its neighbours: while the modifiers of
+  the `expand` binds are held, the indicator covers the tile, and each `expand <dir>` pushes
+  that edge of the cover over the windows that way, by the nearest one's extent that way. A
+  window reaching past the tile's side loses the part under the cover; one that would be
+  covered whole gives up half instead, so no window goes and every one stays a rectangle;
+  empty space is simply taken. Where the tile can't grow that way (the screen's edge, or no
+  way that keeps every window a rectangle), it shrinks toward it instead, its edge behind
+  following halfway: the windows behind that line up along the space it leaves take it,
+  otherwise it stays empty. So shrinking one way and growing another turns tiles around (two
+  side by side, Up then Right: one over the other). The same way again goes on through the
+  next windows, the opposite way takes a step back, and two ways at right angles can be
+  combined. Letting go of
+  the modifiers applies it in one go; Escape or `cancel` drops it, and started from
+  `oppas msg` it waits for `commit`).
+- **Tab groups:** `group <toggle|pop [dir]|next|prev|add <dir>|dir>`; `group <dir>` joins the
+  neighbour's group that way or, from a group, takes the window out of it to that side; new
+  windows join a focused group.
+- **Switching windows (Alt+Tab):** `switcher <next|prev|commit|cancel>`. The windows of every
+  workspace in a row over the blurred screen, by when each was last used on purpose (clicked,
+  touched or typed into; a window the focus only passed through doesn't count): the focused one
+  on the left, the one used before it picked, older ones on to the right. `next` opens it, or goes on to an older one
+  (`prev`: back; opening, the oldest); letting go of the modifiers that opened it goes to the
+  picked window (its workspace slides over, its board and tab come up), as do Enter and a click;
+  Escape or a click elsewhere stays. Under each window: its title and its workspace. Nothing
+  shows if the modifiers go within a tenth of a second, so a quick Alt+Tab just switches.
+- **Every board (Mod+Tab):** `overview <next|prev|up|down|left|right|commit|cancel>`. Every
+  workspace as a column of its boards (in rail order) over the blurred screen, side by side,
+  each column's board that's up in the middle row; `up`/`down` slide the picked column under
+  the selection, which stays in the middle row, `left`/`right` (and `next`/`prev`, which open
+  it) pick another column, scrolling sideways when they don't all fit. Letting go of the
+  modifiers that opened it (or Enter, or a click on a board) brings that board up; Escape
+  stays. Opened from `oppas msg`, either stays open until Enter or Escape.
 - **The menu island and rail:** `rail <full|compact|hidden|cycle>` on the active output (it
   starts as `[[output]] rail` or `[layout.rail] mode` says).
 - **Shell:** `launcher [toggle|open|close|type <text>]`, `hub [toggle|open|close] [page]`
@@ -108,7 +143,9 @@ Actions:
   (for good with no schedule), `night auto` goes back to the schedule, `night preview <kelvin|off>`
   shows a warmth on every monitor for now.
 - **Testing:** `pointer move <x> <y>`, `pointer click [left|right|middle]` act as the mouse;
-  `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>` as a touchscreen.
+  `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>` as a touchscreen;
+  `key press|release|tap <key>` as the keyboard (binds and all; key names as in binds, e.g.
+  `Alt_L`, `Tab`).
 - **Screenshots:** `screenshot [screen|region|all] [edit]`: the focused screen (or a region picked
   with slurp, or every screen) saved under `[screenshot] dir` and copied, or with `edit` handed to
   `[screenshot] editor`. The screens hold still from the moment it's asked for (the island's
@@ -129,8 +166,10 @@ the window there), Mod+Alt+1–9 bring up a board (Mod+Shift+1–9 move the wind
 Mod+Alt+Shift+1–9 move it and follow), Mod+Up/Down walk the tiles and on through the rail's
 boards, Mod+Shift+J back to the last board, Mod+N moves the window to a new board right after this one, Mod+Left/Right
 focus and Mod+Shift+arrows swap tiles (Mod+Shift+Up/Down past the board's edge move the window to
-the board above or below), Mod+Ctrl+arrows resize, Mod+J toggles the split, Mod+G
-groups and Mod+Ctrl+G pops a tab, Mod+Tab switches tabs, Mod+Alt+arrows choose where the next
+the board above or below), Mod+Ctrl+arrows resize, Mod+Alt+Shift+arrows (held) grow the
+tile over its neighbours, Mod+G groups and Mod+Ctrl+G pops a tab, Mod+Ctrl+Shift+arrows join
+the neighbour's group or leave it that way, Mod+] and Mod+[ switch tabs, Alt+Tab switches windows, Mod+Tab
+shows every workspace's boards, Mod+Alt+arrows choose where the next
 window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
 the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the
 window to every board, Mod+M cycles the menu island and rail (full, compact, hidden;
@@ -214,7 +253,7 @@ xe). The log says what it got (`priority:` and `GPU context priority:`).
 
 ```sh
 oppas msg board next               # any action
-oppas msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard, night
+oppas msg windows                   # or workspaces, outputs, focused, pointer, version, theme, panel, widgets, services, clipboard, night, interactions, overlay, plugins
 oppas msg event-stream              # one JSON line per state change
 ```
 

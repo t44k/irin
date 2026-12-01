@@ -67,6 +67,8 @@ pub enum MenuCmd {
     Press(String),
     /// Types into the focused input, for scripts and tests.
     Type(String),
+    /// Opens a page at something on it (`menu open notifications rules:firefox`).
+    OpenAt(String, String),
 }
 
 // Typed text stays out of the (debug) action log.
@@ -78,6 +80,7 @@ impl std::fmt::Debug for MenuCmd {
             MenuCmd::Close => f.write_str("Close"),
             MenuCmd::Key(key) => f.debug_tuple("Key").field(key).finish(),
             MenuCmd::Press(key) => f.debug_tuple("Press").field(key).finish(),
+            MenuCmd::OpenAt(page, arg) => f.debug_tuple("OpenAt").field(page).field(arg).finish(),
             MenuCmd::Type(_) => f.write_str("Type(<redacted>)"),
         }
     }
@@ -255,6 +258,7 @@ macro_rules! cx {
             clipboard: &$lb.clipboard,
             monitors: &$lb.monitors_cx,
             night: &$lb.night,
+            plugins: &$lb.oppmenu.plugin_entries,
         }
     };
 }
@@ -296,6 +300,8 @@ impl Oppas {
         if self.is_locked() {
             return;
         }
+        // Plugin folders added or taken away since: Settings lists them as they are.
+        self.rescan_plugins();
         let Some(output) = output.or_else(|| self.focused_output.clone()).or_else(|| self.outputs.first().map(|o| o.output.clone()))
         else {
             return;
@@ -940,7 +946,22 @@ impl Oppas {
                 }
             }
             MenuCmd::Type(text) => self.panel_type(&text),
+            MenuCmd::OpenAt(page, arg) => self.open_page_at(&page, &arg),
         }
+    }
+
+    /// Opens `page` and hands its plugin `arg` (what to show on it).
+    pub fn open_page_at(&mut self, page: &str, arg: &str) {
+        self.open_panel(None, Some(page.to_string()));
+        if self.oppmenu.panel.page != page {
+            return;
+        }
+        let Some(index) = self.oppmenu.index_of(page) else { return };
+        let mut effects = Vec::new();
+        let cx = cx!(self, None);
+        guarded(&mut self.oppmenu.plugins[index], |p| p.open_at(arg, &cx, &mut effects));
+        self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
+        self.refresh_panel();
     }
 
     /// What the panel shows, for `oppas msg panel`.

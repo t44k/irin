@@ -214,7 +214,7 @@ impl Oppas {
         self.rail_elements(shaders, ws, output, scale, &frames, out);
 
         // The column behind it.
-        let start_w = if mode == RailMode::Compact { full.column.loc.x - geo.loc.x + crate::wm::rail::COMPACT_W } else { 0.0 };
+        let start_w = if mode == RailMode::Compact { full.column.loc.x - geo.loc.x + self.compact_width() } else { 0.0 };
         let width = start_w + (away - start_w) * p;
         let column: Rect = Rectangle::new(geo.loc, (width.max(1.0), geo.size.h).into());
         let deco = &self.config.decoration;

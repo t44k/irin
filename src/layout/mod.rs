@@ -2,6 +2,7 @@
 //! windows pinned to every set (`pin`) and the cover-flow math (`tilt`). Arranging a workspace
 //! produces placements; rendering, hit-testing and the protocols only look at those.
 
+pub mod expand;
 pub mod pin;
 pub mod set;
 pub mod stage;

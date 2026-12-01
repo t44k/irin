@@ -31,6 +31,11 @@ pub fn state_dir() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("oppas")
 }
 
+/// `$XDG_DATA_HOME/oppas` (`~/.local/share/oppas`).
+pub fn data_dir() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share").join("oppas")
+}
+
 /// `$XDG_CACHE_HOME/oppas` (`~/.cache/oppas`).
 pub fn cache_dir() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache").join("oppas")

@@ -3,6 +3,7 @@
 pub mod action;
 pub mod edit;
 pub mod keys;
+pub mod notify;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,7 +52,8 @@ pub struct Config {
     pub mouse_binds: BTreeMap<String, String>,
     pub window_rule: Vec<WindowRuleConfig>,
     /// `[plugins.<id>]`: settings of built-in plugins (checked against their own types) and
-    /// external plugins (any table with an `exec`).
+    /// external plugins: installed ones (switched on by their table) and any table with an
+    /// `exec`.
     pub plugins: BTreeMap<String, toml::Table>,
 
     #[serde(skip)]
@@ -98,11 +100,15 @@ pub struct Compiled {
     pub binds: Vec<KeyBind>,
     pub mouse_binds: Vec<MouseBind>,
     pub rules: Vec<WindowRule>,
+    /// `[[notifications.rule]]`, ready to match.
+    pub notify_rules: Vec<notify::NotifyRule>,
     pub gestures: Vec<Gesture>,
     pub mod_key: Option<ModKey>,
     /// The modifiers of the `place <dir>` binds: holding them shows where the next window
     /// opens.
     pub place_mods: Option<keys::Mods>,
+    /// The modifiers of the `expand <dir>` binds: held, the focused tile's cover shows.
+    pub expand_mods: Option<keys::Mods>,
     /// Binds and gestures left out because they didn't parse (an action this build doesn't
     /// know, say): the rest of the file still applies.
     pub problems: Vec<String>,
@@ -630,13 +636,20 @@ pub struct NotificationsConfig {
     /// Seconds a pop-up stays when the app doesn't say (less for low urgency; critical ones
     /// stay until dismissed).
     pub timeout: f64,
-    /// Notifications kept for the notifications page (saved in the state directory).
+    /// Notifications waiting under the bell at most; older ones move to the history.
     pub history: usize,
+    /// Read notifications are written to the history file (the state directory), kept until
+    /// "Clear history"; off, only this session's show. Turning it off deletes nothing.
+    pub keep_history: bool,
     /// Played when a notification comes and its app asks for none: a name in the sound theme
     /// or a file; "" for silence. Do not disturb silences all but critical ones.
     pub sound: String,
     /// The freedesktop sound theme names are looked up in.
     pub sound_theme: String,
+    /// `[[notifications.app]]`: an app's mode (what the gear on a notification sets).
+    pub app: Vec<notify::NotifyAppConfig>,
+    /// `[[notifications.rule]]`: modes by app and content, checked first.
+    pub rule: Vec<notify::NotifyRuleConfig>,
 }
 
 impl Default for NotificationsConfig {
@@ -647,8 +660,11 @@ impl Default for NotificationsConfig {
             max_popups: 3,
             timeout: 6.0,
             history: 100,
+            keep_history: true,
             sound: "message-new-instant".into(),
             sound_theme: "freedesktop".into(),
+            app: Vec::new(),
+            rule: Vec::new(),
         }
     }
 }
@@ -968,6 +984,9 @@ pub struct SpringConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct SpecialConfig {
     pub name: String,
+    /// What the workspace indicator shows while it's up: any short text ("~" for a console);
+    /// "S" when not set.
+    pub label: Option<String>,
     /// Command spawned (into this special workspace) when it is shown while empty.
     pub spawn_on_empty: Option<String>,
     /// Commands started with oppas whose windows open here, without showing it.
@@ -988,6 +1007,7 @@ impl Default for SpecialConfig {
     fn default() -> Self {
         SpecialConfig {
             name: action::DEFAULT_SPECIAL.into(),
+            label: None,
             spawn_on_empty: None,
             autostart: Vec::new(),
             height: 1.0,
@@ -1196,14 +1216,13 @@ impl Config {
             None => ModKey::parse(&self.general.mod_key).context("general.mod")?,
         };
 
-        // Built-in plugins' tables must fit their types; others must say what to run.
+        // Built-in plugins' tables must fit their types. Others run their own `exec`, or the
+        // installed plugin of that name; one that's neither shows as not installed in Settings
+        // (a plugin folder going away doesn't break the config).
         for (id, table) in &self.plugins {
-            let checked = match id.as_str() {
-                "weather" => toml::Value::Table(table.clone()).try_into::<WeatherConfig>().map(drop),
-                _ if table.contains_key("exec") => Ok(()),
-                _ => bail!("plugins.{id}: no built-in plugin `{id}`, and no `exec` to run an external one"),
-            };
-            checked.with_context(|| format!("plugins.{id}"))?;
+            if id == "weather" {
+                toml::Value::Table(table.clone()).try_into::<WeatherConfig>().map(drop).with_context(|| format!("plugins.{id}"))?;
+            }
         }
 
         for (key, value) in [("start", &self.night.start), ("end", &self.night.end)] {
@@ -1377,11 +1396,18 @@ impl Config {
             .iter()
             .find(|b| matches!(b.action, Action::Place(action::PlaceCmd::Side(_))))
             .map(|b| b.combo.mods);
+        let expand_mods = binds.iter().find(|b| matches!(b.action, Action::Expand(action::ExpandCmd::Dir(_)))).map(|b| b.combo.mods);
         for problem in &problems {
             tracing::warn!("left out: {problem}");
         }
-        self.compiled = Compiled { binds, mouse_binds, rules, gestures, mod_key: Some(mod_key), place_mods, problems };
+        let notify_rules = notify::compile_rules(&self.notifications.rule)?;
+        self.compiled = Compiled { binds, mouse_binds, rules, notify_rules, gestures, mod_key: Some(mod_key), place_mods, expand_mods, problems };
         Ok(())
+    }
+
+    /// What the workspace indicator shows for the special workspace `name`.
+    pub fn special_label(&self, name: &str) -> String {
+        self.special.iter().find(|s| s.name == name).and_then(|s| s.label.clone()).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| "S".into())
     }
 
     pub fn special(&self, name: &str) -> SpecialConfig {
@@ -1444,6 +1470,15 @@ pub fn ensure_exists(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn special_workspaces_have_labels() {
+        let c = Config::parse("[[special]]\nname = \"qconsole\"\nlabel = \"~\"\n[[special]]\nname = \"special\"\n[[special]]\nname = \"blank\"\nlabel = \" \"\n", None).unwrap();
+        assert_eq!(c.special_label("qconsole"), "~");
+        assert_eq!(c.special_label("special"), "S", "without a label");
+        assert_eq!(c.special_label("blank"), "S", "a blank one doesn't count");
+        assert_eq!(c.special_label("unknown"), "S");
+    }
 
     #[test]
     fn a_bind_that_does_not_parse_is_left_out_alone() {

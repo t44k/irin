@@ -139,7 +139,8 @@ impl WidgetView {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum WorkspaceLabel {
     Regular(u32),
-    Special,
+    /// A special workspace, by its `label` ("S" without one).
+    Special(String),
 }
 
 /// The output a per-output widget is drawn on.
@@ -214,6 +215,38 @@ pub struct Cx<'a> {
     pub monitors: &'a MonitorsCx,
     /// Night light's override and preview.
     pub night: &'a crate::night::NightState,
+    /// External plugins, installed or configured, for the settings page.
+    pub plugins: &'a [PluginEntry],
+}
+
+/// An external plugin as the settings page lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginEntry {
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    /// In the plugins folder (else only in the config, with its own `exec`).
+    pub installed: bool,
+    /// Switched on: `[plugins.<id>]` is there, without `enabled = false`.
+    pub enabled: bool,
+    /// Its widgets' titles, once it said what they are.
+    pub widgets: Vec<String>,
+    /// Its glyph (as it said hello, else its manifest's).
+    pub glyph: Option<String>,
+    pub state: PluginState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PluginState {
+    Off,
+    Starting,
+    Running,
+    /// It exited (or couldn't start): why, and the last line it wrote to stderr.
+    NotRunning { reason: String, error: Option<String> },
+    /// The config names it, but there's neither an `exec` nor a folder for it.
+    NotInstalled,
+    /// Its folder can't be used (a bad manifest or name).
+    Broken(String),
 }
 
 /// What plugins ask for.
@@ -228,6 +261,8 @@ pub enum Effect {
     Flash(String),
     /// Opens the control center on a plugin's page.
     OpenPage(String),
+    /// Opens a plugin's page at something on it (its `open_at` gets the second part).
+    OpenPageAt(String, String),
     ClosePanel,
     /// Changes the config file (and applies it).
     EditConfig(Vec<ConfigEdit>),
@@ -295,6 +330,10 @@ pub trait Plugin {
 
     /// Its page was shown or hidden (to start or stop scanning, polling, countdowns).
     fn page_visible(&mut self, _visible: bool, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
+
+    /// The page was opened at `arg` (`menu open <page> <arg>`, another page's link): after
+    /// `page_visible`.
+    fn open_at(&mut self, _arg: &str, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
 
     /// Called after a `WakeIn`.
     fn tick(&mut self, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}

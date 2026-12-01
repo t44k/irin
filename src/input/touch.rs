@@ -22,7 +22,7 @@ use smithay::input::touch::{DownEvent, MotionEvent, UpEvent};
 use smithay::output::Output;
 use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
-use super::PointerHit;
+use super::{HitOwner, PointerHit};
 use crate::config::output_matches;
 use crate::state::{Oppas, State};
 use crate::wm::output_geometry;
@@ -250,7 +250,8 @@ impl State {
         let pointer = lb.seat.get_pointer().unwrap();
         // The hub, a tray menu and the launcher are modal (an overlay surface, slurp, is above
         // them); an app's popup menu grabs the pointer: the mouse handles them.
-        let modal = !lb.overlay_at(pos) && (lb.oppmenu.panel.is_open() || lb.tray_menu_open() || lb.launcher.output.is_some());
+        let modal = !lb.overlay_at(pos)
+            && (lb.oppmenu.panel.is_open() || lb.tray_menu_open() || lb.launcher.output.is_some() || lb.overlay_open());
         let hit = lb.hit_test(pos);
         let touch = lb.seat.get_touch();
         // Once a finger is on a client, the others go there too.
@@ -260,6 +261,9 @@ impl State {
         {
             let focus = match hit {
                 PointerHit::Surface { surface, origin, owner } => {
+                    if let HitOwner::Window(id) = owner {
+                        lb.note_interaction(id);
+                    }
                     if lb.touch.real.is_empty() {
                         lb.focus_owner(&owner);
                         lb.focus_by_pointer = true;

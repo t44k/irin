@@ -1,5 +1,6 @@
 //! The placement indicator: while the modifiers of the `place` binds are held (Mod+Alt by
-//! default), a blurred rectangle in the accent colour shows where the next window opens.
+//! default), a blurred rectangle in the accent colour shows where the next window opens. With
+//! the `expand` binds' (Mod+Alt+Shift), it covers the focused tile, and grows as it expands.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,8 @@ pub struct Placing {
     forced: bool,
     /// Kept up while the launcher opened from it is open.
     for_launcher: bool,
+    /// The `expand` binds' modifiers are the ones held: it shows the focused tile's cover.
+    expand: bool,
     /// The delayed show's redraw.
     timer: Option<RegistrationToken>,
     /// Whether it was meant to show at the last frame, and the fade's start.
@@ -68,7 +71,13 @@ impl Oppas {
     /// Follows the held modifiers (after every key event): the `place` binds' modifiers held
     /// show the indicator after a moment; letting go hides it.
     pub fn placing_mods(&mut self, mods: Mods, allowed: bool) {
-        let held = allowed && self.config.compiled.place_mods == Some(mods);
+        // The `expand` binds' modifiers show the focused tile's cover instead.
+        let expand = allowed && self.config.compiled.expand_mods == Some(mods);
+        if expand != self.placing.expand {
+            self.placing.expand = expand;
+            self.placing_redraw();
+        }
+        let held = expand || (allowed && self.config.compiled.place_mods == Some(mods));
         if held == self.placing.held_since.is_some() {
             return;
         }
@@ -97,6 +106,7 @@ impl Oppas {
         let p = &self.placing;
         p.forced
             || (p.for_launcher && self.launcher.output.is_some())
+            || self.expanding.is_some()
             || p.held_since.is_some_and(|since| p.eager || since.elapsed() >= DELAY)
     }
 
@@ -125,6 +135,10 @@ impl Oppas {
     /// Where the next window would open: the staged set of the workspace keyboard actions go
     /// to, on the output showing it.
     fn placement_preview(&self) -> Option<(Output, Rect)> {
+        // Expanding: the focused tile's cover instead.
+        if self.placing.expand || self.expanding.is_some() {
+            return self.expansion_preview();
+        }
         let output = self.active_output()?;
         let ws = self.focused_workspace_on(&output)?;
         let workspace = self.workspace(ws)?;

@@ -21,9 +21,11 @@ pub enum KeyAction {
 
 impl State {
     pub(super) fn on_keyboard<B: InputBackend>(&mut self, event: B::KeyboardKeyEvent) {
-        let keycode = event.key_code();
-        let key_state = event.state();
-        let time = event.time();
+        self.handle_key(event.key_code(), event.state(), event.time());
+    }
+
+    /// A key pressed or released, from a keyboard or `key press|release|tap`.
+    pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: InputTime) {
         self.restore_physical_keymap();
 
         if self.oppas.key_repeat.as_ref().is_some_and(|r| key_state == KeyState::Released && r.keycode == keycode)
@@ -41,6 +43,17 @@ impl State {
         let mods = crate::config::keys::Mods::from_state(&keyboard.modifier_state());
         let allowed = !self.oppas.is_locked() && !self.oppas.shortcuts_inhibited();
         self.oppas.placing_mods(mods, allowed);
+        // Letting go of the modifiers that opened Alt+Tab's or Super+Tab's overlay goes to what
+        // it has picked.
+        if self.oppas.overlay_mods(mods) {
+            self.cancel_key_repeat();
+            self.apply_pending_focus();
+            self.apply_pending_warp();
+        }
+        // So does letting go of the ones an expansion was started with: it's applied.
+        if self.oppas.expand_mods(mods) {
+            self.apply_pending_focus();
+        }
         match result {
             Some(Some(KeyAction::Bind { action, repeat })) => {
                 if repeat {
@@ -94,6 +107,33 @@ impl State {
         }
     }
 
+    /// The key that types `sym` in the current layout (unshifted).
+    fn keycode_for(&mut self, sym: Keysym) -> Option<Keycode> {
+        let keyboard = self.oppas.seat.get_keyboard()?;
+        keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            let layout = xkb.active_layout();
+            (8..256u32)
+                .map(Keycode::new)
+                .find(|&code| xkb.raw_syms_for_key_in_layout(code, layout).contains(&sym))
+        })
+    }
+
+    /// `key press|release|tap <sym>`: the key as if typed on a keyboard.
+    pub fn key_test(&mut self, cmd: crate::config::action::KeyCmd, sym: Keysym, time: InputTime) {
+        use crate::config::action::KeyCmd;
+        let Some(keycode) = self.keycode_for(sym) else {
+            tracing::warn!("no key produces {sym:?} in the current keymap");
+            return;
+        };
+        if matches!(cmd, KeyCmd::Press | KeyCmd::Tap) {
+            self.handle_key(keycode, KeyState::Pressed, time);
+        }
+        if matches!(cmd, KeyCmd::Release | KeyCmd::Tap) {
+            self.handle_key(keycode, KeyState::Released, time);
+        }
+    }
+
     /// Copy, cut or paste in the focused app, the way it takes them: Ctrl+C/X/V, or in a terminal
     /// Ctrl+Shift+C/V (a terminal can't cut, so cut copies there).
     pub fn send_clipboard_key(&mut self, shortcut: Shortcut, time: InputTime) {
@@ -116,14 +156,7 @@ impl State {
     /// modifiers restored, so nothing is left looking pressed to the client.
     pub fn send_shortcut(&mut self, sym: Keysym, shift: bool, time: InputTime) {
         let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
-        let keycode = keyboard.with_xkb_state(self, |context| {
-            let xkb = context.xkb().lock().unwrap();
-            let layout = xkb.active_layout();
-            (8..256u32)
-                .map(Keycode::new)
-                .find(|&code| xkb.raw_syms_for_key_in_layout(code, layout).contains(&sym))
-        });
-        let Some(keycode) = keycode else {
+        let Some(keycode) = self.keycode_for(sym) else {
             tracing::warn!("no key produces {sym:?} in the current keymap");
             return;
         };
@@ -140,6 +173,9 @@ impl State {
         keyboard.input_forward(self, keycode, KeyState::Pressed, SERIAL_COUNTER.next_serial(), time, false);
         keyboard.set_modifier_state(real);
         keyboard.input_forward(self, keycode, KeyState::Released, SERIAL_COUNTER.next_serial(), time, true);
+        if let Some(surface) = keyboard.current_focus() {
+            self.oppas.note_surface_interaction(&surface);
+        }
     }
 }
 
@@ -168,6 +204,47 @@ impl Oppas {
         // A layer surface picking something over everything (slurp) gets the keys the
         // launcher, hub and lists below would take.
         let grab = self.overlay_grab();
+
+        // Alt+Tab's and Super+Tab's overlay has the keyboard, whatever modifiers are held (they
+        // are what keeps it open).
+        if self.overlay_open() && !grab && !self.is_locked() {
+            if handle.modified_sym().is_modifier_key() {
+                return FilterResult::Forward;
+            }
+            let Some(sym) = handle.raw_latin_sym_or_raw_current_sym() else {
+                self.suppressed_keys.insert(keycode);
+                return FilterResult::Intercept(None);
+            };
+            self.suppressed_keys.insert(keycode);
+            // Its own binds (Alt+Tab again) and the screenshot and media keys work as usual.
+            let combo = Mods::from_state(mods);
+            if let Some(bind) = self.config.compiled.binds.iter().find(|b| {
+                b.combo.mods == combo
+                    && b.combo.key == sym
+                    && (matches!(b.action, Action::Switcher(_) | Action::Overview(_)) || passes_modals(sym))
+            }) {
+                use crate::config::action::{OverviewCmd, SwitcherCmd};
+                // Holding Tab walks on, as it does in the overlay without the bind.
+                let walks = matches!(
+                    bind.action,
+                    Action::Switcher(SwitcherCmd::Next | SwitcherCmd::Prev) | Action::Overview(OverviewCmd::Next | OverviewCmd::Prev)
+                );
+                let (action, repeat) = (bind.action.clone(), bind.repeat || walks);
+                return FilterResult::Intercept(Some(KeyAction::Bind { action, repeat }));
+            }
+            let switcher = self.overlay_active().is_some_and(|o| matches!(o.kind, crate::wm::overlay::OverlayKind::Switcher { .. }));
+            return FilterResult::Intercept(
+                overlay_key(sym, mods.shift, switcher).map(|(action, repeat)| KeyAction::Bind { action, repeat }),
+            );
+        }
+
+        // Escape drops an expansion under way (the keys still held).
+        if self.expanding.is_some() && !grab && handle.modified_sym() == Keysym::Escape {
+            self.suppressed_keys.insert(keycode);
+            self.expand_cancel();
+            return FilterResult::Intercept(None);
+        }
+
         let modal = !grab
             && !self.is_locked()
             && (self.launcher.output.is_some()
@@ -274,6 +351,13 @@ impl Oppas {
         if pasting {
             self.paste_asked();
         }
+        // A key typed into a window (not a modifier, which may just be the start of a bind) is
+        // using it on purpose.
+        if !sym.is_modifier_key()
+            && let Some(surface) = self.seat.get_keyboard().and_then(|k| k.current_focus())
+        {
+            self.note_surface_interaction(&surface);
+        }
         FilterResult::Forward
     }
 
@@ -286,6 +370,25 @@ impl Oppas {
             .keyboard_shortcuts_inhibitor_for_surface(&surface)
             .is_some_and(|inhibitor| inhibitor.is_active())
     }
+}
+
+/// What a key does in Alt+Tab's switcher (`switcher`) or Super+Tab's overview, and whether it
+/// repeats.
+fn overlay_key(sym: Keysym, shift: bool, switcher: bool) -> Option<(Action, bool)> {
+    use crate::config::action::{OverviewCmd as O, SwitcherCmd as S};
+    let (s, o, repeat) = match sym {
+        Keysym::Escape => (S::Cancel, O::Cancel, false),
+        Keysym::Return | Keysym::KP_Enter | Keysym::space => (S::Commit, O::Commit, false),
+        Keysym::Tab if !shift => (S::Next, O::Next, true),
+        Keysym::Tab | Keysym::ISO_Left_Tab => (S::Prev, O::Prev, true),
+        // The newest window is on the left: right goes to older ones.
+        Keysym::Left | Keysym::KP_Left => (S::Prev, O::Left, true),
+        Keysym::Right | Keysym::KP_Right => (S::Next, O::Right, true),
+        Keysym::Up | Keysym::KP_Up if !switcher => (S::Cancel, O::Up, true),
+        Keysym::Down | Keysym::KP_Down if !switcher => (S::Cancel, O::Down, true),
+        _ => return None,
+    };
+    Some((if switcher { Action::Switcher(s) } else { Action::Overview(o) }, repeat))
 }
 
 /// What a key does in the control center (`ctrl` is Ctrl or Alt held).

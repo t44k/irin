@@ -8,6 +8,15 @@ use crate::layout::set::Tile;
 use crate::layout::tiling::{Placement, Reach, Rect, edge_tile, neighbor, new_tiling};
 use crate::state::Oppas;
 
+/// The pin order of the pinned board before (`up`) or after the one with `order`, among
+/// `orders` (in any order).
+fn pinned_neighbour(orders: &[u64], order: u64, up: bool) -> Option<u64> {
+    let mut sorted = orders.to_vec();
+    sorted.sort_unstable();
+    let i = sorted.iter().position(|&o| o == order)?;
+    if up { i.checked_sub(1).map(|j| sorted[j]) } else { sorted.get(i + 1).copied() }
+}
+
 impl Oppas {
     /// The workspace keyboard actions apply to.
     fn action_workspace(&self) -> Option<WorkspaceId> {
@@ -102,8 +111,8 @@ impl Oppas {
     }
 
     /// Focuses the tile above or below (`focus_dir`); past the set's edge, stages the set above or
-    /// below (as `stage cycle-prev|next`) and focuses its tile at the edge it was entered from,
-    /// nearest to where the focus was, so walking on visits every tile of every set.
+    /// below (as `stage cycle-prev|next`) with the window it remembers focused; one that remembers
+    /// none gets its tile at the edge it was entered from, nearest to where the focus was.
     pub fn focus_or_set(&mut self, dir: Direction) {
         if self.focus_dir(dir) {
             return;
@@ -118,8 +127,9 @@ impl Oppas {
         }
         let area = workspace.tiling_area;
         let set = workspace.set_mut();
+        let remembers = set.focus.is_some_and(|id| set.contains(id));
         let rects = set.tiling.arrange(area, gap);
-        if let Some(id) = edge_tile(&rects, down, near_x).and_then(|t| set.tile(t)).and_then(Tile::active_window) {
+        if !remembers && let Some(id) = edge_tile(&rects, down, near_x).and_then(|t| set.tile(t)).and_then(Tile::active_window) {
             set.focus = Some(id);
         }
         self.after_set_change(ws);
@@ -361,7 +371,8 @@ impl Oppas {
         let set = workspace.set_mut();
         let changed = match cmd {
             GroupCmd::Toggle => set.toggle_group(stage),
-            GroupCmd::Pop => set.pop_from_group(stage),
+            GroupCmd::Pop(side) => set.pop_from_group(stage, side),
+            GroupCmd::Side(dir) => set.group_side(dir, stage, gap),
             GroupCmd::Next => set.cycle_tab(true).is_some(),
             GroupCmd::Prev => set.cycle_tab(false).is_some(),
             GroupCmd::Add(dir) => set.join_neighbor(dir, stage, gap),
@@ -427,12 +438,52 @@ impl Oppas {
         self.after_set_change(ws);
     }
 
-    /// Moves the staged set one place up or down the strip.
+    /// Moves the staged set one place up or down the rail. A pinned one changes places with the
+    /// pinned one next to it (they lead every workspace's rail, in their own order).
     pub fn set_move(&mut self, dir: Direction) {
         let Some(ws) = self.action_workspace() else { return };
         let up = dir == Direction::Up;
+        if let Some(order) = self.workspace(ws).and_then(|w| w.strip.current().pinned) {
+            if self.move_pinned(order, up) {
+                self.arrange_all();
+            }
+            return;
+        }
         if self.workspace_mut(ws).is_some_and(|w| w.strip.move_current(up)) {
             self.arrange_workspace(ws);
         }
+    }
+
+    /// Swaps the pinned board with pin order `order` with the pinned one before (`up`) or after it.
+    fn move_pinned(&mut self, order: u64, up: bool) -> bool {
+        let orders: Vec<u64> =
+            self.workspaces.iter().filter(|w| !w.is_special()).flat_map(|w| w.strip.sets.iter().filter_map(|s| s.pinned)).collect();
+        let Some(other) = pinned_neighbour(&orders, order, up) else { return false };
+        for workspace in self.workspaces.iter_mut().filter(|w| !w.is_special()) {
+            for set in &mut workspace.strip.sets {
+                set.pinned = match set.pinned {
+                    Some(o) if o == order => Some(other),
+                    Some(o) if o == other => Some(order),
+                    keep => keep,
+                };
+            }
+            workspace.strip.normalize();
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_boards_change_places_with_their_neighbours() {
+        let orders = [7, 2, 5];
+        assert_eq!(pinned_neighbour(&orders, 5, true), Some(2));
+        assert_eq!(pinned_neighbour(&orders, 5, false), Some(7));
+        assert_eq!(pinned_neighbour(&orders, 2, true), None, "the first stays first");
+        assert_eq!(pinned_neighbour(&orders, 7, false), None, "the last pinned one stays above the others");
+        assert_eq!(pinned_neighbour(&orders, 9, true), None);
     }
 }

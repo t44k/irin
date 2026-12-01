@@ -282,6 +282,28 @@ impl State {
                 })
             }
             Some("clipboard") => json!({ "ok": true, "clipboard": lb.clipboard_snapshot() }),
+            Some("notifications") => json!({ "ok": true, "notifications": lb.notifications_snapshot() }),
+            Some("interactions") => {
+                let entry = |id: crate::wm::WindowId| {
+                    lb.window(id).map(|w| json!({
+                        "id": w.id.0,
+                        "app_id": w.app_id,
+                        "title": w.title,
+                        "workspace": lb.workspace(w.workspace).map(|ws| ws.name()),
+                    }))
+                };
+                json!({
+                    "ok": true,
+                    "interactions": lb.interactions.iter().map(|id| id.0).collect::<Vec<_>>(),
+                    "order": lb.recent_windows().into_iter().filter_map(entry).collect::<Vec<_>>(),
+                })
+            }
+            Some("overlay") => json!({ "ok": true, "overlay": lb.overlay_snapshot() }),
+            Some("plugins") => {
+                let mut snapshot = lb.plugins_snapshot();
+                snapshot["ok"] = json!(true);
+                snapshot
+            }
             Some("focused") => {
                 let w = lb.focused_window().and_then(|id| lb.window(id));
                 json!({ "ok": true, "window": w.map(|w| json!({ "id": w.id.0, "app_id": w.app_id, "title": w.title })) })
@@ -317,7 +339,7 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
 
 const QUERIES: &[&str] = &[
     "version", "windows", "workspaces", "outputs", "focused", "pointer", "theme", "panel", "widgets", "services", "clipboard", "night",
-    "event-stream",
+    "notifications", "interactions", "overlay", "plugins", "event-stream",
 ];
 
 /// What night light does on a monitor.

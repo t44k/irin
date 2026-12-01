@@ -7,8 +7,9 @@
 
 use crate::config::{Color, UiConfig};
 use crate::oppmenu::TOOLBAR_H;
-use crate::oppmenu::popups::{self, ACTIONS_H, EDGE, GAP, ICON, MARGIN, MORE_H, PAD as POP_PAD};
+use crate::oppmenu::popups::{self, ACTIONS_H, EDGE, GAP, ICON, MARGIN, MORE_H, MORE_IN_H, PAD as POP_PAD};
 use crate::oppmenu::plugin::{Ink, ToolView, WidgetView};
+use crate::services::state::NotifyMode;
 use crate::theme::{Colors, Palette, Role};
 use crate::ui::node::layout::Bounds;
 use crate::ui::node::text::{Fonts, layout_on};
@@ -56,6 +57,35 @@ pub struct BarContent {
     /// Tray icons (a row of the fold-out under the toolbar), and the hovered one.
     pub tray: Vec<TrayView>,
     pub hover_tray: Option<String>,
+    /// For the icons-only island: the bell (with the unread count, or crossed out while not
+    /// disturbing), and the notifications staying on screen, by their app's icon.
+    pub bell: Option<WidgetView>,
+    pub stationary: Vec<StationaryView>,
+}
+
+/// A notification staying on screen, as the icons-only island shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StationaryView {
+    pub id: u32,
+    /// Its app's icon (`icon:<name>`, `file:<path>`, `notif:<id>`).
+    pub image: Option<String>,
+    /// Shown without a picture.
+    pub initial: Option<char>,
+    pub critical: bool,
+}
+
+/// The icons-only island's rows under the clock and workspace: the bell's, and one per
+/// notification staying on screen (the last of them "+N" when more stay than fit).
+pub const COMPACT_BELL_H: f64 = 26.0;
+pub const COMPACT_ICON: f64 = 26.0;
+pub const COMPACT_ICON_ROW: f64 = 32.0;
+pub const COMPACT_MAX_ICONS: usize = 4;
+
+/// How much taller the icons-only island gets for the bell and `icons` stationary ones.
+pub fn compact_extra(bell: bool, icons: usize) -> f64 {
+    let rows = icons.min(COMPACT_MAX_ICONS) as f64 * COMPACT_ICON_ROW;
+    let extra = if bell { COMPACT_BELL_H } else { 0.0 } + rows;
+    if extra > 0.0 { extra + 4.0 } else { 0.0 }
 }
 
 /// A copy as drawn under the menubar.
@@ -109,19 +139,44 @@ pub enum ClipTarget {
     More,
 }
 
+/// An action button on a pop-up, with the colours its sender picked (specs, resolved when
+/// drawn).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PopupAction {
+    pub key: String,
+    pub label: String,
+    pub color: Option<crate::services::state::ButtonColor>,
+}
+
 /// A notification pop-up as drawn.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PopupView {
     pub id: u32,
+    /// Its app's key: the stack it belongs to.
+    pub key: String,
     pub app: String,
+    /// Where in the app it came from ("github.com").
+    pub origin: Option<String>,
     /// "now", "5 min".
     pub age: String,
     pub summary: String,
     pub body: String,
     /// `notif:<id>`, `icon:<name>` or `file:<path>`.
     pub image: Option<String>,
-    pub actions: Vec<(String, String)>,
+    pub actions: Vec<PopupAction>,
+    /// A glyph in place of a missing picture (its plugin's; a bell without one).
+    pub glyph: Option<String>,
     pub critical: bool,
+    /// Stays until dismissed (a pin by its age).
+    pub stationary: bool,
+    /// A progress bar, 0..=100 (the `value` hint).
+    pub progress: Option<u8>,
+    /// Others of its app hidden behind it ("+2 more from Slack").
+    pub more: usize,
+    /// Its stack is opened out: the line opens the notifications page instead.
+    pub expanded: bool,
+    /// The gear's choice is open on it: the app's mode, and whether a rule decides instead.
+    pub chooser: Option<(NotifyMode, bool)>,
     /// Logical pixels, as measured.
     pub height: u32,
     pub body_lines: u8,
@@ -136,6 +191,24 @@ pub enum PopupTarget {
     Action(u32, String),
     /// "+2 more": the notifications page.
     More,
+    /// "+2 more from Slack": that app's stack opened out.
+    Expand(String),
+    /// The gear: how its app's notifications show.
+    Gear(u32),
+    /// A mode picked for its app.
+    SetMode(u32, NotifyMode),
+    /// "More…": the rules, at its app.
+    Rules(u32),
+}
+
+impl PopupTarget {
+    /// The notification it belongs to.
+    pub fn id(&self) -> Option<u32> {
+        match self {
+            PopupTarget::Open(id) | PopupTarget::Close(id) | PopupTarget::Action(id, _) | PopupTarget::Gear(id) | PopupTarget::SetMode(id, _) | PopupTarget::Rules(id) => Some(*id),
+            PopupTarget::More | PopupTarget::Expand(_) => None,
+        }
+    }
 }
 
 /// The card's shape: `base` logical pixels of menubar, then `popups` of pop-ups and `clips` of
@@ -187,16 +260,16 @@ impl Style<'_> {
     }
 }
 
-/// The compact island, `width` × `height` logical: the clock as hour over minute, and the
-/// workspace in its box under them.
+/// The compact island, `width` × `height` logical: the clock as hour over minute and the
+/// workspace in its box in the top `base`, then the bell and the notifications staying on screen
+/// (the bell's box is the "notifications" widget's; an icon's opens its notification).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_compact(
     cr: &cairo::Context,
     scale: f64,
-    width: f64,
-    height: f64,
-    clock: Option<&str>,
-    workspace: Option<&WidgetView>,
+    (width, height, base): (f64, f64, f64),
+    content: &BarContent,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
     ui: &UiConfig,
     colors: &Colors,
     palette: &Palette,
@@ -209,7 +282,9 @@ pub fn draw_compact(
     cr.set_line_width(1.0);
     let _ = cr.stroke();
     let fonts = Fonts::new(ui);
-    let parts: Vec<&str> = clock.map(|c| c.split(|ch: char| !ch.is_alphanumeric()).filter(|p| !p.is_empty()).take(2).collect()).unwrap_or_default();
+    let workspace = content.workspace.as_ref();
+    let parts: Vec<&str> =
+        content.clock.as_deref().map(|c| c.split(|ch: char| !ch.is_alphanumeric()).filter(|p| !p.is_empty()).take(2).collect()).unwrap_or_default();
     let font = fonts.scaled(if parts.len() > 1 { 1.35 } else { 0.9 }, true);
     let layouts: Vec<_> = parts.iter().map(|p| layout_on(cr, &font, p, Some(width), false)).collect();
     let label = workspace.and_then(|w| w.text.as_deref()).map(|t| layout_on(cr, &fonts.scaled(0.9, true), t, Some(width), false));
@@ -223,7 +298,7 @@ pub fn draw_compact(
     let box_h = label.as_ref().map(|l| layout_size(l).1 + 2.0);
     let clock_h: f64 = layouts.iter().map(|l| ink(l).1).sum::<f64>() + LINE_GAP * layouts.len().saturating_sub(1) as f64;
     let total = clock_h + box_h.map_or(0.0, |h| h + if layouts.is_empty() { 0.0 } else { BOX_GAP });
-    let mut y = ((height - total) / 2.0).round();
+    let mut y = ((base.min(height) - total) / 2.0).round();
     for (i, layout) in layouts.iter().enumerate() {
         let (w, _) = layout_size(layout);
         let (top, h) = ink(layout);
@@ -247,7 +322,82 @@ pub fn draw_compact(
         cr.move_to((width - tw) / 2.0, y + (box_h - th) / 2.0);
         pangocairo::functions::show_layout(cr, label);
     }
-    BarLayout::default()
+
+    // Under them, the bell and the notifications staying on screen.
+    let mut out = BarLayout::default();
+    let mut y = base;
+    if content.bell.is_some() || !content.stationary.is_empty() {
+        cr.rectangle(8.0, y, width - 16.0, 1.0);
+        set_color(cr, colors.highlight);
+        let _ = cr.fill();
+        y += 4.0;
+    }
+    if let Some(bell) = &content.bell {
+        let style = Style {
+            clock_font: String::new(),
+            small_font: fonts.scaled(0.8, false),
+            bold_small: fonts.scaled(0.8, true),
+            bold_tiny: fonts.scaled(0.72, true),
+            fonts: fonts.clone(),
+            colors,
+            palette,
+        };
+        let w = widget_width(cr, bell, width, &style);
+        draw_widget(cr, (width - w) / 2.0, y + COMPACT_BELL_H / 2.0, bell, width, &style);
+        out.widgets.push((Bounds::new(0.0, y, width, COMPACT_BELL_H), "notifications".into()));
+        y += COMPACT_BELL_H;
+    }
+    let overflow = content.stationary.len() > COMPACT_MAX_ICONS;
+    for (i, n) in content.stationary.iter().take(COMPACT_MAX_ICONS).enumerate() {
+        let (cx, cy) = (width / 2.0, y + COMPACT_ICON_ROW / 2.0);
+        let (x0, y0) = (cx - COMPACT_ICON / 2.0, cy - COMPACT_ICON / 2.0);
+        let row = Bounds::new(0.0, y, width, COMPACT_ICON_ROW);
+        if overflow && i + 1 == COMPACT_MAX_ICONS {
+            // The rest: how many more stay.
+            let more = layout_on(cr, &fonts.scaled(0.8, true), &format!("+{}", content.stationary.len() - i), None, false);
+            let (tw, th) = layout_size(&more);
+            cr.move_to(cx - tw / 2.0, cy - th / 2.0);
+            set_color(cr, colors.dim);
+            pangocairo::functions::show_layout(cr, &more);
+            out.widgets.push((row, "notifications".into()));
+            break;
+        }
+        match n.image.as_deref().and_then(images) {
+            Some(image) => {
+                let k = COMPACT_ICON / f64::from(image.width().max(image.height()).max(1));
+                let _ = cr.save();
+                rounded_rect(cr, x0, y0, COMPACT_ICON, COMPACT_ICON, [6.0; 4]);
+                cr.clip();
+                cr.translate(x0, y0);
+                cr.scale(k, k);
+                let _ = cr.set_source_surface(&image, 0.0, 0.0);
+                cr.source().set_filter(cairo::Filter::Good);
+                let _ = cr.paint();
+                let _ = cr.restore();
+            }
+            None => {
+                rounded_rect(cr, x0, y0, COMPACT_ICON, COMPACT_ICON, [COMPACT_ICON / 2.0; 4]);
+                set_color(cr, palette.get(Role::SecondaryContainer));
+                let _ = cr.fill();
+                let text = n.initial.map_or_else(|| "\u{f009a}".to_string(), |c| c.to_string());
+                let font = if n.initial.is_some() { fonts.scaled(0.9, true) } else { fonts.icon(None) };
+                let layout = layout_on(cr, &font, &text, None, false);
+                let (tw, th) = layout_size(&layout);
+                cr.move_to(cx - tw / 2.0, cy - th / 2.0);
+                set_color(cr, palette.get(Role::OnSecondaryContainer));
+                pangocairo::functions::show_layout(cr, &layout);
+            }
+        }
+        if n.critical {
+            rounded_rect(cr, x0 - 2.0, y0 - 2.0, COMPACT_ICON + 4.0, COMPACT_ICON + 4.0, [8.0; 4]);
+            set_color(cr, colors.warning);
+            cr.set_line_width(1.5);
+            let _ = cr.stroke();
+        }
+        out.popups.push((row, PopupTarget::Open(n.id)));
+        y += COMPACT_ICON_ROW;
+    }
+    out
 }
 
 /// Draws the card into `cr` (physical pixels at `scale`).
@@ -625,8 +775,9 @@ fn draw_popups(
     for popup in &content.popups {
         let (x, w, h) = (MARGIN, width - 2.0 * MARGIN, f64::from(popup.height));
         let id = popup.id;
+        let hovered = hover.and_then(PopupTarget::id) == Some(id);
         rounded_rect(cr, x, y, w, h, [12.0; 4]);
-        let lift = if hover == Some(&PopupTarget::Open(id)) { 0.10 } else { 0.06 };
+        let lift = if hovered { 0.10 } else { 0.06 };
         set_color(cr, colors.fg.with_alpha(lift));
         let _ = cr.fill();
         if popup.critical {
@@ -657,7 +808,8 @@ fn draw_popups(
                 rounded_rect(cr, ix, iy, ICON, ICON, [ICON / 2.0; 4]);
                 set_color(cr, style.palette.get(Role::SecondaryContainer));
                 let _ = cr.fill();
-                let layout = layout_on(cr, &style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 1.2)), "\u{f009a}", None, false);
+                let glyph = popup.glyph.as_deref().unwrap_or("\u{f009a}");
+                let layout = layout_on(cr, &style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 1.2)), glyph, None, false);
                 let (gw, gh) = layout_size(&layout);
                 cr.move_to(ix + (ICON - gw) / 2.0, iy + (ICON - gh) / 2.0);
                 set_color(cr, style.palette.get(Role::OnSecondaryContainer));
@@ -665,32 +817,97 @@ fn draw_popups(
             }
         }
 
-        // The close button on the app line, then the summary and the body.
+        // The close button and the gear (on the card under the pointer) on the app line, then
+        // the summary and the body.
         let tx = ix + ICON + 10.0;
+        let small_icon = style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 0.9));
         let close = Bounds::new(x + w - POP_PAD - 20.0, y + POP_PAD - 4.0, 22.0, 22.0);
-        if hover == Some(&PopupTarget::Close(id)) {
-            rounded_rect(cr, close.x, close.y, close.w, close.h, [11.0; 4]);
-            set_color(cr, colors.fg.with_alpha(0.12));
-            let _ = cr.fill();
+        let gear = Bounds::new(close.x - 26.0, close.y, 22.0, 22.0);
+        let mut buttons = vec![(close, "\u{f0156}", PopupTarget::Close(id))];
+        if hovered || popup.chooser.is_some() {
+            buttons.push((gear, "\u{f0493}", PopupTarget::Gear(id)));
         }
-        let glyph = layout_on(cr, &style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 0.9)), "\u{f0156}", None, false);
-        let (gw, gh) = layout_size(&glyph);
-        cr.move_to(close.x + (close.w - gw) / 2.0, close.y + (close.h - gh) / 2.0);
-        set_color(cr, colors.dim);
-        pangocairo::functions::show_layout(cr, &glyph);
-        boxes.push((close, PopupTarget::Close(id)));
+        for (b, glyph, target) in buttons {
+            if hover == Some(&target) || (popup.chooser.is_some() && matches!(target, PopupTarget::Gear(_))) {
+                rounded_rect(cr, b.x, b.y, b.w, b.h, [11.0; 4]);
+                set_color(cr, colors.fg.with_alpha(0.12));
+                let _ = cr.fill();
+            }
+            let glyph = layout_on(cr, &small_icon, glyph, None, false);
+            let (gw, gh) = layout_size(&glyph);
+            cr.move_to(b.x + (b.w - gw) / 2.0, b.y + (b.h - gh) / 2.0);
+            set_color(cr, colors.dim);
+            pangocairo::functions::show_layout(cr, &glyph);
+            boxes.push((b, target));
+        }
 
+        // "Firefox · github.com  5 min", and a pin when it stays.
         let age = layout_on(cr, &app_font, &popup.age, None, false);
         let (age_w, _) = layout_size(&age);
-        let app_w = (close.x - 6.0 - age_w - 8.0 - tx).max(20.0);
-        let app = layout_on(cr, &app_font, &popup.app, Some(app_w), false);
+        let pin = popup.stationary.then(|| layout_on(cr, &style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 0.75)), "\u{f0403}", None, false));
+        let pin_w = pin.as_ref().map_or(0.0, |p| layout_size(p).0 + 4.0);
+        let app_w = (gear.x - 6.0 - age_w - pin_w - 8.0 - tx).max(20.0);
+        let app_text = match &popup.origin {
+            Some(origin) => format!("{} · {origin}", popup.app),
+            None => popup.app.clone(),
+        };
+        let app = layout_on(cr, &app_font, &app_text, Some(app_w), false);
         let (aw, ah) = layout_size(&app);
         cr.move_to(tx, y + POP_PAD);
         set_color(cr, colors.dim);
         pangocairo::functions::show_layout(cr, &app);
         cr.move_to(tx + aw + 8.0, y + POP_PAD);
         pangocairo::functions::show_layout(cr, &age);
+        if let Some(pin) = &pin {
+            let (_, ph) = layout_size(pin);
+            cr.move_to(tx + aw + 8.0 + age_w + 4.0, y + POP_PAD + (ah - ph) / 2.0);
+            set_color(cr, style.palette.get(Role::Primary));
+            pangocairo::functions::show_layout(cr, pin);
+        }
         let mut ty = y + POP_PAD + ah;
+
+        // The gear's choice instead of the text: the four modes, and the rules.
+        if let Some((mode, ruled)) = popup.chooser {
+            let title = if ruled { format!("A rule decides for {}", popup.app) } else { format!("How {} notifications show", popup.app) };
+            let title = layout_on(cr, &body_font, &title, Some(x + w - POP_PAD - tx), false);
+            cr.move_to(tx, ty + 2.0);
+            set_color(cr, colors.fg);
+            pangocairo::functions::show_layout(cr, &title);
+            ty += layout_size(&title).1 + 8.0;
+            let (pw, ph) = (((x + w - POP_PAD - tx) - 6.0) / 2.0, ACTIONS_H);
+            for (i, choice) in NotifyMode::ALL.into_iter().enumerate() {
+                let pill = Bounds::new(tx + (i % 2) as f64 * (pw + 6.0), ty + (i / 2) as f64 * (ph + 6.0), pw, ph);
+                let target = PopupTarget::SetMode(id, choice);
+                rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, [ph / 2.0; 4]);
+                set_color(cr, if choice == mode { style.palette.get(Role::SecondaryContainer) } else { colors.fg.with_alpha(0.06) });
+                let _ = cr.fill();
+                if hover == Some(&target) {
+                    rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, [ph / 2.0; 4]);
+                    set_color(cr, colors.fg.with_alpha(0.08));
+                    let _ = cr.fill();
+                }
+                let label = layout_on(cr, &app_font, choice.label(), Some(pw - 8.0), false);
+                let (lw, lh) = layout_size(&label);
+                cr.move_to(pill.x + (pill.w - lw) / 2.0, pill.y + (pill.h - lh) / 2.0);
+                set_color(cr, if choice == mode { style.palette.get(Role::OnSecondaryContainer) } else { colors.fg });
+                pangocairo::functions::show_layout(cr, &label);
+                boxes.push((pill, target));
+            }
+            let more = layout_on(cr, &app_font, "More…", None, false);
+            let (mw, mh) = layout_size(&more);
+            let link = Bounds::new(x + w - POP_PAD - mw - 12.0, y + h - POP_PAD - mh - 4.0, mw + 12.0, mh + 4.0);
+            if hover == Some(&PopupTarget::Rules(id)) {
+                rounded_rect(cr, link.x, link.y, link.w, link.h, [link.h / 2.0; 4]);
+                set_color(cr, colors.fg.with_alpha(0.08));
+                let _ = cr.fill();
+            }
+            cr.move_to(link.x + 6.0, link.y + 2.0);
+            set_color(cr, colors.accent);
+            pangocairo::functions::show_layout(cr, &more);
+            boxes.push((link, PopupTarget::Rules(id)));
+            y += h + GAP;
+            continue;
+        }
         if !popup.summary.is_empty() {
             let summary = layout_on(cr, &summary_font, &popup.summary, Some(text_w), false);
             cr.move_to(tx, ty);
@@ -705,32 +922,72 @@ fn draw_popups(
             cr.move_to(tx, ty);
             set_color(cr, colors.dim);
             pangocairo::functions::show_layout(cr, &body);
+            ty += layout_size(&body).1;
+        }
+        if let Some(value) = popup.progress {
+            draw_bar(cr, tx, ty + popups::PROGRESS_H / 2.0, text_w, 4.0, f64::from(value) / 100.0, colors.highlight, colors.accent);
         }
 
-        // Actions along the bottom.
-        let mut ax = tx;
-        let ay = y + h - POP_PAD - ACTIONS_H;
-        for (key, label) in &popup.actions {
-            let layout = layout_on(cr, &app_font, label, Some(120.0), false);
+        // "+2 more from Slack" at the bottom: its app's stack opened out (or, opened out
+        // already, the notifications page).
+        let more_h = if popup.more > 0 { MORE_IN_H } else { 0.0 };
+        if popup.more > 0 {
+            let (text, target) = if popup.expanded {
+                (format!("+{} more", popup.more), PopupTarget::More)
+            } else {
+                (format!("+{} more from {}", popup.more, popup.app), PopupTarget::Expand(popup.key.clone()))
+            };
+            let layout = layout_on(cr, &app_font, &text, Some(text_w), false);
             let (lw, lh) = layout_size(&layout);
-            let bw = lw + 20.0;
-            if ax + bw > x + w - POP_PAD {
-                break;
-            }
-            let target = PopupTarget::Action(id, key.clone());
-            rounded_rect(cr, ax, ay, bw, ACTIONS_H, [ACTIONS_H / 2.0; 4]);
-            set_color(cr, style.palette.get(Role::SecondaryContainer));
-            let _ = cr.fill();
+            let line = Bounds::new(tx - 6.0, y + h - POP_PAD - MORE_IN_H + 4.0, lw + 12.0, MORE_IN_H - 4.0);
             if hover == Some(&target) {
-                rounded_rect(cr, ax, ay, bw, ACTIONS_H, [ACTIONS_H / 2.0; 4]);
+                rounded_rect(cr, line.x, line.y, line.w, line.h, [line.h / 2.0; 4]);
                 set_color(cr, colors.fg.with_alpha(0.08));
                 let _ = cr.fill();
             }
-            cr.move_to(ax + 10.0, ay + (ACTIONS_H - lh) / 2.0);
-            set_color(cr, style.palette.get(Role::OnSecondaryContainer));
+            cr.move_to(tx, line.y + (line.h - lh) / 2.0);
+            set_color(cr, colors.accent);
             pangocairo::functions::show_layout(cr, &layout);
-            boxes.push((Bounds::new(ax, ay, bw, ACTIONS_H), target));
-            ax += bw + 6.0;
+            boxes.push((line, target));
+        }
+
+        // Actions along the bottom (above the stack's line), in as many rows as they need.
+        let room = x + w - POP_PAD - tx;
+        let layouts: Vec<_> = popup.actions.iter().map(|a| layout_on(cr, &app_font, &a.label, Some(120.0), false)).collect();
+        let widths: Vec<f64> = layouts.iter().map(|l| layout_size(l).0 + 20.0).collect();
+        let rows = popups::action_rows(&widths, room);
+        let mut ay = y + h - POP_PAD - more_h - popups::actions_height(rows.len());
+        for row in &rows {
+            let mut ax = tx;
+            for &i in row {
+                let (action, layout) = (&popup.actions[i], &layouts[i]);
+                let lh = layout_size(layout).1;
+                let bw = widths[i].min(room);
+                let target = PopupTarget::Action(id, action.key.clone());
+                // Its sender's colours, else the usual ones.
+                let resolve = |spec: &str| crate::theme::ColorRef::try_from(spec.to_string()).ok();
+                let (fill, ink) = match action.color.as_ref().and_then(|c| resolve(&c.fill).map(|fill| (fill, c))) {
+                    Some((fill, c)) => (
+                        fill.resolve(style.palette),
+                        c.text.as_deref().and_then(resolve).map_or_else(|| crate::theme::ink_on(fill, style.palette), |t| t.resolve(style.palette)),
+                    ),
+                    None => (style.palette.get(Role::SecondaryContainer), style.palette.get(Role::OnSecondaryContainer)),
+                };
+                rounded_rect(cr, ax, ay, bw, ACTIONS_H, [ACTIONS_H / 2.0; 4]);
+                set_color(cr, fill);
+                let _ = cr.fill();
+                if hover == Some(&target) {
+                    rounded_rect(cr, ax, ay, bw, ACTIONS_H, [ACTIONS_H / 2.0; 4]);
+                    set_color(cr, ink.with_alpha(0.1));
+                    let _ = cr.fill();
+                }
+                cr.move_to(ax + 10.0, ay + (ACTIONS_H - lh) / 2.0);
+                set_color(cr, ink);
+                pangocairo::functions::show_layout(cr, layout);
+                boxes.push((Bounds::new(ax, ay, bw, ACTIONS_H), target));
+                ax += bw + popups::ACTION_GAP;
+            }
+            ay += ACTIONS_H + popups::ACTION_GAP;
         }
         y += h + GAP;
     }
@@ -1022,6 +1279,41 @@ fn draw_segments(cr: &cairo::Context, x: f64, cy: f64, w: f64, h: f64, segments:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_compact_islands_rows_add_up() {
+        assert_eq!(compact_extra(false, 0), 0.0, "nothing to show: no room taken");
+        assert_eq!(compact_extra(true, 0), COMPACT_BELL_H + 4.0);
+        assert_eq!(compact_extra(true, 2), COMPACT_BELL_H + 2.0 * COMPACT_ICON_ROW + 4.0);
+        assert_eq!(compact_extra(false, 9), COMPACT_MAX_ICONS as f64 * COMPACT_ICON_ROW + 4.0, "the last row says +N");
+    }
+
+    #[test]
+    fn the_compact_island_has_boxes_for_the_bell_and_each_icon() {
+        let config = crate::config::Config::default();
+        let palette = Palette::builtin();
+        let colors = crate::theme::resolve(&palette, &config);
+        let stationary = |id: u32| StationaryView { id, image: None, initial: Some('M'), critical: id == 2 };
+        let content = BarContent {
+            clock: Some("10:20".into()),
+            workspace: Some(WidgetView { text: Some("~".into()), boxed: true, ..Default::default() }),
+            bell: Some(WidgetView::glyph("\u{f116b}").with_text("3")),
+            stationary: (1..=6).map(stationary).collect(),
+            ..Default::default()
+        };
+        let base = config.menu.height;
+        let height = base + compact_extra(true, 6);
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 48, height as i32).unwrap();
+        let cr = cairo::Context::new(&surface).unwrap();
+        let none = |_: &str| None;
+        let layout = draw_compact(&cr, 1.0, (48.0, height, base), &content, &none, &config.ui, &colors, &palette);
+        let widgets: Vec<&str> = layout.widgets.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(widgets, ["notifications", "notifications"], "the bell, and the +N row");
+        let ids: Vec<Option<u32>> = layout.popups.iter().map(|(_, t)| t.id()).collect();
+        assert_eq!(ids, [Some(1), Some(2), Some(3)], "three icons, then +3");
+        let boxes = layout.popups.iter().map(|(b, _)| b).chain(layout.widgets.iter().map(|(b, _)| b));
+        assert!(boxes.into_iter().all(|b| b.y >= base && b.y + b.h <= height + 0.5), "all under the clock, inside the island");
+    }
 
     #[test]
     fn the_workspace_sits_between_the_clock_and_the_lane() {

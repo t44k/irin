@@ -196,6 +196,8 @@ impl Plugin for Home {
                 enabled: true,
                 countdown: None,
                 submit: None,
+                color: None,
+                text_color: None,
             },
         ]);
         let buttons = Session::ALL
@@ -214,6 +216,8 @@ impl Plugin for Home {
                     enabled: session.available(cx),
                     countdown,
                     submit: None,
+                    color: None,
+                    text_color: None,
                 }
             })
             .collect();

@@ -16,10 +16,9 @@ use crate::layout::stage::{StageParams, StripLayout, strip_layout};
 use crate::layout::tiling::Rect;
 use crate::state::Oppas;
 
-/// The compact rail's width, the space between its tiles and the canvas, and between the tiles
-/// (logical px). The screen edge's side has the outer gap only, so the island and the tiles are
-/// as far from the edge as from the windows (with `gaps_out` 8).
-pub const COMPACT_W: f64 = 56.0;
+/// The icons-only island's width (its board icons are as wide), the space between it and the
+/// canvas, and between the icons (logical px).
+pub const COMPACT_ISLAND: f64 = 48.0;
 pub const COMPACT_MARGIN: f64 = 8.0;
 const COMPACT_SPACING: f64 = 8.0;
 /// A hidden rail peeks out when the pointer touches the screen's left edge, this wide.
@@ -56,6 +55,13 @@ pub struct RailState {
     hover: Option<String>,
 }
 
+/// The rail's margin on the screen's side, from the work area's edge (negative: into the outer
+/// gap `gaps_out` around it): so the island and the boards are as far from the screen's edge as
+/// from the windows' borders, which take `border` of the `margin` between them.
+fn edge_margin(margin: f64, gaps_out: f64, border: f64) -> f64 {
+    (margin - border.max(0.0) - gaps_out).max(-gaps_out)
+}
+
 /// `a` to `b` by `t`.
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
@@ -88,9 +94,22 @@ impl Oppas {
         self.queue_redraw(&output);
     }
 
-    /// The full rail's layout parameters.
+    /// The rail's margin on the screen's side for `margin` on the canvas's (`edge_margin`).
+    fn rail_edge(&self, margin: f64) -> f64 {
+        edge_margin(margin, self.config.layout.gaps_out, self.config.decoration.border_width)
+    }
+
+    /// The icons-only rail's column: its margin on the screen's side, the island, and the margin
+    /// to the canvas.
+    pub fn compact_width(&self) -> f64 {
+        (self.rail_edge(COMPACT_MARGIN) + COMPACT_ISLAND + COMPACT_MARGIN).max(1.0)
+    }
+
+    /// The full rail's layout parameters: on the screen's side only as much margin as keeps the
+    /// island and the boards as far from the edge as from the windows' borders.
     pub fn full_rail_params(&self) -> StageParams {
-        StageParams::from(&self.config.layout.stage)
+        let stage = &self.config.layout.stage;
+        StageParams { edge_margin: Some(self.rail_edge(stage.strip_margin)), ..StageParams::from(stage) }
     }
 
     /// The rail's layout parameters on `output` now (`None`: hidden).
@@ -99,11 +118,11 @@ impl Oppas {
         match self.rail_mode(output) {
             RailMode::Full => Some(full),
             RailMode::Compact => Some(StageParams {
-                column: Some(COMPACT_W),
+                column: Some(self.compact_width()),
                 strip_margin: COMPACT_MARGIN,
                 thumb_spacing: COMPACT_SPACING,
                 square: true,
-                edge_margin: Some(0.0),
+                edge_margin: Some(self.rail_edge(COMPACT_MARGIN)),
                 ..full
             }),
             RailMode::Hidden => None,
@@ -114,7 +133,7 @@ impl Oppas {
     pub fn rail_width(&self, area: Rect, output: &Output) -> f64 {
         match self.rail_mode(output) {
             RailMode::Full => (area.size.w * self.config.layout.stage.strip_width).round(),
-            RailMode::Compact => COMPACT_W,
+            RailMode::Compact => self.compact_width(),
             RailMode::Hidden => 0.0,
         }
     }
@@ -134,7 +153,7 @@ impl Oppas {
         let current = self.rail_current(ws, &entries);
         let pinned = entries.iter().filter(|e| e.pinned).count();
         let tail = self.rail_tail_empty(ws, &entries);
-        strip_layout(area, entries.len(), current, &self.full_rail_params(), self.strip_top_reserved(output), pinned, tail)
+        strip_layout(area, entries.len(), current, &self.full_rail_params(), self.full_top_reserved(), pinned, tail)
     }
 
     /// How far the rail has expanded over the canvas on `output`: 0 compact (or hidden), 1 full.
@@ -167,8 +186,9 @@ impl Oppas {
         let stage = &self.config.layout.stage;
         let column = (area.size.w * stage.strip_width).round();
         let m = stage.strip_margin;
-        // As far from the top as the windows are.
-        Some(Rectangle::new((area.loc.x + m, area.loc.y).into(), ((column - 2.0 * m).max(1.0), self.config.menu.height).into()))
+        let edge = self.rail_edge(m);
+        // As far from the top as the windows are, and from the screen's edge as from them.
+        Some(Rectangle::new((area.loc.x + edge, area.loc.y).into(), ((column - edge - m).max(1.0), self.config.menu.height).into()))
     }
 
     /// The island as it shows now: full, compact (growing to full while expanded), or, hidden,
@@ -181,8 +201,8 @@ impl Oppas {
             RailMode::Compact => {
                 let ws = self.output_state(output)?.workspace;
                 let area = self.workspace_area(ws, output);
-                let (x, w) = (area.loc.x, COMPACT_W - COMPACT_MARGIN);
-                Some(Rectangle::new((lerp(x, full.loc.x, e), full.loc.y).into(), (lerp(w, full.size.w, e), full.size.h).into()))
+                let (x, w, h) = (area.loc.x + self.rail_edge(COMPACT_MARGIN), COMPACT_ISLAND, self.compact_island_height(output));
+                Some(Rectangle::new((lerp(x, full.loc.x, e), full.loc.y).into(), (lerp(w, full.size.w, e), lerp(h, full.size.h, e)).into()))
             }
             RailMode::Hidden if e <= 0.0 => None,
             RailMode::Hidden => {
@@ -211,7 +231,7 @@ impl Oppas {
         let right = if open {
             area.loc.x + (area.size.w * self.config.layout.stage.strip_width).round()
         } else if mode == RailMode::Compact {
-            area.loc.x + COMPACT_W
+            area.loc.x + self.compact_width()
         } else {
             geo.loc.x + EDGE
         };
@@ -262,6 +282,20 @@ impl Oppas {
         }
     }
 
+    /// The island and rail are shown full over the canvas on `output` (hovered open).
+    pub fn rail_peeking(&self, output: &Output) -> bool {
+        self.rail.peeks.get(&output.name()).is_some_and(|p| p.to > 0.0)
+    }
+
+    /// The icons-only island's height on `output`: the clock and workspace, then the bell and
+    /// the notifications staying on screen.
+    pub fn compact_island_height(&self, _output: &Output) -> f64 {
+        let state = &self.services_state.notifications;
+        let bell = state.dnd || state.unread() > 0;
+        let stationary = state.list.iter().filter(|n| n.mode == crate::services::state::NotifyMode::Stationary).count();
+        self.config.menu.height + crate::oppmenu::menubar::compact_extra(bell, stationary)
+    }
+
     /// The peek is opening or closing on `output` (keep drawing frames).
     pub fn rail_animating(&self, output: &Output) -> bool {
         self.rail.peeks.get(&output.name()).is_some_and(|p| p.running(Instant::now()))
@@ -279,27 +313,42 @@ mod tests {
 
     #[test]
     fn compact_tiles_are_square_and_leave_the_canvas_the_rest() {
+        // gaps_out 8, a 2 px border: 6 from the screen's edge, as from the windows' borders.
+        let edge = edge_margin(COMPACT_MARGIN, 8.0, 2.0);
+        let width = edge + COMPACT_ISLAND + COMPACT_MARGIN;
         let full = StageParams::from(&StageConfig::default());
         let compact = StageParams {
-            column: Some(COMPACT_W),
+            column: Some(width),
             strip_margin: COMPACT_MARGIN,
             thumb_spacing: COMPACT_SPACING,
             square: true,
-            edge_margin: Some(0.0),
+            edge_margin: Some(edge),
             ..full
         };
         let layout = strip_layout(work(), 3, 0, &compact, 64.0, 0, false);
-        assert_eq!(layout.stage.loc.x, 8.0 + COMPACT_W);
-        assert_eq!(layout.stage.size.w, 1712.0 - COMPACT_W);
+        assert_eq!(layout.stage.loc.x, 8.0 + width);
+        assert_eq!(layout.stage.size.w, 1712.0 - width);
         let first = layout.slots[0].rect;
-        assert_eq!(first.size.w, 48.0, "the island's width");
+        assert_eq!(first.size.w, COMPACT_ISLAND, "the island's width");
         assert_eq!(first.size.w, first.size.h, "square");
-        // As far from the screen's edge (the work area's 8) as from the canvas.
-        assert_eq!(first.loc.x, 8.0);
-        assert_eq!(layout.stage.loc.x - (first.loc.x + first.size.w), 8.0);
+        assert_eq!(first.loc.x, 6.0, "6 from the screen's edge");
+        assert_eq!(layout.stage.loc.x - 2.0 - (first.loc.x + first.size.w), 6.0, "6 from a window's border");
         // The full rail keeps today's share.
         let layout = strip_layout(work(), 3, 0, &full, 64.0, 0, false);
         assert_eq!(layout.stage.loc.x, 8.0 + (1712.0f64 * 0.18).round());
+    }
+
+    #[test]
+    fn the_full_rail_is_as_far_from_the_edge_as_from_the_windows() {
+        assert_eq!(edge_margin(14.0, 8.0, 2.0), 4.0, "8 of the 14 are the outer gap, 2 the border");
+        assert_eq!(edge_margin(14.0, 8.0, 0.0), 6.0, "without borders");
+        assert_eq!(edge_margin(4.0, 8.0, 2.0), -6.0, "into the outer gap");
+        assert_eq!(edge_margin(0.0, 8.0, 2.0), -8.0, "never past the screen's edge");
+        let full = StageParams { edge_margin: Some(edge_margin(14.0, 8.0, 2.0)), ..StageParams::from(&StageConfig { strip_margin: 14.0, ..StageConfig::default() }) };
+        let layout = strip_layout(work(), 3, 0, &full, 64.0, 0, false);
+        let first = layout.slots[0].rect;
+        assert_eq!(first.loc.x, 8.0 + 4.0, "12 from the screen's edge");
+        assert_eq!(layout.stage.loc.x - 2.0 - (first.loc.x + first.size.w), 12.0, "12 from a window's border");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::tiling::{Placement, Rect, TileId, Tiling, new_tiling, neighbor};
+use super::tiling::{Placement, Reach, Rect, TileId, Tiling, new_tiling, neighbor};
 use crate::config::action::Direction;
 use crate::wm::WindowId;
 
@@ -290,8 +290,16 @@ impl Set {
         true
     }
 
-    /// Takes the focused window out of its group into a tile of its own.
-    pub fn pop_from_group(&mut self, area: Rect) -> bool {
+    /// `group <dir>`: the focused window out of its group to that side of it, or (when it isn't
+    /// in a group) into the group of the neighbour that way.
+    pub fn group_side(&mut self, dir: Direction, area: Rect, gap: f64) -> bool {
+        let grouped = self.focus.and_then(|w| self.tile_of(w)).and_then(|t| self.tile(t)).is_some_and(|t| t.windows.len() > 1);
+        if grouped { self.pop_from_group(area, Some(dir)) } else { self.join_neighbor(dir, area, gap) }
+    }
+
+    /// Takes the focused window out of its group into a tile of its own (on `side` of the
+    /// group's, else where a new window would go).
+    pub fn pop_from_group(&mut self, area: Rect, side: Option<Direction>) -> bool {
         let Some(window) = self.focus else { return false };
         let Some(from) = self.tile_of(window) else { return false };
         let tile = self.tile_mut(from).unwrap();
@@ -302,7 +310,7 @@ impl Set {
         tile.windows.remove(idx);
         tile.active = tile.active.min(tile.windows.len() - 1);
         let new = TileId::new();
-        self.tiling.insert(new, Some(from), area);
+        self.tiling.insert_at(new, Some(from), area, side.map(|side| Placement { side, reach: Reach::Half }));
         self.tiles.push(Tile::new(new, window));
         self.focus = Some(window);
         true
@@ -649,9 +657,28 @@ mod tests {
         assert!(set.join_neighbor(Direction::Left, area(), 8.0));
         assert_eq!(set.tiles.len(), 1);
         assert_eq!(set.tile(a).unwrap().windows, vec![WindowId(1), WindowId(2)]);
-        assert!(set.pop_from_group(area()));
+        assert!(set.pop_from_group(area(), None));
         assert_eq!(set.tiles.len(), 2);
         assert_eq!(set.tile_of(WindowId(2)).map(|t| t != a), Some(true));
+    }
+
+    #[test]
+    fn group_side_joins_or_leaves_that_way() {
+        let mut set = Set::new("dwindle");
+        let a = set.add_tiled(WindowId(1), area(), false);
+        set.focus = Some(WindowId(1));
+        set.add_tiled(WindowId(2), area(), false);
+        set.focus = Some(WindowId(2));
+        // Not in a group: into the neighbour's on the left.
+        assert!(set.group_side(Direction::Left, area(), 8.0));
+        assert_eq!(set.tile(a).unwrap().windows, vec![WindowId(1), WindowId(2)]);
+        // In one: out of it, to the side asked (below the group's tile).
+        assert!(set.group_side(Direction::Down, area(), 8.0));
+        let rects = set.tiling.arrange(area(), 0.0);
+        let rect = |w: u64| rects.iter().find(|(t, _)| Some(*t) == set.tile_of(WindowId(w))).map(|(_, r)| *r).unwrap();
+        assert!(rect(2).loc.y > rect(1).loc.y && rect(2).loc.x == rect(1).loc.x, "{rects:?}");
+        // Alone again, with no neighbour that way: nothing.
+        assert!(!set.group_side(Direction::Down, area(), 8.0));
     }
 
     #[test]

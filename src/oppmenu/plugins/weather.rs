@@ -23,6 +23,8 @@ fn refresh_button(fetching: bool) -> Node {
         enabled: true,
         countdown: None,
         submit: None,
+        color: None,
+        text_color: None,
     }
 }
 

@@ -140,13 +140,18 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
             pangocairo::functions::show_layout(cr, &layout);
         }
         Node::Image { src, round, .. } => draw_image(cr, b, src, *round, look, ia),
-        Node::Button { id, label, glyph, variant, vertical, enabled, countdown, .. } => {
+        Node::Button { id, label, glyph, variant, vertical, enabled, countdown, color, text_color, .. } => {
             let key = format!("button:{id}");
             let (fill, ink) = match variant {
                 Variant::Normal => (Some(look.role(Role::SurfaceContainerHighest)), look.colors.fg),
                 Variant::Primary => (Some(look.role(Role::Primary)), look.role(Role::OnPrimary)),
                 Variant::Danger => (Some(look.role(Role::ErrorContainer)), look.role(Role::OnErrorContainer)),
                 Variant::Ghost => (None, look.colors.fg),
+            };
+            // A colour of its own, over the variant's; its text suits it unless said.
+            let (fill, ink) = match color.as_ref().and_then(|c| ColorRef::try_from(c.clone()).ok()) {
+                Some(spec) => (Some(spec.resolve(look.palette)), look.paint(text_color.as_ref(), crate::theme::ink_on(spec, look.palette))),
+                None => (fill, look.paint(text_color.as_ref(), ink)),
             };
             let radius = if *vertical { look.radius } else { b.h / 2.0 };
             dimmed(cr, !enabled, |cr| {
@@ -625,7 +630,7 @@ mod tests {
             Node::row(vec![
                 Node::Image { src: "none".into(), size: Num(44.0), round: true },
                 Node::column(vec![Node::styled("t44k", TextStyle::Title), Node::styled("up 3 h 12 min", TextStyle::Small)]),
-                Node::Button { id: "settings".into(), label: None, glyph: Some("\u{f0493}".into()), variant: Variant::Ghost, vertical: false, enabled: true, countdown: None, submit: None },
+                Node::Button { id: "settings".into(), label: None, glyph: Some("\u{f0493}".into()), variant: Variant::Ghost, vertical: false, enabled: true, countdown: None, submit: None, color: None, text_color: None },
             ]),
             Node::Grid {
                 columns: 5,
@@ -642,6 +647,8 @@ mod tests {
                         enabled: true,
                         countdown: (i == 3).then_some(Num(0.6)),
                         submit: None,
+                        color: None,
+                        text_color: None,
                     })
                     .collect(),
             },

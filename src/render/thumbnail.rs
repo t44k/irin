@@ -31,6 +31,64 @@ pub struct Thumbnail {
     pub commit: CommitCounter,
 }
 
+/// Whether a window's copy should be made again.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Due {
+    /// None yet, another size, or the window drew since and the interval has passed.
+    Now,
+    /// The window drew since, but the last copy is too recent: in this long.
+    Later(Duration),
+    /// Nothing new.
+    Fresh,
+}
+
+/// Whether the copy `thumbnail` of a window at `commits` should be re-rendered at `scale`, at
+/// most every `interval`.
+pub fn due(thumbnail: Option<&Thumbnail>, commits: u64, scale: f64, interval: Duration, now: Duration) -> Due {
+    due_after(thumbnail.map(|t| (t.scale, t.commits, t.rendered_at)), commits, scale, interval, now)
+}
+
+/// `due` for a copy made at `(scale, commits, rendered_at)`.
+fn due_after(last: Option<(f64, u64, Duration)>, commits: u64, scale: f64, interval: Duration, now: Duration) -> Due {
+    match last {
+        None => Due::Now,
+        // Another size (a morph starting or ending): now.
+        Some((s, _, _)) if (s - scale).abs() > 1e-6 => Due::Now,
+        Some((_, c, _)) if c == commits => Due::Fresh,
+        Some((_, _, at)) => {
+            let since = now.saturating_sub(at);
+            if since >= interval { Due::Now } else { Due::Later(interval - since) }
+        }
+    }
+}
+
+/// Makes `slot` a fresh copy of `window` at `scale` (reusing its texture when the size allows).
+pub fn refresh(
+    renderer: &mut GlesRenderer,
+    slot: &mut Option<Thumbnail>,
+    window: &Window,
+    commits: u64,
+    scale: f64,
+    now: Duration,
+) {
+    let reuse = slot.as_ref().map(|t| t.texture.clone());
+    match render_window(renderer, window, scale, reuse) {
+        Ok(texture) => match slot {
+            Some(t) => {
+                t.texture = texture;
+                t.commits = commits;
+                t.rendered_at = now;
+                t.scale = scale;
+                t.commit.increment();
+            }
+            None => {
+                *slot = Some(Thumbnail { texture, commits, rendered_at: now, scale, commit: CommitCounter::default() });
+            }
+        },
+        Err(err) => tracing::debug!("thumbnail render failed: {err:?}"),
+    }
+}
+
 /// Renders `window` (without popups) into a mipmapped texture at `scale`.
 pub fn render_window(
     renderer: &mut GlesRenderer,
@@ -257,5 +315,24 @@ impl RenderElement<GlesRenderer> for ThumbnailElement {
 
     fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn due_rules() {
+        let ms = Duration::from_millis;
+        let every = ms(33);
+        assert_eq!(due(None, 0, 1.0, every, ms(0)), Due::Now);
+        // Another size: now, drawn since or not.
+        assert_eq!(due_after(Some((0.5, 5, ms(0))), 5, 1.0, every, ms(1)), Due::Now);
+        // Nothing drawn since.
+        assert_eq!(due_after(Some((1.0, 5, ms(0))), 5, 1.0, every, ms(100)), Due::Fresh);
+        // Drawn since: once the interval has passed.
+        assert_eq!(due_after(Some((1.0, 4, ms(0))), 5, 1.0, every, ms(10)), Due::Later(ms(23)));
+        assert_eq!(due_after(Some((1.0, 4, ms(0))), 5, 1.0, every, ms(40)), Due::Now);
     }
 }

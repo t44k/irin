@@ -59,8 +59,11 @@ impl CompositorHandler for State {
                 root = parent;
             }
             self.toplevel_commit(&root);
-            if let Some(output) =
-                self.oppas.output_for_root(&root).or_else(|| self.oppas.playing_window_output(&root))
+            if let Some(output) = self
+                .oppas
+                .output_for_root(&root)
+                .or_else(|| self.oppas.playing_window_output(&root))
+                .or_else(|| self.oppas.window_for_surface(&root).and_then(|id| self.oppas.overlay_output_for(id)))
             {
                 self.oppas.queue_redraw(&output);
             }

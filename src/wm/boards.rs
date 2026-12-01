@@ -3,7 +3,7 @@
 //! bringing it up there brings it (and its windows) over.
 
 use super::{WindowId, WorkspaceId};
-use crate::layout::set::{SetId, next_pin};
+use crate::layout::set::{Set, SetId, next_pin};
 use crate::layout::tiling::Rect;
 use crate::state::Oppas;
 
@@ -159,30 +159,41 @@ impl Oppas {
 
     /// The previews of the ghost boards in `ws`'s rail, laid out in its tiling `area`.
     pub fn ghost_views(&self, ws: WorkspaceId, area: Rect, stage: Rect) -> Vec<GhostView> {
-        let gap = self.config.layout.gaps_in;
         self.rail_entries(ws)
             .into_iter()
             .filter(|e| e.owner != ws)
             .filter_map(|e| {
                 let set = self.workspace(e.owner)?.strip.sets.get(e.index)?;
-                let normalize = |r: Rect| {
-                    Rect::new(
-                        ((r.loc.x - stage.loc.x) / stage.size.w.max(1.0), (r.loc.y - stage.loc.y) / stage.size.h.max(1.0)).into(),
-                        (r.size.w / stage.size.w.max(1.0), r.size.h / stage.size.h.max(1.0)).into(),
-                    )
-                };
-                let mut previews: Vec<(WindowId, Rect)> = set
-                    .tiling
-                    .arrange(area, gap)
-                    .into_iter()
-                    .filter_map(|(tile, rect)| set.tile(tile).and_then(|t| t.active_window()).map(|w| (w, normalize(rect))))
-                    .collect();
-                previews.extend(set.floating.iter().filter_map(|id| {
-                    let rect = self.window(*id)?.float_rect?.to_f64();
-                    Some((*id, normalize(rect)))
-                }));
-                Some(GhostView { set: e.set, previews })
+                Some(GhostView { set: e.set, previews: self.board_view(set, area, stage) })
             })
             .collect()
+    }
+
+    /// A board's windows as a preview shows them, bottom to top: each one's part of the canvas
+    /// `stage` when tiled in `area`, the floating ones where they float.
+    pub fn board_view(&self, set: &Set, area: Rect, stage: Rect) -> Vec<(WindowId, Rect)> {
+        let gap = self.config.layout.gaps_in;
+        let normalize = |r: Rect| {
+            Rect::new(
+                ((r.loc.x - stage.loc.x) / stage.size.w.max(1.0), (r.loc.y - stage.loc.y) / stage.size.h.max(1.0)).into(),
+                (r.size.w / stage.size.w.max(1.0), r.size.h / stage.size.h.max(1.0)).into(),
+            )
+        };
+        let mut previews: Vec<(WindowId, Rect)> = set
+            .tiling
+            .arrange(area, gap)
+            .into_iter()
+            .filter_map(|(tile, rect)| set.tile(tile).and_then(|t| t.active_window()).map(|w| (w, normalize(rect))))
+            .collect();
+        previews.extend(set.floating.iter().filter_map(|id| {
+            let rect = self.window(*id)?.float_rect?.to_f64();
+            Some((*id, normalize(rect)))
+        }));
+        previews
+    }
+
+    /// The board with id `set`, wherever it lives, and its workspace.
+    pub fn find_set(&self, set: SetId) -> Option<(WorkspaceId, &Set)> {
+        self.workspaces.iter().find_map(|w| w.strip.sets.iter().find(|s| s.id == set).map(|s| (w.id, s)))
     }
 }

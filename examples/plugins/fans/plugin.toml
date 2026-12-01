@@ -1,0 +1,10 @@
+# An oppas plugin: what Settings shows, and what to run (in this folder).
+name = "Fans"
+description = "The fastest fan's speed from hwmon in the menu island, every fan on its page"
+glyph = "󰈐"
+exec = "./fan-speed"
+api = 1
+
+# Defaults for its settings ([plugins.fans] in config.toml sets them).
+[settings]
+units = "krpm"
