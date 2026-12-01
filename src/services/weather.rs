@@ -247,6 +247,18 @@ enum Done {
 pub struct Weather {
     jobs: Option<mpsc::Sender<Job>>,
     timer: Option<RegistrationToken>,
+    /// Fetches failed in a row (offline, often just after waking up): the next try comes
+    /// sooner than `refresh_minutes`.
+    failures: u32,
+}
+
+/// The first try again after a failed fetch; each failure after it doubles the wait, up to
+/// `refresh_minutes`.
+const RETRY: Duration = Duration::from_secs(30);
+
+/// How long to wait after `failures` failed fetches in a row, with `every` between fetches.
+fn retry_after(failures: u32, every: Duration) -> Duration {
+    RETRY.saturating_mul(1 << failures.saturating_sub(1).min(16)).min(every)
 }
 
 fn cache_path() -> std::path::PathBuf {
@@ -287,7 +299,7 @@ impl Weather {
             }
         });
         let ok = inserted.is_ok() && spawned.is_ok();
-        Weather { jobs: ok.then_some(jobs), timer: None }
+        Weather { jobs: ok.then_some(jobs), timer: None, failures: 0 }
     }
 
     /// The forecast from the last run, if it was for the same place.
@@ -313,13 +325,23 @@ impl Oppas {
             (Some(place), _, _) => Job::Locate { place: place.clone(), units: config.units },
             (None, _, _) => return,
         };
-        if let Some(jobs) = &self.weather.jobs {
-            let _ = jobs.send(job);
+        if let Some(jobs) = &self.weather.jobs
+            && jobs.send(job).is_ok()
+        {
+            self.services_state.weather_fetching = true;
+            self.refresh_panel();
         }
-        let every = Duration::from_secs(config.refresh_minutes.max(5) * 60);
+        self.weather_again_in(Duration::from_secs(config.refresh_minutes.max(5) * 60));
+    }
+
+    /// Fetches the forecast again in `delay` (instead of when it was due).
+    fn weather_again_in(&mut self, delay: Duration) {
+        if let Some(token) = self.weather.timer.take() {
+            self.loop_handle.remove(token);
+        }
         self.weather.timer = self
             .loop_handle
-            .insert_source(Timer::from_duration(every), |_, _, state| {
+            .insert_source(Timer::from_duration(delay), |_, _, state| {
                 state.oppas.weather.timer = None;
                 state.oppas.refresh_weather();
                 TimeoutAction::Drop
@@ -330,16 +352,30 @@ impl Oppas {
     /// Looks `place` up and saves it (with its coordinates) as the weather location.
     pub fn set_weather_place(&mut self, place: String) {
         let config = self.config.weather();
-        if let Some(jobs) = &self.weather.jobs {
-            let _ = jobs.send(Job::Locate { place, units: config.units });
+        if let Some(jobs) = &self.weather.jobs
+            && jobs.send(Job::Locate { place, units: config.units }).is_ok()
+        {
+            self.services_state.weather_fetching = true;
+            self.refresh_panel();
         }
     }
 
     fn weather_done(&mut self, done: Done) {
         match done {
-            Done::Forecast(Ok(state)) => self.services_state.weather = Some(state),
+            Done::Forecast(Ok(state)) => {
+                self.services_state.weather = Some(state);
+                self.services_state.weather_fetching = false;
+                self.weather.failures = 0;
+            }
             Done::Forecast(Err(err)) => {
-                tracing::warn!("weather: {err}");
+                self.services_state.weather_fetching = false;
+                // Probably offline for now (the network comes back a little after waking up):
+                // try again soon rather than in `refresh_minutes`.
+                self.weather.failures = self.weather.failures.saturating_add(1);
+                let every = Duration::from_secs(self.config.weather().refresh_minutes.max(5) * 60);
+                let delay = retry_after(self.weather.failures, every);
+                tracing::warn!("weather: {err}; trying again in {} s", delay.as_secs());
+                self.weather_again_in(delay);
                 if self.oppmenu.panel.is_open() && self.oppmenu.panel.page == "weather" {
                     self.panel_error(format!("Weather: {err}"));
                 }
@@ -364,6 +400,16 @@ impl Oppas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_fetch_is_tried_again_soon_then_less_often() {
+        let every = Duration::from_secs(30 * 60);
+        let waits: Vec<u64> = (1..=8).map(|n| retry_after(n, every).as_secs()).collect();
+        assert_eq!(waits, vec![30, 60, 120, 240, 480, 960, 1800, 1800]);
+        // Never later than the fetch would have been due anyway.
+        assert_eq!(retry_after(3, Duration::from_secs(5 * 60)).as_secs(), 120);
+        assert_eq!(retry_after(u32::MAX, Duration::from_secs(5 * 60)).as_secs(), 300);
+    }
 
     #[test]
     fn places_and_forecasts() {

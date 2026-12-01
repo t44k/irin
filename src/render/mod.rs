@@ -566,12 +566,18 @@ impl Oppas {
             for id in pinned {
                 self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
             }
-            self.rail(renderer, shaders, ws, output, offset, scale, &slots, &HashSet::new(), out);
+            self.rail(renderer, shaders, ws, output, offset, scale, &slots, out);
             return;
         }
 
+        // Windows morphing between the canvas and their boards in the rail.
+        let morphing: HashSet<WindowId> = placements
+            .iter()
+            .filter(|p| self.animations.is_moving(p.id) && self.animations.window_frame(p.id, frame_of(p)).thumbnail)
+            .map(|p| p.id)
+            .collect();
         for &id in &floating {
-            if cover != Some(id) {
+            if cover != Some(id) && (cover.is_some() || !morphing.contains(&id)) {
                 self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
             }
         }
@@ -583,12 +589,13 @@ impl Oppas {
             return;
         }
 
-        // Windows morphing between stage and strip are drawn above the rest.
-        let morphing: HashSet<WindowId> = placements
-            .iter()
-            .filter(|p| self.animations.is_moving(p.id) && self.animations.window_frame(p.id, frame_of(p)).thumbnail)
-            .map(|p| p.id)
-            .collect();
+        // The rail goes over the morphing windows: the boards keep their pictures, a board's
+        // windows leaving the canvas shrink into it from behind, and those of the board coming up
+        // grow out from behind it. The morphing windows go over the rest of the canvas.
+        self.rail(renderer, shaders, ws, output, offset, scale, &slots, out);
+        for &id in floating.iter().filter(|id| morphing.contains(id)) {
+            self.window_elements_at(renderer, shaders, id, output, offset, scale, out);
+        }
         let tiled: Vec<Placement> = placements.iter().filter(|p| !floating.contains(&p.id)).copied().collect();
         for p in tiled.iter().filter(|p| morphing.contains(&p.id)) {
             match p.visual {
@@ -608,7 +615,6 @@ impl Oppas {
         for p in tiled.iter().filter(|p| p.is_live() && !morphing.contains(&p.id)) {
             self.window_elements_at(renderer, shaders, p.id, output, offset, scale, out);
         }
-        self.rail(renderer, shaders, ws, output, offset, scale, &slots, &morphing, out);
     }
 
     /// A board's windows where its tiling (and floating) puts them on the canvas, moved by
@@ -660,7 +666,6 @@ impl Oppas {
         offset: Point<f64, Logical>,
         scale: f64,
         slots: &[SlotView],
-        morphing: &HashSet<WindowId>,
         out: &mut Vec<OutputElements>,
     ) {
         let Some(shaders) = shaders else { return };
@@ -674,7 +679,7 @@ impl Oppas {
                         (slot.clone(), VisualFrame { rect: Rectangle::new(frame.rect.loc + offset, frame.rect.size), ..frame })
                     })
                     .collect();
-                self.rail_elements(shaders, ws, output, scale, &frames, morphing, out);
+                self.rail_elements(shaders, ws, output, scale, &frames, out);
             }
             crate::config::RailMode::Compact => self.compact_rail_elements(renderer, ws, output, offset, scale, out),
             crate::config::RailMode::Hidden => (),
@@ -691,7 +696,6 @@ impl Oppas {
         output: &Output,
         scale: f64,
         frames: &[(SlotView, VisualFrame)],
-        morphing: &HashSet<WindowId>,
         out: &mut Vec<OutputElements>,
     ) {
         let Some(workspace) = self.workspace(ws) else { return };
@@ -749,7 +753,7 @@ impl Oppas {
                 None => placements
                     .iter()
                     .rev()
-                    .filter_map(|p| p.strip().filter(|view| view.set == slot.set && !morphing.contains(&p.id)).map(|view| (p.id, view.sub)))
+                    .filter_map(|p| p.strip().filter(|view| view.set == slot.set).map(|view| (p.id, view.sub)))
                     .collect(),
             };
             for (id, sub) in previews {

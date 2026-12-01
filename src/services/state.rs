@@ -263,6 +263,9 @@ pub struct ServicesState {
     /// The one the controls act on: the last to start playing, or the one picked.
     pub active_player: Option<String>,
     pub weather: Option<super::weather::WeatherState>,
+    /// A forecast is on its way (the weather page's refresh button waits for it).
+    #[serde(skip)]
+    pub weather_fetching: bool,
     /// Tray icons (StatusNotifierItem), in the order they came.
     pub tray: Vec<TrayItem>,
 }

@@ -5,7 +5,26 @@ use crate::config::WeatherUnits;
 use crate::config::edit::{ConfigEdit, EditValue};
 use crate::oppmenu::plugin::{Cx, Effect, Plugin, PluginInfo, WidgetSpec, WidgetView};
 use crate::services::weather::{WeatherState, describe, glyph};
-use crate::ui::node::{Align, Item, Node, Num, TextStyle, UiEvent};
+use crate::ui::node::{Align, Item, Node, Num, TextStyle, UiEvent, Variant};
+
+const REFRESH: &str = "\u{f0450}";
+
+/// Fetches the forecast now; "Updating…" while it's on its way.
+fn refresh_button(fetching: bool) -> Node {
+    if fetching {
+        return Node::styled("Updating…", TextStyle::Small);
+    }
+    Node::Button {
+        id: "refresh".into(),
+        label: Some("Refresh".into()),
+        glyph: Some(REFRESH.into()),
+        variant: Variant::Ghost,
+        vertical: false,
+        enabled: true,
+        countdown: None,
+        submit: None,
+    }
+}
 
 fn degrees(value: f64) -> String {
     format!("{}°", value.round() as i64)
@@ -106,6 +125,7 @@ impl Plugin for Weather {
     fn page(&self, cx: &Cx<'_>) -> Option<Node> {
         let config = cx.config.weather();
         let mut children = Vec::new();
+        let fetching = cx.services.weather_fetching;
         match &cx.services.weather {
             Some(w) => {
                 let minutes = w.age().as_secs() / 60;
@@ -115,11 +135,19 @@ impl Plugin for Weather {
                     m => format!("{} h ago", m / 60),
                 };
                 let stale = minutes > config.refresh_minutes.max(5) * 3;
-                children.push(Node::Label {
-                    text: format!("{} · updated {age}{}", w.place, if stale { " (offline?)" } else { "" }),
-                    style: TextStyle::Small,
-                    color: stale.then(|| "error".into()),
-                    wrap: false,
+                children.push(Node::Row {
+                    gap: None,
+                    align: Align::Center,
+                    children: vec![
+                        Node::Label {
+                            text: format!("{} · updated {age}{}", w.place, if stale { " (offline?)" } else { "" }),
+                            style: TextStyle::Small,
+                            color: stale.then(|| "error".into()),
+                            wrap: false,
+                        },
+                        Node::spacer(),
+                        refresh_button(fetching),
+                    ],
                 });
                 children.push(current_block(w));
                 let today = w.daily.first().map(|d| d.date.clone()).unwrap_or_default();
@@ -168,7 +196,12 @@ impl Plugin for Weather {
             None if config.location.is_none() && config.latitude.is_none() => {
                 children.push(Node::styled("Where are you? Type a place below.", TextStyle::Dim));
             }
-            None => children.push(Node::styled("Fetching the forecast…", TextStyle::Dim)),
+            None if fetching => children.push(Node::styled("Fetching the forecast…", TextStyle::Dim)),
+            None => children.push(Node::Row {
+                gap: None,
+                align: Align::Center,
+                children: vec![Node::styled("No forecast yet.", TextStyle::Dim), Node::spacer(), refresh_button(false)],
+            }),
         }
         children.push(Node::Separator);
         children.push(Node::Input {
@@ -192,6 +225,7 @@ impl Plugin for Weather {
             UiEvent::Submit { id, text } if id == "place" && !text.expose().trim().is_empty() => {
                 out.push(Effect::Action(crate::config::Action::Weather(Some(text.expose().trim().to_string()))));
             }
+            UiEvent::Click { id } if id == "refresh" => out.push(Effect::Action(crate::config::Action::Weather(None))),
             UiEvent::Select { id, index } if id == "units" => {
                 let units = if index == 1 { "imperial" } else { "metric" };
                 out.push(Effect::EditConfig(vec![ConfigEdit::set(&["plugins", "weather", "units"], EditValue::Str(units.into()))]));
