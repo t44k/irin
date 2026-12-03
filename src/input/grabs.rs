@@ -54,7 +54,10 @@ fn ensure_floating(state: &mut State, id: WindowId) -> Option<Rectangle<i32, Log
     if mapped.fullscreen {
         return None;
     }
-    if !mapped.floating {
+    let floating = mapped.floating;
+    // Moved or resized by hand: the window rules leave it be from now on.
+    lb.placed_by_hand(id);
+    if !floating {
         let rect = lb.placement(id)?.rect.to_i32_round();
         if let Some(w) = lb.window_mut(id) {
             w.float_rect = Some(rect);

@@ -99,12 +99,30 @@ pub fn palette_from_seed(seed: Color, kind: SchemeKind, dark: bool, contrast: f6
             Role::InverseSurface => s.inverse_surface,
             Role::InverseOnSurface => s.inverse_on_surface,
             Role::InversePrimary => s.inverse_primary,
+            Role::Warning => return None,
         };
         Some(from_rgb(rgb))
     })
 }
 
-fn to_rgb(color: Color) -> Rgb {
+/// The theme's warning colour (Material's recipe for a custom colour): amber, its hue drawn a
+/// little toward the primary, at the error colour's tone and chroma, so it sits beside the error
+/// colour on any theme, light or dark.
+pub fn warning_from(error: Color, primary: Color) -> Color {
+    let amber = material_colors::blend::harmonize(Rgb::new(0xff, 0xb3, 0x00), to_rgb(primary));
+    let error = Hct::new(to_rgb(error));
+    let hct = Hct::from(Hct::new(amber).get_hue(), error.get_chroma().max(48.0), error.get_tone());
+    from_rgb(Rgb::from(hct))
+}
+
+/// `color` stronger: its own hue, as saturated as it gets, a mid tone (a little lighter on a
+/// dark theme) so it stands out from the soft roles beside it on either.
+pub fn strong(color: Color, dark: bool) -> Color {
+    let hct = Hct::new(to_rgb(color));
+    from_rgb(Rgb::from(Hct::from(hct.get_hue(), hct.get_chroma().max(80.0), if dark { 62.0 } else { 45.0 })))
+}
+
+pub(super) fn to_rgb(color: Color) -> Rgb {
     let [r, g, b, _] = color.0.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
     Rgb::new(r, g, b)
 }

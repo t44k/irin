@@ -217,6 +217,10 @@ fn parse_cache(text: &str, key: &str) -> Option<Palette> {
     let dark = json.get("dark")?.as_bool()?;
     let mut complete = true;
     let palette = Palette::from_fn(dark, |role| {
+        // Worked out from the others each time (never stale when the recipe changes).
+        if role == Role::Warning {
+            return None;
+        }
         let color = roles.get(role.name()).and_then(|v| v.as_str()).and_then(|s| Color::try_from(s.to_string()).ok());
         complete &= color.is_some();
         color

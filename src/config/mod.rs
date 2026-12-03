@@ -3,6 +3,7 @@
 pub mod action;
 pub mod edit;
 pub mod keys;
+pub mod keysheet;
 pub mod notify;
 
 use std::collections::BTreeMap;
@@ -294,7 +295,9 @@ pub struct OutputConfig {
     /// normal, 90, 180, 270, flipped, flipped-90, flipped-180, flipped-270.
     pub transform: Option<String>,
     pub enabled: Option<bool>,
-    pub vrr: Option<bool>,
+    /// Variable refresh rate: true or false, or "on-demand" (on while a fullscreen window
+    /// shows, or the focused window says it's a game or a video).
+    pub vrr: Option<crate::backend::vrr::VrrSetting>,
     /// The menu island and rail on this output at start: full, compact or hidden
     /// (`[layout.rail] mode` by default).
     pub rail: Option<RailMode>,
@@ -1090,6 +1093,9 @@ pub enum BindValue {
         repeat: bool,
         #[serde(default)]
         locked: bool,
+        /// What the keys sheet (Mod+/) says it does, in place of its own words for the action.
+        #[serde(default)]
+        desc: Option<String>,
     },
 }
 
@@ -1099,6 +1105,7 @@ pub struct KeyBind {
     pub action: Action,
     pub repeat: bool,
     pub locked: bool,
+    pub desc: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1253,9 +1260,9 @@ impl Config {
         let mut entries: Vec<_> = self.binds.iter().collect();
         entries.sort_by_key(|(combo, _)| combo.to_ascii_lowercase().split('+').any(|m| m == "alt"));
         for (combo, value) in entries {
-            let (action, repeat, locked) = match value {
-                BindValue::Action(action) => (action.as_str(), false, false),
-                BindValue::Table { action, repeat, locked } => (action.as_str(), *repeat, *locked),
+            let (action, repeat, locked, desc) = match value {
+                BindValue::Action(action) => (action.as_str(), false, false, None),
+                BindValue::Table { action, repeat, locked, desc } => (action.as_str(), *repeat, *locked, desc.clone()),
             };
             let text = combo;
             let (combo, action) = match (parse_key_combo(text, mod_key), Action::parse(action)) {
@@ -1274,7 +1281,7 @@ impl Config {
                 }
                 bail!("two binds for the same keys: {:?} and {:?}", dup.action, action);
             }
-            binds.push(KeyBind { combo, action, repeat, locked });
+            binds.push(KeyBind { combo, action, repeat, locked, desc });
         }
 
         let mut mouse_binds = Vec::new();

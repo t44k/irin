@@ -52,6 +52,11 @@ impl GammaControlState {
 }
 
 impl GlobalDispatch2<ZwlrGammaControlManagerV1, State> for ManagerGlobal {
+    /// Not for sandboxed apps.
+    fn can_view(&self, client: &Client) -> bool {
+        crate::state::client_is_privileged(client)
+    }
+
     fn bind(
         &self,
         _state: &mut State,

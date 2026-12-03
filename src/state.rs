@@ -19,7 +19,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::reexports::wayland_server::{DisplayHandle, Resource};
+use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::utils::{Clock, Logical, Monotonic, Point, Serial};
 use smithay::wayland::dmabuf::DmabufState;
 use smithay::wayland::image_capture_source::{ImageCaptureSourceState, OutputCaptureSourceState, ToplevelCaptureSourceState};
@@ -69,6 +69,14 @@ use crate::wm::{FocusTarget, Mapped, OutputState, RedrawState, Unmapped, WindowI
 #[derive(Debug, Default)]
 pub struct ClientState {
     pub compositor_state: CompositorClientState,
+    /// Set for clients that connected through a sandbox's socket (Flatpak): they don't see the
+    /// globals that read or steer other apps (capture, toplevel lists, clipboard managers, …).
+    pub security_context: Option<smithay::wayland::security_context::SecurityContext>,
+}
+
+/// Whether `client` may use the globals that read or steer other apps: not a sandboxed one.
+pub fn client_is_privileged(client: &Client) -> bool {
+    client.get_data::<ClientState>().is_none_or(|c| c.security_context.is_none())
 }
 
 impl ClientData for ClientState {
@@ -130,6 +138,19 @@ pub struct Oppas {
     pub toplevel_capture_source_state: ToplevelCaptureSourceState,
     pub image_copy_capture_state: ImageCopyCaptureState,
     pub capture: crate::capture::CaptureState,
+    /// An `oppas share-pick` waiting for the share picker's choice.
+    pub share_pick: Option<crate::wm::share::PendingSharePick>,
+    /// linux-drm-syncobj (explicit sync), when the GPU's driver can signal its sync points.
+    pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
+    /// Clients whose blocked commits (FIFO barriers, timed commits) may go on now.
+    pub blocker_clients: Vec<Client>,
+    /// A sweep is coming for surfaces out of sight waiting on a barrier.
+    pub pacing_sweep: bool,
+    /// Outputs with a wake-up coming for a timed commit.
+    pub commit_wakeups: HashSet<String>,
+    /// The last choice made in the share picker, and when: asked again right after (a browser
+    /// starts its share anew after its preview), the picker opens on it.
+    pub last_share: Option<(crate::wm::share::ShareEntry, std::time::Instant)>,
     pub ext_workspace_state: ExtWorkspaceState,
     pub foreign_toplevel_state: ForeignToplevelState,
     pub gamma_state: GammaControlState,
@@ -174,6 +195,7 @@ pub struct Oppas {
     /// Tray icons' pixels as surfaces, and the drawn tray menu per output.
     pub tray_images: crate::oppmenu::traymenu::TrayImages,
     pub tray_menu_buffers: std::collections::HashMap<String, crate::ui::UiBuffer>,
+    pub ws_menu_buffers: std::collections::HashMap<String, crate::ui::UiBuffer>,
     /// How the menu island and rail show, by output name (a change at runtime), and their hover
     /// expansion.
     pub rail: crate::wm::rail::RailState,
@@ -294,6 +316,8 @@ impl State {
         // Input queued during this dispatch goes out now, not after the render.
         let _ = self.oppas.display_handle.flush_clients();
         self.redraw_queued_outputs();
+        // Commits that waited on a FIFO barrier or their time, released by this pass.
+        self.flush_blocker_clients();
         if let Err(err) = self.oppas.display_handle.flush_clients() {
             warn!("error flushing clients: {err}");
         }
@@ -318,6 +342,11 @@ impl State {
         };
         let now = self.oppas.clock.now().into();
         let target = os.frame_clock.next_presentation_time(now);
+
+        // Commits timed for this frame go in first (also while the output is off, so their
+        // clients go on).
+        self.oppas.release_commit_timers(output, target);
+        self.flush_blocker_clients();
 
         let lit = self.oppas.output_lit(output);
         let mut result = RenderResult::Skipped;
@@ -354,6 +383,7 @@ impl State {
         // vblank instead would cost them the whole refresh whenever something else (the pointer,
         // another window, a timer) queued a redraw meanwhile. At most one per surface per refresh.
         oppas.send_frame_callbacks(output);
+        oppas.schedule_commit_wakeup(output);
         oppas.maybe_confirm_lock();
         oppas.check_sleep_wait();
     }
@@ -404,17 +434,17 @@ impl Oppas {
         let compositor_state = CompositorState::new::<State>(&dh);
         let xdg_shell_state = XdgShellState::new::<State>(&dh);
         let xdg_decoration_state = XdgDecorationState::new::<State>(&dh);
-        let layer_shell_state = WlrLayerShellState::new::<State>(&dh);
+        let layer_shell_state = WlrLayerShellState::new_with_filter::<State, _>(&dh, client_is_privileged);
         let shm_state = ShmState::new::<State>(&dh, vec![]);
         let output_manager_state = OutputManagerState::new_with_xdg_output::<State>(&dh);
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<State>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<State>(&dh);
         let wlr_data_control_state =
-            wlr_data_control::DataControlState::new::<State, _>(&dh, Some(&primary_selection_state), |_| true);
+            wlr_data_control::DataControlState::new::<State, _>(&dh, Some(&primary_selection_state), client_is_privileged);
         let ext_data_control_state =
-            ext_data_control::DataControlState::new::<State, _>(&dh, Some(&primary_selection_state), |_| true);
-        let session_lock_state = SessionLockManagerState::new::<State, _>(&dh, |_| true);
+            ext_data_control::DataControlState::new::<State, _>(&dh, Some(&primary_selection_state), client_is_privileged);
+        let session_lock_state = SessionLockManagerState::new::<State, _>(&dh, client_is_privileged);
         let idle_notifier_state = IdleNotifierState::new(&dh, loop_handle.clone());
         let idle_inhibit_state = IdleInhibitManagerState::new::<State>(&dh);
         let xdg_activation_state = XdgActivationState::new::<State>(&dh);
@@ -423,24 +453,31 @@ impl Oppas {
         let presentation_state = PresentationState::new::<State>(&dh, clock.id() as u32);
         let keyboard_shortcuts_inhibit_state = KeyboardShortcutsInhibitState::new::<State>(&dh);
         let cursor_shape_state = CursorShapeManagerState::new::<State>(&dh);
-        let foreign_toplevel_list_state = ForeignToplevelListState::new::<State>(&dh);
+        let foreign_toplevel_list_state = ForeignToplevelListState::new_with_filter::<State>(&dh, client_is_privileged);
         let single_pixel_buffer_state = SinglePixelBufferState::new::<State>(&dh);
         let ext_workspace_state = ExtWorkspaceState::new(&dh);
-        let output_capture_source_state = OutputCaptureSourceState::new::<State>(&dh);
-        let toplevel_capture_source_state = ToplevelCaptureSourceState::new::<State>(&dh);
-        let image_copy_capture_state = ImageCopyCaptureState::new::<State>(&dh);
+        let output_capture_source_state = OutputCaptureSourceState::new_with_filter::<State, _>(&dh, client_is_privileged);
+        let toplevel_capture_source_state = ToplevelCaptureSourceState::new_with_filter::<State, _>(&dh, client_is_privileged);
+        let image_copy_capture_state = ImageCopyCaptureState::new_with_filter::<State, _>(&dh, client_is_privileged);
         let foreign_toplevel_state = ForeignToplevelState::new(&dh);
         let gamma_state = GammaControlState::new(&dh);
         let background_blur = BackgroundBlurState::new(&dh);
         let output_management_state = OutputManagementState::new(&dh);
         TextInputManagerState::new::<State>(&dh);
-        InputMethodManagerState::new::<State, _>(&dh, |_| true);
-        VirtualKeyboardManagerState::new::<State, _>(&dh, |_| true);
+        InputMethodManagerState::new::<State, _>(&dh, client_is_privileged);
+        VirtualKeyboardManagerState::new::<State, _>(&dh, client_is_privileged);
+        // Sandboxes (Flatpak) hand their apps sockets of their own, which get none of the above.
+        smithay::wayland::security_context::SecurityContextState::new::<State, _>(&dh, client_is_privileged);
         PointerConstraintsState::new::<State>(&dh);
         if backend.has_relative_motion() {
             RelativePointerManagerState::new::<State>(&dh);
         }
         PointerGesturesState::new::<State>(&dh);
+        // What a surface shows (video, a game): VRR comes on for it.
+        smithay::wayland::content_type::ContentTypeState::new::<State>(&dh);
+        // FIFO presentation and timed commits (Vulkan, browsers), paced by `pacing`.
+        smithay::wayland::fifo::FifoManagerState::new::<State>(&dh);
+        smithay::wayland::commit_timing::CommitTimingManagerState::new::<State>(&dh);
 
         let mut seat = seat_state.new_wl_seat(&dh, backend.seat_name());
         seat.add_pointer();
@@ -520,6 +557,12 @@ impl Oppas {
             toplevel_capture_source_state,
             image_copy_capture_state,
             capture: Default::default(),
+            share_pick: None,
+            syncobj_state: None,
+            blocker_clients: Vec::new(),
+            pacing_sweep: false,
+            commit_wakeups: HashSet::new(),
+            last_share: None,
             ext_workspace_state,
             foreign_toplevel_state,
             gamma_state,
@@ -553,6 +596,7 @@ impl Oppas {
             placing: Default::default(),
             tray_images: Default::default(),
             tray_menu_buffers: Default::default(),
+            ws_menu_buffers: Default::default(),
             rail: Default::default(),
             icons,
             locker,
@@ -660,6 +704,7 @@ impl Oppas {
         self.update_fingerprint();
         self.ext_workspace_refresh();
         self.foreign_toplevel_refresh();
+        self.capture_refresh();
         self.ipc_broadcast();
         self.image_copy_capture_state.cleanup();
         self.prune_render_caches();
@@ -769,20 +814,24 @@ impl Oppas {
         let now = self.clock.now();
         let now_dur: Duration = now.into();
 
+        // FIFO barriers released as their surface's cycle opens; their clients go on after.
+        let released = std::cell::RefCell::new(Vec::new());
         let should_send = |surface: &WlSurface, states: &SurfaceData| {
             if surface_primary_scanout_output(surface, states).as_ref() != Some(output) {
                 return None;
             }
-            throttle(output, sequence, states)
+            throttle(output, sequence, surface, states, &released)
         };
         // Thumbnails are drawn from offscreen copies, so their surfaces have no primary scanout
         // output; they get callbacks at the thumbnail rate instead.
         let thumbnail_interval =
             Duration::from_secs_f64(1.0 / f64::from(self.config.layout.stage.thumbnail_fps.max(1)));
-        let thumb_send = |_: &WlSurface, states: &SurfaceData| throttle(output, sequence, states);
+        let thumb_send = |surface: &WlSurface, states: &SurfaceData| throttle(output, sequence, surface, states, &released);
         // Windows of an app playing media get one every refresh wherever they are (in the strip,
         // a hidden tab, another workspace), so their video keeps going.
         let playing = self.playing_pids();
+        // Windows a capture waits for a frame of get one every refresh too, wherever they are.
+        let captured = self.capture_pending_windows();
 
         if self.output_lit(output) {
             let visible: Vec<WorkspaceId> = self.visible_workspaces_on(output);
@@ -801,7 +850,7 @@ impl Oppas {
                 let thumbnail_only = self.is_thumbnail_only(id);
                 let on_stage = self.is_on_stage(id);
                 let Some(mapped) = self.window_mut(id) else { continue };
-                let plays = mapped.pid.is_some_and(|pid| playing.contains(&pid));
+                let plays = mapped.pid.is_some_and(|pid| playing.contains(&pid)) || captured.contains(&id);
                 if behind_blur || (plays && !on_stage) {
                     mapped.window.send_frame(output, now, None, thumb_send);
                 } else if thumbnail_only {
@@ -818,12 +867,17 @@ impl Oppas {
                     mapped.window.send_frame(output, now, None, should_send);
                 }
             }
-            // Workspaces of this output that aren't shown: only windows playing media.
+            // Workspaces of this output that aren't shown: only windows playing media, and ones a
+            // capture waits for.
             let hidden: Vec<WindowId> = self
                 .windows
                 .iter()
-                .filter(|w| !visible.contains(&w.workspace) && w.pid.is_some_and(|pid| playing.contains(&pid)))
-                .filter(|w| self.workspace_output(w.workspace).as_ref() == Some(output))
+                .filter(|w| !visible.contains(&w.workspace))
+                .filter(|w| {
+                    let plays = w.pid.is_some_and(|pid| playing.contains(&pid));
+                    (plays && self.workspace_output(w.workspace).as_ref() == Some(output))
+                        || (captured.contains(&w.id) && self.captured_window_output_of(w.id).as_ref() == Some(output))
+                })
                 .map(|w| w.id)
                 .collect();
             for id in hidden {
@@ -859,6 +913,7 @@ impl Oppas {
         if let Some(icon) = &self.dnd_icon {
             smithay::desktop::utils::send_frames_surface_tree(icon, output, now, None, should_send);
         }
+        self.blocker_clients.extend(released.take());
     }
 
     /// The processes of the media players playing now (MPRIS).
@@ -1075,7 +1130,13 @@ impl Oppas {
     }
 }
 
-fn throttle(output: &Output, sequence: u32, states: &SurfaceData) -> Option<Output> {
+fn throttle(
+    output: &Output,
+    sequence: u32,
+    surface: &WlSurface,
+    states: &SurfaceData,
+    released: &std::cell::RefCell<Vec<Client>>,
+) -> Option<Output> {
     #[derive(Default)]
     struct LastFrame(std::cell::RefCell<Option<(Output, u32)>>);
     let last = states.data_map.get_or_insert(LastFrame::default);
@@ -1087,6 +1148,8 @@ fn throttle(output: &Output, sequence: u32, states: &SurfaceData) -> Option<Outp
         return None;
     }
     *last = Some((output.clone(), sequence));
+    // A new cycle: the frame before has had its turn, so a FIFO barrier lets the next one in.
+    crate::pacing::release_fifo(surface, states, released);
     Some(output.clone())
 }
 

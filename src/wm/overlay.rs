@@ -1,7 +1,8 @@
-//! The full-screen choosers over the blurred screen: Alt+Tab's windows (the switcher) and
-//! Super+Tab's boards (the overview). While one is open it has the keyboard (no app has it, so
-//! none sees the modifiers come and go), the pointer only picks in it, and letting go of the
-//! modifiers that opened it goes to what's picked.
+//! The full-screen choosers over the blurred screen: Alt+Tab's windows (the switcher),
+//! Super+Tab's boards (the overview), what a screencast shows (the share picker), and the keys
+//! sheet (Mod+/, every bind in words). While one is open it has the keyboard (no app has it, so none sees the modifiers come and go), the
+//! pointer only picks in it, and letting go of the modifiers that opened it goes to what's
+//! picked.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -14,8 +15,9 @@ use smithay::wayland::seat::WaylandFocus;
 
 use super::WindowId;
 use super::overview::Overview;
+use super::share::{ShareEntry, SharePicker, xdpw_line};
 use super::switcher::Switcher;
-use crate::config::action::{OverviewCmd, SwitcherCmd};
+use crate::config::action::{KeysCmd, OverviewCmd, ShareCmd, SwitcherCmd};
 use crate::config::keys::Mods;
 use crate::render::thumbnail::Thumbnail;
 use crate::state::{Oppas, State};
@@ -26,6 +28,8 @@ const FADE_IN: Duration = Duration::from_millis(140);
 const FADE_OUT: Duration = Duration::from_millis(160);
 /// How long the selection and the scrolling take to glide to a new place.
 const GLIDE: Duration = Duration::from_millis(200);
+/// The share picker opens on the last choice when asked again within this long.
+const SHARE_AGAIN: Duration = Duration::from_secs(20);
 
 /// A value easing to where it was last sent (an index: the views lay out fractions of one).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +79,17 @@ pub enum OverlayKind {
         /// Each column's middle row, gliding as it slides.
         rows: Vec<Glide>,
     },
+    Share {
+        picker: SharePicker,
+        /// The selection glides from the choice before (`prev`) to the selected one, 0 to 1.
+        prev: usize,
+        ring: Glide,
+        /// The window row in view, gliding as it scrolls.
+        scroll: Glide,
+    },
+    /// Every bind, sorted into sections: it stays until Escape, Mod+/ again or a click; any
+    /// other bind closes it and runs.
+    Keys { sections: Vec<crate::config::keysheet::Section> },
 }
 
 #[derive(Debug)]
@@ -89,6 +104,8 @@ pub struct Overlay {
     pub closing: Option<(Instant, f64)>,
     /// The windows' offscreen copies, at the size it shows them (the rail's are another size).
     pub thumbs: HashMap<WindowId, Thumbnail>,
+    /// The share picker's pictures of the screens, by output name.
+    pub screens: HashMap<String, Thumbnail>,
 }
 
 impl Overlay {
@@ -115,6 +132,8 @@ impl Overlay {
             || match &self.kind {
                 OverlayKind::Switcher { ring, .. } => ring.running(now),
                 OverlayKind::Overview { col, rows, .. } => col.running(now) || rows.iter().any(|r| r.running(now)),
+                OverlayKind::Share { ring, scroll, .. } => ring.running(now) || scroll.running(now),
+                OverlayKind::Keys { .. } => false,
             }
     }
 }
@@ -150,7 +169,7 @@ impl Oppas {
         // The copies of one fading out are still good.
         let thumbs = self.overlay.take().map(|o| o.thumbs).unwrap_or_default();
         let now = Instant::now();
-        self.overlay = Some(Overlay { output: output.clone(), hold, kind, opened: now, closing: None, thumbs });
+        self.overlay = Some(Overlay { output: output.clone(), hold, kind, opened: now, closing: None, thumbs, screens: HashMap::new() });
         // It shows after a moment, if it's still open then.
         let target = output.clone();
         let _ = self.loop_handle.insert_source(Timer::from_duration(DELAY), move |_, _, state| {
@@ -187,16 +206,38 @@ impl Oppas {
         enum Pick {
             Window(WindowId),
             Board(super::WorkspaceId, crate::layout::set::SetId),
+            Share(Option<String>),
             Nothing,
         }
         let pick = match &overlay.kind {
             OverlayKind::Switcher { switcher, .. } => switcher.selected_window().map_or(Pick::Nothing, Pick::Window),
             OverlayKind::Overview { overview, .. } => overview.selected().map_or(Pick::Nothing, |(ws, set)| Pick::Board(ws, set)),
+            OverlayKind::Share { picker, .. } => {
+                let entry = picker.selected_entry();
+                let line = entry.as_ref().and_then(|entry| {
+                    let identifier = match entry {
+                        ShareEntry::Window(id) => self.ext_identifier(*id),
+                        ShareEntry::Screen(_) => None,
+                    };
+                    xdpw_line(entry, identifier.as_deref())
+                });
+                if line.is_some() {
+                    self.last_share = entry.map(|e| (e, Instant::now()));
+                }
+                Pick::Share(line)
+            }
+            OverlayKind::Keys { .. } => Pick::Nothing,
         };
         self.close_overlay();
         match pick {
             Pick::Window(id) => self.switch_to_window(id),
             Pick::Board(ws, set) => self.bring_up_board(ws, set),
+            // Answered once the picker has faded out, so a screen's first frame doesn't show it.
+            Pick::Share(line) => {
+                if let Some(pending) = self.share_pick.as_mut() {
+                    pending.answer = line;
+                }
+            }
             Pick::Nothing => (),
         }
     }
@@ -297,6 +338,129 @@ impl Oppas {
         self.open_overlay(OverlayKind::Overview { overview, col, rows });
     }
 
+    /// Opens the share picker (for `oppas share-pick`) on the active output: every screen and
+    /// every window, the screen it's on picked. It shows at once and stays until a choice or
+    /// Escape (no modifiers hold it).
+    pub fn open_share_picker(&mut self) -> bool {
+        let mut screens: Vec<(i32, i32, String)> = self
+            .outputs
+            .iter()
+            .map(|o| {
+                let geo = super::output_geometry(&o.output);
+                (geo.loc.x, geo.loc.y, o.output.name())
+            })
+            .collect();
+        screens.sort();
+        let screens = screens.into_iter().map(|(_, _, name)| name).collect();
+        let active = self.active_output().map(|o| o.name());
+        let mut picker = SharePicker::new(screens, self.recent_windows(), active.as_deref());
+        if picker.is_empty() {
+            return false;
+        }
+        if let Some(output) = self.active_output() {
+            picker.set_cols(self.share_cols(&output));
+        }
+        // Asked again right after a choice (a browser's preview, then its share): it's picked
+        // already, one key or click away. Never chosen for the user.
+        if let Some((entry, at)) = &self.last_share
+            && at.elapsed() < SHARE_AGAIN
+            && let Some(index) = (0..picker.len()).find(|&i| picker.entry(i).as_ref() == Some(entry))
+        {
+            picker.selected = index;
+        }
+        let scroll = Glide::at(picker.window_row() as f64);
+        let kind = OverlayKind::Share { prev: picker.selected, picker, ring: Glide::at(1.0), scroll };
+        if !self.open_overlay(kind) {
+            return false;
+        }
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.hold = Mods::default();
+            overlay.opened = Instant::now().checked_sub(DELAY).unwrap_or_else(Instant::now);
+        }
+        // Every screen draws once, for its picture.
+        self.queue_redraw_all();
+        true
+    }
+
+    /// `keys toggle|open|close`: the keys sheet on the active output.
+    pub fn keys_cmd(&mut self, cmd: KeysCmd) {
+        let open = matches!(self.overlay_active().map(|o| &o.kind), Some(OverlayKind::Keys { .. }));
+        match (cmd, open) {
+            (KeysCmd::Toggle | KeysCmd::Close, true) => self.close_overlay(),
+            (KeysCmd::Toggle | KeysCmd::Open, false) => {
+                let sections = crate::config::keysheet::key_sheet(&self.config);
+                if !self.open_overlay(OverlayKind::Keys { sections }) {
+                    return;
+                }
+                // It shows at once and stays once the keys are let go.
+                if let Some(overlay) = self.overlay.as_mut() {
+                    overlay.hold = Mods::default();
+                    overlay.opened = Instant::now().checked_sub(DELAY).unwrap_or_else(Instant::now);
+                }
+            }
+            (KeysCmd::Open, true) | (KeysCmd::Close, false) => {}
+        }
+    }
+
+    /// Whether the keys sheet is up.
+    pub fn keys_sheet_open(&self) -> bool {
+        matches!(self.overlay_active().map(|o| &o.kind), Some(OverlayKind::Keys { .. }))
+    }
+
+    /// `share next|prev|left|right|up|down|commit|cancel`, while the share picker is open.
+    pub fn share_cmd(&mut self, cmd: ShareCmd) {
+        let Some(overlay) = self.overlay_active() else { return };
+        if !matches!(overlay.kind, OverlayKind::Share { .. }) {
+            return;
+        }
+        match cmd {
+            ShareCmd::Commit => return self.overlay_commit(),
+            ShareCmd::Cancel => return self.close_overlay(),
+            _ => {}
+        }
+        let output = overlay.output.clone();
+        let cols = self.share_cols(&output);
+        let index = match self.overlay.as_mut() {
+            Some(Overlay { kind: OverlayKind::Share { picker, .. }, .. }) => {
+                picker.set_cols(cols);
+                let mut moved = picker.clone();
+                moved.command(cmd);
+                moved.selected
+            }
+            _ => return,
+        };
+        self.share_select(index);
+    }
+
+    /// Picks choice `index` in the share picker, the selection gliding there.
+    pub fn share_select(&mut self, index: usize) {
+        let Some(Overlay { kind: OverlayKind::Share { picker, prev, ring, scroll }, output, .. }) = self.overlay.as_mut() else {
+            return;
+        };
+        if picker.selected == index || index >= picker.len() {
+            return;
+        }
+        let now = Instant::now();
+        *prev = picker.selected;
+        picker.selected = index;
+        *ring = Glide::at(0.0);
+        ring.set(1.0, now);
+        scroll.set(picker.window_row() as f64, now);
+        let output = output.clone();
+        self.queue_redraw(&output);
+    }
+
+    /// Answers a waiting `oppas share-pick` with the choice made (none if it was cancelled).
+    pub fn finish_share_pick(&mut self) {
+        use std::io::Write;
+        let Some(pending) = self.share_pick.take() else { return };
+        if let Some(token) = pending.watch {
+            self.loop_handle.remove(token);
+        }
+        let line = serde_json::json!({ "ok": true, "pick": pending.answer }).to_string();
+        let _ = writeln!(&pending.stream, "{line}");
+    }
+
     /// A window went away while the overlay may show it.
     pub fn overlay_forget_window(&mut self, id: WindowId) {
         let Some(overlay) = self.overlay.as_mut() else { return };
@@ -307,6 +471,11 @@ impl Oppas {
             switcher.remove(id);
             ring.set(switcher.selected as f64, Instant::now());
             none_left = switcher.entries.is_empty();
+        }
+        if let OverlayKind::Share { picker, prev, .. } = &mut overlay.kind {
+            picker.remove_window(id);
+            *prev = picker.selected;
+            none_left = picker.is_empty();
         }
         if none_left {
             self.close_overlay();
@@ -321,6 +490,8 @@ impl Oppas {
         let listed = match &overlay.kind {
             OverlayKind::Switcher { switcher, .. } => switcher.entries.contains(&id),
             OverlayKind::Overview { .. } => true,
+            OverlayKind::Share { picker, .. } => picker.windows.contains(&id),
+            OverlayKind::Keys { .. } => false,
         };
         listed.then(|| overlay.output.clone())
     }
@@ -353,6 +524,27 @@ impl Oppas {
                 })).collect::<Vec<_>>(),
                 "col": overview.col,
             }),
+            OverlayKind::Share { picker, .. } => json!({
+                "kind": "share",
+                "output": overlay.output.name(),
+                "screens": picker.screens,
+                "windows": picker.windows.iter().filter_map(|id| self.window(*id)).map(|w| json!({
+                    "id": w.id.0, "app_id": w.app_id, "title": w.title, "identifier": self.ext_identifier(w.id),
+                })).collect::<Vec<_>>(),
+                "selected": picker.selected,
+                "cols": picker.cols,
+            }),
+            OverlayKind::Keys { sections } => json!({
+                "kind": "keys",
+                "output": overlay.output.name(),
+                "sections": sections.iter().map(|s| json!({
+                    "title": s.title,
+                    "rows": s.rows.iter().map(|r| json!({
+                        "keys": r.keys.iter().map(|caps| caps.join("+")).collect::<Vec<_>>(),
+                        "what": r.what,
+                    })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            }),
         }
     }
 
@@ -368,6 +560,8 @@ impl Oppas {
                 .filter_map(|set| self.find_set(*set))
                 .flat_map(|(_, set)| set.windows())
                 .collect(),
+            OverlayKind::Share { picker, .. } => picker.windows.clone(),
+            OverlayKind::Keys { .. } => Vec::new(),
         }
     }
 
@@ -383,6 +577,11 @@ impl Oppas {
             let output = overlay.output.clone();
             self.overlay = None;
             self.queue_redraw(&output);
+        }
+        // The share picker is gone (chosen, cancelled, or another overlay took its place):
+        // its `oppas share-pick` gets the answer.
+        if self.share_pick.is_some() && !matches!(self.overlay.as_ref().map(|o| &o.kind), Some(OverlayKind::Share { .. })) {
+            self.finish_share_pick();
         }
     }
 }

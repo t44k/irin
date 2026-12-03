@@ -55,6 +55,92 @@ use crate::state::State;
 
 delegate_dispatch2!(State);
 
+impl smithay::wayland::security_context::SecurityContextHandler for State {
+    /// A sandbox (Flatpak) made a socket for its app: clients connecting through it are marked
+    /// with the sandbox, which keeps the privileged globals out of their sight.
+    fn context_created(
+        &mut self,
+        source: smithay::wayland::security_context::SecurityContextListenerSource,
+        context: smithay::wayland::security_context::SecurityContext,
+    ) {
+        let inserted = self.oppas.loop_handle.insert_source(source, move |stream, _, state| {
+            let client = crate::state::ClientState { security_context: Some(context.clone()), ..Default::default() };
+            if let Err(err) = state.oppas.display_handle.insert_client(stream, std::sync::Arc::new(client)) {
+                tracing::warn!("couldn't add a sandboxed client: {err}");
+            }
+        });
+        if let Err(err) = inserted {
+            tracing::warn!("couldn't listen on a sandbox's socket: {err}");
+        }
+    }
+}
+
+impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
+        self.oppas.syncobj_state.as_mut()
+    }
+}
+
+/// What a window says it shows (wp_content_type): a game if any of its surfaces says so, else
+/// video, else nothing in particular.
+pub fn window_content_type(window: &smithay::desktop::Window) -> &'static str {
+    use smithay::reexports::wayland_protocols::wp::content_type::v1::server::wp_content_type_v1::Type;
+    use smithay::wayland::content_type::ContentTypeSurfaceCachedState;
+    let Some(surface) = smithay::wayland::seat::WaylandFocus::wl_surface(window) else { return "none" };
+    let mut found = "none";
+    smithay::wayland::compositor::with_surface_tree_downward(
+        &surface,
+        (),
+        |_, _, _| smithay::wayland::compositor::TraversalAction::DoChildren(()),
+        |_, states, _| {
+            let kind = match states.cached_state.get::<ContentTypeSurfaceCachedState>().current().content_type() {
+                Type::Game => "game",
+                Type::Video => "video",
+                Type::Photo => "photo",
+                _ => "none",
+            };
+            if kind == "game" || (kind == "video" && found != "game") || (kind == "photo" && found == "none") {
+                found = kind;
+            }
+        },
+        |_, _, _| true,
+    );
+    found
+}
+
+impl crate::state::Oppas {
+    /// Whether on-demand VRR is wanted on `output`: a fullscreen window shows (not mid-slide,
+    /// not under an overlay or the lock), or the focused window on it says it's a game or a
+    /// video.
+    pub fn vrr_wanted(&self, output: &smithay::output::Output) -> bool {
+        if self.is_locked() || self.overlay_shown_on(output) > 0.0 {
+            return false;
+        }
+        let Some(os) = self.output_state(output) else { return false };
+        let top = os.special.unwrap_or(os.workspace);
+        let sliding = self.animations.workspace_slide(output).is_some() || self.animations.special_slide(output).is_some();
+        if !sliding && self.workspace(top).is_some_and(|w| w.set().fullscreen.is_some()) {
+            return true;
+        }
+        self.focused_window()
+            .and_then(|id| self.window(id))
+            .filter(|w| self.workspace_output(w.workspace).as_ref() == Some(output) && self.is_on_stage(w.id))
+            .is_some_and(|w| matches!(window_content_type(&w.window), "game" | "video"))
+    }
+
+    /// Offers explicit sync (linux-drm-syncobj) through `device`, when its driver can turn sync
+    /// points into eventfds: Vulkan and GL clients (games, browsers) then hand over each frame
+    /// with a timeline point instead of the buffer's implicit fence.
+    pub fn enable_explicit_sync(&mut self, device: smithay::backend::drm::DrmDeviceFd) {
+        use smithay::wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd};
+        if self.syncobj_state.is_some() || !supports_syncobj_eventfd(&device) {
+            return;
+        }
+        self.syncobj_state = Some(DrmSyncobjState::new::<State>(&self.display_handle, device));
+        tracing::info!("explicit sync (linux-drm-syncobj) on");
+    }
+}
+
 impl BufferHandler for State {
     fn buffer_destroyed(&mut self, _buffer: &smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer) {}
 }

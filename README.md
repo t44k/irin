@@ -25,7 +25,7 @@ still work through the usual protocols.
 | Expanding a tile over its neighbours (Mod+Alt+Shift+arrows): its cover grows a window at a time while held (cutting off what a window reaching past it has there, halfway into one it would cover whole), or where it can't, shrinks toward that side and the windows behind take the space; the opposite arrow steps back, letting go re-tiles in one go (shrink one way and grow another to turn tiles around); any layout cut by straight lines all the way across | done, unit-tested, verified headless |
 | Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it, the pointer going into it) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute with the workspace under it, as far from the screen's edge as from the windows, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
 | Alt+Tab: every window in a row over the blurred screen, by when each was last used on purpose (a click, a touch or a key typed into it, not focus that only passed by), the focused one on the left and the one before picked (older ones on to the right); Tab with Alt held goes on, letting go switches (workspace, board and tab), Escape stays; titles, icons and workspaces under live pictures, also of windows out of sight; hover, click and touch pick. Mod+Tab: every workspace as a column of its boards (pinned ones leading each), the boards up in the middle row; Up/Down slide the picked column, Left/Right/Tab pick another, letting go brings the board up. While open, no app has the keyboard | done, unit-tested, verified headless (`key`, `pointer` and `touch` test actions, a client's keyboard events traced) |
-| The menu island (oppmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator; the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week; a refresh button, and a failed fetch, as just after waking up, tried again after 30 s, then less often), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
+| The menu island (oppmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator (resting the pointer on it, or tapping it, lists the workspaces with windows on them and the one shown, with their apps' icons; a click goes to one, a special one coming up over the workspace shown); the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week; a refresh button, and a failed fetch, as just after waking up, tried again after 30 s, then less often), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
 | The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: oppas is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by oppas and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other; ids that survive its restarts, the right close reasons, no signal for unknown ids), pop-ups under the menu island (a card per app, "+N more from Slack" opening the stack, progress bars, the origin), four ways to show them chosen per app with the gear on a notification or by rules on app and content (mute, temporary, normal under the bell, stationary until dismissed), opening an app reads its waiting ones, the page grouped by app with a history kept on disk without a limit (`notification-history.jsonl`, a "Keep history" switch, paging, "Clear history"), the bell and the stationary ones' icons under the clock of an icons-only island (they fold into it after their moment), do not disturb (holding stationary ones until it ends), sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while oppas's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
@@ -43,6 +43,8 @@ still work through the usual protocols.
 | Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
 | Night light: warmer colours through each monitor's gamma table, by hand, from sunset to sunrise (worked out from the weather's place or `[night]` latitude and longitude), between two times or always, fading in and out; a warmth slider previewed live; per monitor; an app that sets colours itself (noctalia) goes first and night light comes back after it; the hub's Monitors page, a toolbar button and a home tile | done, unit-tested (sun times, schedules), verified headless (where there's no gamma table); the colours to be confirmed on hardware |
 | Touchscreens: fingers go to apps as touch (wl_touch, several at once), on the monitor the touchscreen is on (`[[input.device]] output`, else the built-in panel) and turned with it; on oppas's own things (rail, menu island, toolbar, hub, launcher, tab bars) and app popup menus a finger acts as the mouse, and dragging scrolls the hub and the launcher; three-finger swipes; touch can be turned off per monitor; the pointer hides while touch is used; a touch that wakes the screens is swallowed | done, verified headless with `touch` actions and a GTK app; to be confirmed on a touchscreen |
+| Sharing screens and single windows (WebRTC in browsers, OBS) through xdg-desktop-portal-wlr: oppas's own picker (`oppas share-pick`, every screen and window as a live picture over the blurred screen, the last choice picked again when a browser asks twice); frames only when something changed, with their damage, in GPU buffers (dmabuf) without the compositor waiting on the GPU; a shared window keeps streaming out of sight, with the cursor over it, renegotiated when it's resized, held while the screen is locked; sandboxed (Flatpak) apps see none of the capture or window-list protocols and go through the portal | done, verified headless end to end (a private PipeWire, the portal and Chromium's getDisplayMedia: a screen and a hidden window, at 60 fps in dmabuf) |
+| Video and games: direct scanout of fullscreen windows; dmabuf feedback offering every format the GPU reads (YUV video too), with a scanout tranche for the primary plane; explicit sync (linux-drm-syncobj), FIFO presentation and timed commits (wp_fifo, wp_commit_timing), content type; variable refresh rate off, on or on demand (`[[output]] vrr = "on-demand"`: while a fullscreen window shows, or the focused window says it's a game or a video) | done; FIFO and explicit sync verified headless with vkcube, VRR to be confirmed on hardware |
 | DRM/KMS backend (libseat, udev hotplug, libinput, direct scanout, hardware cursor, VT switching) | runs on hardware |
 | XWayland | through `xwayland-satellite` when installed |
 | More tiling algorithms (master, columns), a polkit agent | planned |
@@ -59,7 +61,11 @@ cargo build --release
 `oppas --backend headless` renders offscreen on the GPU's render node for testing; capture it
 with `WAYLAND_DISPLAY=<socket> grim`.
 
-For X11 apps install `xwayland-satellite`; for screen sharing install `xdg-desktop-portal-wlr`.
+For X11 apps install `xwayland-satellite`. For screen and window sharing install
+`xdg-desktop-portal-wlr` (0.8 or newer); `scripts/install.sh` sets it to use oppas's picker
+(`~/.config/xdg-desktop-portal-wlr/oppas`) and maps the portal's screencasts and screenshots to it
+(`~/.config/xdg-desktop-portal/oppas-portals.conf`). Restart the portals after installing:
+`systemctl --user restart xdg-desktop-portal xdg-desktop-portal-wlr`.
 
 ## Configuration
 
@@ -158,14 +164,14 @@ Actions:
   `maximize`, `toggle-floating`, `pin` (on every board and workspace, or back onto the board),
   `workspace <n|next|prev|back>`, `move-to-workspace <n> [silent]`,
   `toggle-scratchboard [name]`, `move-to-scratchboard [name]` (other special workspaces by name), `focus-output <dir|next|name>`,
-  `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`.
+  `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`, `keys [toggle|open|close]` (the keys sheet).
 
-The default binds: Mod+Space launcher, Mod+Shift+L lock, Mod+Shift+X the hub
+The default binds: Mod+/ every bind in words (sorted: select, move, resize, …), Mod+Space launcher, Mod+Shift+L lock, Mod+N the notifications, Mod+Shift+X the hub
 (Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Shift+1–9 move
 the window there, Mod+Shift+S to the scratchboard and Mod+Shift+~ to the console, staying where
 you are; Mod+Ctrl+Shift+1–9 move it and follow), Mod+Alt+1–9 bring up a board
 (Mod+Alt+Shift+1–9 move the window there and follow), Mod+Up/Down walk the tiles and on through the rail's
-boards, Mod+Shift+J back to the last board, Mod+N moves the window to a new board right after this one, Mod+Left/Right
+boards, Mod+Shift+J back to the last board, Mod+= moves the window to a new board right after this one, Mod+Left/Right
 focus and Mod+Shift+arrows swap tiles (Mod+Shift+Up/Down past the board's edge move the window to
 the board above or below), Mod+Ctrl+arrows resize, Mod+Alt+Shift+arrows (held) grow the
 tile over its neighbours, Mod+G groups and Mod+Ctrl+G pops a tab, Mod+Ctrl+Shift+arrows join
@@ -222,8 +228,11 @@ board that empties is unpinned. Pinned windows and the windows of pinned boards 
 their own (`[decoration] pinned_active_border` / `pinned_inactive_border`, the theme's tertiary
 colours by default).
 
-Picture-in-picture windows (Chromium's and Firefox's) are pinned floating in the bottom right
-corner, without taking the focus. A window rule's `pin = true` pins a window as it opens (in a
+Picture-in-picture windows are pinned floating in the bottom right corner, without taking the
+focus: browsers' video windows (YouTube's in Chromium, Firefox's) and Chromium's pop-out windows
+(Google Meet's and Jitsi Meet's calls, any site's Document Picture-in-Picture), recognised by
+Chromium leaving its name off their titles. Window rules also catch a window that gets its title
+or app id late (in its first ten seconds, unless it was placed by hand). A window rule's `pin = true` pins a window as it opens (in a
 band, or floating if it floats), `pin = false` keeps picture-in-picture from being pinned.
 
 With `general.mouse_follows_focus` (on by default) the pointer moves into a window that gets the

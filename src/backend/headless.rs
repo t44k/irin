@@ -34,6 +34,8 @@ pub struct HeadlessBackend {
     damage_tracker: OutputDamageTracker,
     texture: GlesTexture,
     first_frame: bool,
+    /// The render node, for explicit sync.
+    device: DrmDeviceFd,
 }
 
 impl HeadlessBackend {
@@ -42,6 +44,7 @@ impl HeadlessBackend {
         let file = OpenOptions::new().read(true).write(true).open(&path)?;
         let node = DrmNode::from_file(&file)?;
         let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
+        let device = fd.clone();
         let gbm = GbmDevice::new(fd)?;
         let display = unsafe { EGLDisplay::new(gbm)? };
         let context = EGLContext::new(&display)?;
@@ -79,7 +82,7 @@ impl HeadlessBackend {
         let texture = Offscreen::<GlesTexture>::create_buffer(&mut renderer, Fourcc::Abgr8888, Size::from(size))?;
         let damage_tracker = OutputDamageTracker::from_output(&output);
         info!(?size, scale, %path, "headless backend");
-        Ok(HeadlessBackend { renderer, node, output, damage_tracker, texture, first_frame: true })
+        Ok(HeadlessBackend { renderer, node, output, damage_tracker, texture, first_frame: true, device })
     }
 
     pub fn renderer(&mut self) -> &mut GlesRenderer {
@@ -100,7 +103,7 @@ impl HeadlessBackend {
                 return RenderResult::Skipped;
             }
         };
-        lb.fulfill_captures(&mut self.renderer, output, &elements);
+        lb.capture_after_render(&mut self.renderer, output, &elements, target_time);
         match result {
             Ok(result) => {
                 self.first_frame = false;
@@ -138,6 +141,7 @@ pub fn finish_init(state: &mut State) -> anyhow::Result<()> {
     let feedback = DmabufFeedbackBuilder::new(node.dev_id(), formats).build()?;
     lb.dmabuf_state.create_global_with_default_feedback::<State>(&lb.display_handle, &feedback);
     lb.capture.dmabuf = Some(crate::capture::dmabuf_constraints(renderer, node));
+    lb.enable_explicit_sync(backend.device.clone());
     lb.add_output(output, Some(Duration::from_micros(1_000_000_000 / REFRESH_MHZ as u64)));
     Ok(())
 }

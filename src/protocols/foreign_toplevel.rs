@@ -53,6 +53,11 @@ impl ForeignToplevelState {
 }
 
 impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, State> for ManagerGlobal {
+    /// Not for sandboxed apps.
+    fn can_view(&self, client: &Client) -> bool {
+        crate::state::client_is_privileged(client)
+    }
+
     fn bind(
         &self,
         state: &mut State,
@@ -261,6 +266,11 @@ impl Oppas {
                 self.foreign_toplevel_list_state.remove_toplevel(&handle);
             }
         }
+    }
+
+    /// A window's ext-foreign-toplevel-list identifier: how capture tools and the portal name it.
+    pub fn ext_identifier(&self, id: WindowId) -> Option<String> {
+        self.foreign_toplevel_state.ext.get(&id).map(|(handle, _, _)| handle.identifier())
     }
 
     pub fn window_for_foreign_handle(&self, handle: &ForeignToplevelHandle) -> Option<WindowId> {

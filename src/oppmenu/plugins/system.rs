@@ -49,7 +49,9 @@ fn memory_segments((used, total): (u64, u64), (swap_used, _): (u64, u64)) -> Vec
     vec![
         (mib(used), used_ink),
         (mib(total.saturating_sub(used)), Ink::Track),
-        (mib(swap_used), Ink::Role(Role::Tertiary)),
+        // Swap in use is worth a look: a red from the theme's error colour, stronger than it, so
+        // it stands out from the RAM even where the accent is reddish too.
+        (mib(swap_used), Ink::Strong(Role::Error)),
     ]
 }
 
@@ -155,7 +157,7 @@ mod tests {
         const GIB: u64 = 1 << 30;
         // 6 of 16 GiB used, 8 GiB of swap in use: the RAM is twice as long as the swap.
         let segments = memory_segments((6 * GIB, 16 * GIB), (8 * GIB, 16 * GIB));
-        assert_eq!(segments, vec![(6144, Ink::Bar), (10240, Ink::Track), (8192, Ink::Role(Role::Tertiary))]);
+        assert_eq!(segments, vec![(6144, Ink::Bar), (10240, Ink::Track), (8192, Ink::Strong(Role::Error))]);
         // No swap in use: the RAM fills the bar; nearly full RAM shows in the error colour.
         let segments = memory_segments((15 * GIB, 16 * GIB), (0, 0));
         assert_eq!(segments[0].1, Ink::Role(Role::Error));

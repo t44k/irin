@@ -16,6 +16,8 @@ use crate::ui::launcher::{LauncherCmd, LauncherKey};
 
 pub enum KeyAction {
     Bind { action: Action, repeat: bool },
+    /// A bind pressed over the keys sheet: the sheet goes, then it runs.
+    CloseOverlayThen { action: Action, repeat: bool },
     ChangeVt(i32),
 }
 
@@ -56,6 +58,14 @@ impl State {
         }
         match result {
             Some(Some(KeyAction::Bind { action, repeat })) => {
+                if repeat {
+                    self.start_key_repeat(keycode, action.clone());
+                }
+                self.do_action(action, time);
+            }
+            Some(Some(KeyAction::CloseOverlayThen { action, repeat })) => {
+                self.oppas.close_overlay();
+                self.apply_pending_focus();
                 if repeat {
                     self.start_key_repeat(keycode, action.clone());
                 }
@@ -216,13 +226,19 @@ impl Oppas {
                 return FilterResult::Intercept(None);
             };
             self.suppressed_keys.insert(keycode);
-            // Its own binds (Alt+Tab again) and the screenshot and media keys work as usual.
+            // Its own binds (Alt+Tab again, Mod+/ again) and the screenshot and media keys work as
+            // usual; over the keys sheet any bind does, the sheet closing first.
             let combo = Mods::from_state(mods);
+            let keys_sheet = self.keys_sheet_open();
             if let Some(bind) = self.config.compiled.binds.iter().find(|b| {
                 b.combo.mods == combo
                     && b.combo.key == sym
-                    && (matches!(b.action, Action::Switcher(_) | Action::Overview(_)) || passes_modals(sym))
+                    && (matches!(b.action, Action::Switcher(_) | Action::Overview(_) | Action::Keys(_)) || passes_modals(sym) || keys_sheet)
             }) {
+                if keys_sheet && !matches!(bind.action, Action::Keys(_)) && !passes_modals(sym) {
+                    let (action, repeat) = (bind.action.clone(), bind.repeat);
+                    return FilterResult::Intercept(Some(KeyAction::CloseOverlayThen { action, repeat }));
+                }
                 use crate::config::action::{OverviewCmd, SwitcherCmd};
                 // Holding Tab walks on, as it does in the overlay without the bind.
                 let walks = matches!(
@@ -232,10 +248,14 @@ impl Oppas {
                 let (action, repeat) = (bind.action.clone(), bind.repeat || walks);
                 return FilterResult::Intercept(Some(KeyAction::Bind { action, repeat }));
             }
-            let switcher = self.overlay_active().is_some_and(|o| matches!(o.kind, crate::wm::overlay::OverlayKind::Switcher { .. }));
-            return FilterResult::Intercept(
-                overlay_key(sym, mods.shift, switcher).map(|(action, repeat)| KeyAction::Bind { action, repeat }),
-            );
+            use crate::wm::overlay::OverlayKind;
+            let kind = match self.overlay_active().map(|o| &o.kind) {
+                Some(OverlayKind::Switcher { .. }) => OverlayKeys::Switcher,
+                Some(OverlayKind::Share { .. }) => OverlayKeys::Share,
+                Some(OverlayKind::Keys { .. }) => OverlayKeys::Keys,
+                _ => OverlayKeys::Overview,
+            };
+            return FilterResult::Intercept(overlay_key(sym, mods.shift, kind).map(|(action, repeat)| KeyAction::Bind { action, repeat }));
         }
 
         // Escape drops an expansion under way (the keys still held).
@@ -374,8 +394,36 @@ impl Oppas {
 
 /// What a key does in Alt+Tab's switcher (`switcher`) or Super+Tab's overview, and whether it
 /// repeats.
-fn overlay_key(sym: Keysym, shift: bool, switcher: bool) -> Option<(Action, bool)> {
-    use crate::config::action::{OverviewCmd as O, SwitcherCmd as S};
+/// Which overlay the keys steer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlayKeys {
+    Switcher,
+    Overview,
+    Share,
+    Keys,
+}
+
+fn overlay_key(sym: Keysym, shift: bool, kind: OverlayKeys) -> Option<(Action, bool)> {
+    use crate::config::action::{KeysCmd, OverviewCmd as O, ShareCmd as P, SwitcherCmd as S};
+    if kind == OverlayKeys::Keys {
+        return matches!(sym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::q | Keysym::slash)
+            .then_some((Action::Keys(KeysCmd::Close), false));
+    }
+    if kind == OverlayKeys::Share {
+        let (cmd, repeat) = match sym {
+            Keysym::Escape => (P::Cancel, false),
+            Keysym::Return | Keysym::KP_Enter | Keysym::space => (P::Commit, false),
+            Keysym::Tab if !shift => (P::Next, true),
+            Keysym::Tab | Keysym::ISO_Left_Tab => (P::Prev, true),
+            Keysym::Left | Keysym::KP_Left => (P::Left, true),
+            Keysym::Right | Keysym::KP_Right => (P::Right, true),
+            Keysym::Up | Keysym::KP_Up => (P::Up, true),
+            Keysym::Down | Keysym::KP_Down => (P::Down, true),
+            _ => return None,
+        };
+        return Some((Action::Share(cmd), repeat));
+    }
+    let switcher = kind == OverlayKeys::Switcher;
     let (s, o, repeat) = match sym {
         Keysym::Escape => (S::Cancel, O::Cancel, false),
         Keysym::Return | Keysym::KP_Enter | Keysym::space => (S::Commit, O::Commit, false),

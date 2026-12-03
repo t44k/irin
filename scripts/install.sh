@@ -7,7 +7,16 @@ mkdir -p "$HOME/.local/bin" "$HOME/.config/xdg-desktop-portal" "$HOME/.local/sha
 install -m755 target/release/oppas "$HOME/.local/bin/oppas"
 install -m644 resources/oppas-portals.conf "$HOME/.config/xdg-desktop-portal/oppas-portals.conf"
 install -m644 resources/logo/oppas.png "$HOME/.local/share/icons/hicolor/512x512/apps/oppas.png"
-echo "installed ~/.local/bin/oppas, the portal config and the icon"
+# Screen sharing: xdg-desktop-portal-wlr asks oppas's share picker what to share.
+mkdir -p "$HOME/.config/xdg-desktop-portal-wlr"
+sed "s|@OPPAS@|$HOME/.local/bin/oppas|" resources/xdpw-oppas.ini > "$HOME/.config/xdg-desktop-portal-wlr/oppas"
+echo "installed ~/.local/bin/oppas, the portal configs and the icon"
+if ! command -v /usr/lib/xdg-desktop-portal-wlr >/dev/null 2>&1; then
+    echo
+    echo "For screen and window sharing, install xdg-desktop-portal-wlr:"
+    echo "  sudo pacman -S xdg-desktop-portal-wlr"
+fi
+echo "(after changing portals: systemctl --user restart xdg-desktop-portal xdg-desktop-portal-wlr)"
 echo
 echo "To pick oppas in the greeter, install a session file (needs root):"
 echo "  sudo install -m755 target/release/oppas /usr/local/bin/oppas"

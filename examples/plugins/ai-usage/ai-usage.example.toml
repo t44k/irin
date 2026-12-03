@@ -16,8 +16,8 @@ warn_usd = 5.0
 critical_usd = 1.0
 pace = true
 pace_hours = 3
-warn_color = "#ff9800"
-critical_color = "#f44336"
+warn_color = "warning"      # the theme's warning and error colours; hex works too
+critical_color = "error"
 
 # Claude Code accounts: one config dir each (CLAUDE_CONFIG_DIR; ~/.claude by default). Its
 # limit windows come from statusline.py, set as the status line in the dir's settings.json:

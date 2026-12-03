@@ -8,6 +8,7 @@ pub mod overlay;
 pub mod overview;
 pub mod placing;
 pub mod rail;
+pub mod share;
 pub mod swipe;
 pub mod switcher;
 mod sets;
@@ -56,6 +57,10 @@ pub struct Mapped {
     /// When the window last got a frame callback while shown only as a thumbnail.
     pub last_thumbnail_frame: Option<Duration>,
     pub border: bool,
+    /// When it opened: a title or app id that comes soon after still gets the window rules.
+    pub opened: std::time::Instant,
+    /// Floated, tiled, pinned, moved or resized by hand: the rules leave it alone from then on.
+    pub by_hand: bool,
 }
 
 impl Mapped {

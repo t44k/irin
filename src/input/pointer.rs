@@ -129,7 +129,7 @@ impl Oppas {
         if self.launcher_hit(pos).is_some() {
             return PointerHit::Launcher;
         }
-        if self.tray_menu_contains(pos) {
+        if self.tray_menu_contains(pos) || self.ws_menu_contains(pos) {
             return PointerHit::Blocked;
         }
         if self.panel_hit(pos) || self.oppmenu.panel.dragging() {
@@ -530,6 +530,13 @@ impl State {
             // The launcher is modal: a click picks a result or, outside, closes it.
             if self.oppas.launcher.output.is_some() && !overlay {
                 self.oppas.launcher_click(pos);
+                self.oppas.swallowed_button = Some(button);
+                self.apply_pending_focus();
+                return;
+            }
+            // The workspace list: a click on it goes to a workspace; anywhere else closes it
+            // and goes on.
+            if self.oppas.ws_menu_open() && !overlay && self.oppas.ws_menu_click(pos) {
                 self.oppas.swallowed_button = Some(button);
                 self.apply_pending_focus();
                 return;

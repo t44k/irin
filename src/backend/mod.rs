@@ -1,5 +1,6 @@
 pub mod headless;
 pub mod udev;
+pub mod vrr;
 pub mod winit;
 
 use std::time::Duration;
@@ -34,6 +35,14 @@ impl Backend {
             Backend::Winit(_) => "winit".into(),
             Backend::Headless(_) => "headless".into(),
             Backend::Udev(udev) => udev.seat_name(),
+        }
+    }
+
+    /// An output's variable refresh rate (only real monitors have one).
+    pub fn vrr_info(&self, output: &smithay::output::Output) -> Option<serde_json::Value> {
+        match self {
+            Backend::Udev(udev) => udev.vrr_info(output),
+            _ => None,
         }
     }
 

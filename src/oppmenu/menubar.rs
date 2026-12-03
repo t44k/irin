@@ -299,6 +299,7 @@ pub fn draw_compact(
     let clock_h: f64 = layouts.iter().map(|l| ink(l).1).sum::<f64>() + LINE_GAP * layouts.len().saturating_sub(1) as f64;
     let total = clock_h + box_h.map_or(0.0, |h| h + if layouts.is_empty() { 0.0 } else { BOX_GAP });
     let mut y = ((base.min(height) - total) / 2.0).round();
+    let mut workspace_box = None;
     for (i, layout) in layouts.iter().enumerate() {
         let (w, _) = layout_size(layout);
         let (top, h) = ink(layout);
@@ -321,10 +322,13 @@ pub fn draw_compact(
         let _ = cr.stroke();
         cr.move_to((width - tw) / 2.0, y + (box_h - th) / 2.0);
         pangocairo::functions::show_layout(cr, label);
+        workspace_box = Some(Bounds::new(x - 2.0, y, box_w + 4.0, box_h));
     }
 
     // Under them, the bell and the notifications staying on screen.
     let mut out = BarLayout::default();
+    // The workspace's box opens the workspace list, as in the full card.
+    out.widgets.extend(workspace_box.map(|b| (b, "workspace".to_string())));
     let mut y = base;
     if content.bell.is_some() || !content.stationary.is_empty() {
         cr.rectangle(8.0, y, width - 16.0, 1.0);
@@ -1184,6 +1188,7 @@ fn draw_widget(cr: &cairo::Context, x: f64, cy: f64, view: &WidgetView, card_wid
                         Ink::Bar => fill,
                         Ink::Track => colors.highlight,
                         Ink::Role(role) => style.palette.get(role),
+                        Ink::Strong(role) => crate::theme::extract::strong(style.palette.get(role), style.palette.dark),
                     };
                     (f64::from(weight), color)
                 })
@@ -1308,11 +1313,13 @@ mod tests {
         let none = |_: &str| None;
         let layout = draw_compact(&cr, 1.0, (48.0, height, base), &content, &none, &config.ui, &colors, &palette);
         let widgets: Vec<&str> = layout.widgets.iter().map(|(_, id)| id.as_str()).collect();
-        assert_eq!(widgets, ["notifications", "notifications"], "the bell, and the +N row");
+        assert_eq!(widgets, ["workspace", "notifications", "notifications"], "the workspace's box, the bell, and the +N row");
         let ids: Vec<Option<u32>> = layout.popups.iter().map(|(_, t)| t.id()).collect();
         assert_eq!(ids, [Some(1), Some(2), Some(3)], "three icons, then +3");
-        let boxes = layout.popups.iter().map(|(b, _)| b).chain(layout.widgets.iter().map(|(b, _)| b));
-        assert!(boxes.into_iter().all(|b| b.y >= base && b.y + b.h <= height + 0.5), "all under the clock, inside the island");
+        let (workspace, _) = &layout.widgets[0];
+        assert!(workspace.y >= 0.0 && workspace.y + workspace.h <= base, "the workspace's box with the clock: {workspace:?}, base {base}");
+        let boxes = layout.popups.iter().map(|(b, _)| b).chain(layout.widgets[1..].iter().map(|(b, _)| b));
+        assert!(boxes.into_iter().all(|b| b.y >= base && b.y + b.h <= height + 0.5), "the rest under the clock, inside the island");
     }
 
     #[test]

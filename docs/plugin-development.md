@@ -534,12 +534,13 @@ Anywhere a colour goes (`color`, `fill`, `text_color`, `bar`), it can be:
 - a role with an **alpha**: `on_surface/0.5`;
 - a **hex** colour: `#rrggbb` or `#rrggbbaa`.
 
-The roles (Material 3's):
+The roles (Material 3's, and `warning`):
 
 | | |
 |---|---|
 | Accents | `primary`, `on_primary`, `primary_container`, `on_primary_container`, `secondary`, `on_secondary`, `secondary_container`, `on_secondary_container`, `tertiary`, `on_tertiary`, `tertiary_container`, `on_tertiary_container`, `inverse_primary` |
 | Errors | `error`, `on_error`, `error_container`, `on_error_container` |
+| Warning | `warning`: not Material's; an amber worked out from the theme (as light as `error`, its hue drawn toward `primary`). The built-in reminders use it (a monitor kept awake, do not disturb) and `error` for what needs a look (unread notifications). |
 | Surfaces | `background`, `on_background`, `surface`, `on_surface`, `surface_variant`, `on_surface_variant`, `surface_dim`, `surface_bright`, `surface_container_lowest`, `surface_container_low`, `surface_container`, `surface_container_high`, `surface_container_highest`, `inverse_surface`, `inverse_on_surface` |
 | Lines | `outline`, `outline_variant`, `shadow`, `scrim` |
 

@@ -493,14 +493,15 @@ impl Plugin for Notifications {
         &self.info
     }
 
-    /// A bell with the unread count, a crossed-out bell while not disturbing; nothing otherwise.
+    /// A bell with the unread count in the theme's error colour, a crossed-out bell in its warning
+    /// colour while not disturbing; nothing otherwise.
     fn widget(&self, _id: &str, cx: &Cx<'_>) -> Option<WidgetView> {
         let state = &cx.services.notifications;
         if state.dnd {
-            return Some(WidgetView::glyph(BELL_OFF).with_color(Role::OnSurfaceVariant));
+            return Some(WidgetView::glyph(BELL_OFF).with_color(Role::Warning));
         }
         let unread = state.unread();
-        (unread > 0).then(|| WidgetView::glyph(BELL_DOT).with_text(unread.to_string()))
+        (unread > 0).then(|| WidgetView::glyph(BELL_DOT).with_text(unread.to_string()).with_color(Role::Error))
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -516,7 +517,8 @@ impl Plugin for Notifications {
                 active: false,
                 badge: (unread > 0).then(|| if unread > 99 { "99+".into() } else { unread.to_string() }),
             }),
-            "dnd" => Some(ToolView::new(if state.dnd { BELL_OFF } else { BELL }, state.dnd)),
+            // Always the crossed bell (lit while on), so it isn't taken for the notifications'.
+            "dnd" => Some(ToolView::new(BELL_OFF, state.dnd)),
             _ => None,
         }
     }

@@ -865,8 +865,10 @@ impl Oppas {
                     }
                 }
             }
-            PanelKey::Up | PanelKey::BackTab => self.move_hover(-1),
-            PanelKey::Down | PanelKey::Tab => self.move_hover(1),
+            PanelKey::BackTab => self.move_hover(-1),
+            PanelKey::Tab => self.move_hover(1),
+            PanelKey::Up => self.move_hover_toward(Toward::Up),
+            PanelKey::Down => self.move_hover_toward(Toward::Down),
             PanelKey::Left | PanelKey::Right => {
                 let step = if key == PanelKey::Left { -1.0 } else { 1.0 };
                 let slider = self.oppmenu.panel.hover.as_ref().and_then(|h| self.oppmenu.panel.regions.by_key(h)).and_then(|r| match &r.target {
@@ -881,7 +883,7 @@ impl Oppas {
                             self.panel_event(&plugin, UiEvent::Slide { id: local, value, done: true });
                         }
                     }
-                    None => self.move_hover(step as i32),
+                    None => self.move_hover_toward(if key == PanelKey::Left { Toward::Left } else { Toward::Right }),
                 }
             }
             PanelKey::Digit(n) => {
@@ -904,9 +906,10 @@ impl Oppas {
         }
     }
 
-    /// Moves the keyboard highlight through the page's regions, scrolling it into sight.
+    /// Moves the keyboard highlight through the page's regions in order (Tab), scrolling it
+    /// into sight.
     fn move_hover(&mut self, step: i32) {
-        let panel = &mut self.oppmenu.panel;
+        let panel = &self.oppmenu.panel;
         let enabled: Vec<&crate::ui::node::hit::Region> = panel.regions.all.iter().filter(|r| r.enabled).collect();
         if enabled.is_empty() {
             return;
@@ -917,7 +920,38 @@ impl Oppas {
             None if step > 0 => 0,
             None => enabled.len() - 1,
         };
-        let (key, bounds) = (enabled[next].target.key(), enabled[next].bounds);
+        self.hover_region(next);
+    }
+
+    /// Moves the keyboard highlight to the nearest region that way (the arrows); at the edge
+    /// it goes on in order, as Tab does.
+    fn move_hover_toward(&mut self, toward: Toward) {
+        let panel = &self.oppmenu.panel;
+        let enabled: Vec<&crate::ui::node::hit::Region> = panel.regions.all.iter().filter(|r| r.enabled).collect();
+        let current = panel.hover.as_ref().and_then(|h| enabled.iter().position(|r| r.target.key() == *h));
+        let back = matches!(toward, Toward::Up | Toward::Left);
+        let Some(current) = current else {
+            // Nothing highlighted yet: the page's first button (its last going back), not the
+            // sidebar's tabs.
+            let on_page = |r: &&&crate::ui::node::hit::Region| !r.target.key().starts_with("tab:");
+            let first = if back { enabled.iter().rposition(|r| on_page(&r)) } else { enabled.iter().position(|r| on_page(&r)) };
+            return match first {
+                Some(index) => self.hover_region(index),
+                None => self.move_hover(if back { -1 } else { 1 }),
+            };
+        };
+        let boxes: Vec<Bounds> = enabled.iter().map(|r| r.bounds).collect();
+        match nearest_toward(&boxes, current, toward) {
+            Some(next) => self.hover_region(next),
+            None => self.move_hover(if back { -1 } else { 1 }),
+        }
+    }
+
+    /// Highlights the `index`-th enabled region, scrolling it into sight.
+    fn hover_region(&mut self, index: usize) {
+        let panel = &mut self.oppmenu.panel;
+        let Some(region) = panel.regions.all.iter().filter(|r| r.enabled).nth(index) else { return };
+        let (key, bounds) = (region.target.key(), region.bounds);
         if let Some(page) = panel.regions.scrollables.iter().find(|s| s.id == PAGE_SCROLL) {
             let (top, bottom) = (page.viewport.y, page.viewport.y + page.viewport.h);
             let offset = panel.scroll.entry(PAGE_SCROLL.into()).or_insert(0.0);
@@ -971,6 +1005,7 @@ impl Oppas {
             "open": panel.is_open(),
             "page": panel.page,
             "focus": panel.focus,
+            "hover": panel.hover,
             "tabs": panel.tabs.iter().map(|(_, id)| id).collect::<Vec<_>>(),
             "regions": panel.regions.all.iter().filter(|r| r.enabled).map(|r| r.target.key()).collect::<Vec<_>>(),
         })
@@ -1003,9 +1038,76 @@ fn collect_images(node: &Node, f: &mut impl FnMut(&str, f64)) {
     }
 }
 
+/// An arrow key's direction among the hub's buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toward {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Where an arrow goes from `boxes[from]`: the nearest box that way, the ones in line with it
+/// (the same row for Left and Right, the same column for Up and Down) first. None at the edge.
+pub fn nearest_toward(boxes: &[Bounds], from: usize, toward: Toward) -> Option<usize> {
+    let a = *boxes.get(from)?;
+    let centre = |b: &Bounds| (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a0.max(b0) < a1.min(b1);
+    let (ax, ay) = centre(&a);
+    boxes
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != from)
+        .filter_map(|(i, b)| {
+            let (bx, by) = centre(b);
+            // How far it lies that way (edge to edge), how far off to the side (centre to
+            // centre), and whether the two share a row or column.
+            let (moves, along, across, in_line) = match toward {
+                Toward::Down => (by > ay + 1.0, b.y - (a.y + a.h), (bx - ax).abs(), overlap(a.x, a.x + a.w, b.x, b.x + b.w)),
+                Toward::Up => (by < ay - 1.0, a.y - (b.y + b.h), (bx - ax).abs(), overlap(a.x, a.x + a.w, b.x, b.x + b.w)),
+                Toward::Right => (bx > ax + 1.0, b.x - (a.x + a.w), (by - ay).abs(), overlap(a.y, a.y + a.h, b.y, b.y + b.h)),
+                Toward::Left => (bx < ax - 1.0, a.x - (b.x + b.w), (by - ay).abs(), overlap(a.y, a.y + a.h, b.y, b.y + b.h)),
+            };
+            // Its centre must be that way, and it mustn't lie mostly behind this one's edge.
+            let (size_along, size_b) = match toward {
+                Toward::Up | Toward::Down => (a.h, b.h),
+                Toward::Left | Toward::Right => (a.w, b.w),
+            };
+            if !moves || along < -(size_along.min(size_b) / 2.0) {
+                return None;
+            }
+            let score = along.max(0.0) + if in_line { across * 0.3 } else { 30.0 + across * 2.0 };
+            Some((score, i))
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .map(|(_, i)| i)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_go_to_the_nearest_button_that_way() {
+        // A sidebar tab on the left; a row of three buttons; a wide row under them; a button
+        // under the wide row's right end.
+        let boxes = [
+            Bounds::new(0.0, 0.0, 40.0, 30.0),     // 0: tab
+            Bounds::new(60.0, 0.0, 60.0, 30.0),    // 1
+            Bounds::new(130.0, 0.0, 60.0, 30.0),   // 2
+            Bounds::new(200.0, 0.0, 60.0, 30.0),   // 3
+            Bounds::new(60.0, 40.0, 200.0, 40.0),  // 4: wide
+            Bounds::new(200.0, 90.0, 60.0, 30.0),  // 5
+        ];
+        assert_eq!(nearest_toward(&boxes, 1, Toward::Right), Some(2), "along the row");
+        assert_eq!(nearest_toward(&boxes, 3, Toward::Right), None, "the row's end");
+        assert_eq!(nearest_toward(&boxes, 1, Toward::Left), Some(0), "on to the tabs");
+        assert_eq!(nearest_toward(&boxes, 2, Toward::Down), Some(4), "the row below, not the next button");
+        assert_eq!(nearest_toward(&boxes, 4, Toward::Down), Some(5));
+        assert_eq!(nearest_toward(&boxes, 5, Toward::Up), Some(4));
+        assert_eq!(nearest_toward(&boxes, 4, Toward::Up), Some(2), "the button above its middle");
+        assert_eq!(nearest_toward(&boxes, 5, Toward::Down), None);
+    }
 
     #[test]
     fn ids_get_namespaced_and_stripped() {

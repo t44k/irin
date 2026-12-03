@@ -830,6 +830,9 @@ mod tests {
         let hex = hex.into_view();
         assert!(matches!(hex.color, Some(crate::theme::ColorRef::Hex(_))));
         assert_eq!(hex.bar, None);
+        let warning: FromPlugin = serde_json::from_str(r#"{"type":"widget","id":"rpm","view":{"color":"warning"}}"#).unwrap();
+        let FromPlugin::Widget { view: Some(warning), .. } = warning else { panic!() };
+        assert_eq!(warning.into_view().color, Some(crate::theme::ColorRef::Role(Role::Warning, None)));
         assert!(matches!(serde_json::from_str::<FromPlugin>(r#"{"type":"widget","id":"rpm","view":null}"#).unwrap(), FromPlugin::Widget { view: None, .. }));
         assert!(matches!(serde_json::from_str::<FromPlugin>(r#"{"type":"telepathy"}"#).unwrap(), FromPlugin::Unknown));
         let notify: FromPlugin = serde_json::from_str(

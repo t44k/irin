@@ -74,6 +74,8 @@ dwt = true
 # rail = "compact"                # how the menu island and rail start here ([layout.rail] mode)
 # night = false                   # leave it out of night light
 # touch = false                   # ignore touch on it
+# vrr = "on-demand"               # variable refresh: false, true, or "on-demand" (while a
+#                                 # fullscreen window, or a game or video in focus, shows)
 
 # Boards: windows live on boards. The current board is tiled on the canvas on
 # the right; every board has a live preview in the cover-flow board rail on the
@@ -294,14 +296,19 @@ persist = true        # in ~/.local/state/oppas/clipboard.json
 max_size = 16         # MiB; bigger copies aren't kept
 ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]
 
+# Mod+/ shows every bind below, sorted and said in words (the ones that work). A bind can say
+# what it does in its own words there: "Mod+E" = { action = "spawn thunderbird", desc = "Mail" }.
 [binds]
 "Mod+Return" = "spawn alacritty"
 "Mod+Space" = "launcher"
 "Mod+Shift+L" = "lock"
-# The hub: its home page (session buttons), and settings.
+"Mod+slash" = "keys"
+# The hub: its home page (session buttons), settings and the notifications (the arrows walk its
+# buttons, Enter presses one).
 "Mod+Shift+X" = "hub toggle"
 "Mod+Alt+C" = "hub toggle home"
 "Mod+Z" = "hub toggle settings"
+"Mod+N" = "hub toggle notifications"
 "Mod+Q" = "close"
 "Mod+Shift+E" = "quit"
 "Mod+F" = "fullscreen"
@@ -339,7 +346,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # The workspace shown, one place back or on among the others (it swaps numbers with that one).
 "Mod+Ctrl+Page_Up" = "workspace-move prev"
 "Mod+Ctrl+Page_Down" = "workspace-move next"
-"Mod+N" = "move-to-board new"
+"Mod+equal" = "move-to-board new"
 # Boards by position on Mod+Alt; Mod+Alt+Shift moves the window there (and follows).
 "Mod+Alt+1" = "board select 1"
 "Mod+Alt+2" = "board select 2"
@@ -364,7 +371,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Left" = "focus left"
 "Mod+Right" = "focus right"
 # Mod+Shift+Up/Down swap tiles, and past the board's edge take the window to the board above
-# or below; Mod+N takes it to a new board right after this one.
+# or below; Mod+= takes it to a new board right after this one.
 "Mod+Shift+Left" = "move left"
 "Mod+Shift+Right" = "move right"
 "Mod+Shift+Up" = "move-or-board up"
@@ -470,6 +477,15 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 [mouse_binds]
 "Mod+BTN_LEFT" = "move-window"
 "Mod+BTN_RIGHT" = "resize-window"
+
+# Window rules match app_id and title (regular expressions). A window that gets its title or app
+# id only after it opened (Chromium names its pop-outs late) still gets them, for its first ten
+# seconds and unless you've floated, tiled, pinned or moved it by hand.
+#
+# Picture-in-picture windows float above every board in the bottom-right corner without taking
+# the focus, no rule needed: browsers' video windows (YouTube's and others' in Chromium, Firefox's)
+# and Chromium's pop-out windows (Google Meet's and Jitsi Meet's call windows, any site's Document
+# Picture-in-Picture). A rule matching them with `floating = false` or `pin = false` stops it.
 
 # Send apps to the scratchboard without switching to it.
 # [[window_rule]]

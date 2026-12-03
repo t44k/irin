@@ -25,19 +25,39 @@ impl CompositorHandler for State {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
-        // Don't latch a dmabuf before the GPU finished writing it: the commit waits for the
-        // buffer's fence instead of stalling the compositor at render time.
+        // Don't latch a dmabuf before the GPU finished writing it: the commit waits for its
+        // explicit-sync acquire point if it came with one, else for the buffer's fence, instead
+        // of stalling the compositor at render time.
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
-            let dmabuf = with_states(surface, |states| {
+            let (dmabuf, acquire) = with_states(surface, |states| {
+                let acquire = states
+                    .cached_state
+                    .get::<smithay::wayland::drm_syncobj::DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .clone();
                 let mut attrs = states.cached_state.get::<SurfaceAttributes>();
-                match attrs.pending().buffer.as_ref() {
+                let dmabuf = match attrs.pending().buffer.as_ref() {
                     Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
                     _ => None,
-                }
+                };
+                (dmabuf, acquire)
             });
             let Some(dmabuf) = dmabuf else { return };
-            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
             let Some(client) = surface.client() else { return };
+            if let Some(Ok((blocker, source))) = acquire.map(|point| point.generate_blocker()) {
+                let client = client.clone();
+                let res = state.oppas.loop_handle.insert_source(source, move |_, _, state| {
+                    let dh = state.oppas.display_handle.clone();
+                    state.client_compositor_state(&client).blocker_cleared(state, &dh);
+                    Ok(())
+                });
+                if res.is_ok() {
+                    add_blocker(surface, blocker);
+                    return;
+                }
+            }
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
             let res = state.oppas.loop_handle.insert_source(source, move |_, _, state| {
                 let dh = state.oppas.display_handle.clone();
                 state.client_compositor_state(&client).blocker_cleared(state, &dh);
@@ -51,6 +71,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.oppas.note_pacing_commit(surface);
         self.backend.early_import(surface);
 
         if !is_sync_subsurface(surface) {
@@ -63,6 +84,7 @@ impl CompositorHandler for State {
                 .oppas
                 .output_for_root(&root)
                 .or_else(|| self.oppas.playing_window_output(&root))
+                .or_else(|| self.oppas.captured_window_output(&root))
                 .or_else(|| self.oppas.window_for_surface(&root).and_then(|id| self.oppas.overlay_output_for(id)))
             {
                 self.oppas.queue_redraw(&output);

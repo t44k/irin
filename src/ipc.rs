@@ -122,8 +122,58 @@ impl State {
             }
             return;
         }
+        if request.get("query").and_then(Value::as_str) == Some("share-pick") {
+            self.start_share_pick(stream);
+            return;
+        }
         let response = self.handle_ipc_request(&request);
         send_line(stream, &response.to_string());
+    }
+
+    /// `oppas share-pick`: opens the share picker and keeps the connection to answer with the
+    /// choice once it's made (`{"pick": "Monitor: …" | "Window: …" | null}`). The caller going
+    /// away closes the picker; a second pick answers the first with nothing.
+    fn start_share_pick(&mut self, stream: &UnixStream) {
+        let nothing = json!({ "ok": true, "pick": null }).to_string();
+        self.oppas.finish_share_pick();
+        // A window mapped this very moment gets its identifier first.
+        self.oppas.foreign_toplevel_refresh();
+        let (Ok(answer), Ok(watch)) = (stream.try_clone(), stream.try_clone()) else {
+            send_line(stream, &nothing);
+            return;
+        };
+        self.overlay_action(|lb| {
+            lb.open_share_picker();
+        });
+        let open = matches!(self.oppas.overlay_active().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. }));
+        if !open {
+            send_line(stream, &nothing);
+            return;
+        }
+        let token = self
+            .oppas
+            .loop_handle
+            .insert_source(Generic::new(watch, Interest::READ, Mode::Level), |_, stream, state| {
+                let stream: &UnixStream = stream;
+                let mut chunk = [0u8; 256];
+                loop {
+                    match (&*stream).read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(err) if err.kind() == ErrorKind::Interrupted => {}
+                        Err(err) if err.kind() == ErrorKind::WouldBlock => return Ok(PostAction::Continue),
+                        Err(_) => break,
+                    }
+                }
+                // The caller went away: nobody to answer, and the picker closes.
+                state.oppas.share_pick = None;
+                if matches!(state.oppas.overlay_active().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. })) {
+                    state.oppas.close_overlay();
+                }
+                Ok(PostAction::Remove)
+            })
+            .ok();
+        self.oppas.share_pick = Some(crate::wm::share::PendingSharePick { stream: answer, watch: token, answer: None });
     }
 
     fn handle_ipc_request(&mut self, request: &Value) -> Value {
@@ -144,6 +194,7 @@ impl State {
                 json!({ "ok": true, "pointer": [pos.x, pos.y] })
             }
             Some("windows") => {
+                let captured = lb.captured_windows();
                 let windows: Vec<Value> = lb
                     .windows
                     .iter()
@@ -165,6 +216,9 @@ impl State {
                             "id": w.id.0,
                             "app_id": w.app_id,
                             "title": w.title,
+                            "identifier": lb.ext_identifier(w.id),
+                            "captured": captured.contains(&w.id),
+                            "content_type": crate::handlers::window_content_type(&w.window),
                             "workspace": lb.workspace(w.workspace).map(|ws| ws.name()),
                             "floating": w.floating,
                             "pinned": ws.and_then(|ws| {
@@ -209,6 +263,7 @@ impl State {
                 json!({ "ok": true, "workspaces": workspaces })
             }
             Some("outputs") => {
+                let backend = &self.backend;
                 let outputs: Vec<Value> = lb
                     .outputs
                     .iter()
@@ -230,6 +285,8 @@ impl State {
                                 .map(|m| m.touchscreens.clone())
                                 .unwrap_or_default(),
                             "touch": lb.touch_enabled(&os.output),
+                            "vrr": backend.vrr_info(&os.output),
+                            "vrr_wanted": lb.vrr_wanted(&os.output),
                         })
                     })
                     .collect();
@@ -299,6 +356,7 @@ impl State {
                 })
             }
             Some("overlay") => json!({ "ok": true, "overlay": lb.overlay_snapshot() }),
+            Some("captures") => json!({ "ok": true, "captures": lb.capture_snapshot() }),
             Some("plugins") => {
                 let mut snapshot = lb.plugins_snapshot();
                 snapshot["ok"] = json!(true);
@@ -339,7 +397,7 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
 
 const QUERIES: &[&str] = &[
     "version", "windows", "workspaces", "outputs", "focused", "pointer", "theme", "panel", "widgets", "services", "clipboard", "night",
-    "notifications", "interactions", "overlay", "plugins", "event-stream",
+    "notifications", "interactions", "overlay", "plugins", "captures", "event-stream",
 ];
 
 /// What night light does on a monitor.
@@ -409,6 +467,28 @@ impl crate::state::Oppas {
 }
 
 /// `oppas msg [--json] <action…|query>`
+/// `oppas share-pick`: what a screencast should show, chosen in the share picker. Prints
+/// `Monitor: <output>` or `Window: <identifier>` (what xdg-desktop-portal-wlr's chooser
+/// prints), or nothing when cancelled. Waits as long as the picker stays open.
+pub fn share_pick_client() -> anyhow::Result<()> {
+    let path = match std::env::var_os("OPPAS_SOCKET") {
+        Some(path) => PathBuf::from(path),
+        None => {
+            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither OPPAS_SOCKET nor WAYLAND_DISPLAY is set")?;
+            socket_path_for(&display).context("XDG_RUNTIME_DIR is not set")?
+        }
+    };
+    let mut stream = UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
+    writeln!(stream, "{}", json!({ "query": "share-pick" }))?;
+    let mut line = String::new();
+    BufReader::new(&stream).read_line(&mut line)?;
+    let answer: Value = serde_json::from_str(line.trim()).context("reading the answer")?;
+    if let Some(pick) = answer.get("pick").and_then(Value::as_str) {
+        println!("{pick}");
+    }
+    Ok(())
+}
+
 pub fn client(args: &[String]) -> anyhow::Result<()> {
     let json_out = args.first().is_some_and(|a| a == "--json" || a == "-j");
     let words: Vec<&str> = args.iter().skip(usize::from(json_out)).map(String::as_str).collect();

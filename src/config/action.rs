@@ -180,6 +180,30 @@ pub enum OverviewCmd {
     Cancel,
 }
 
+/// The share picker (`oppas share-pick`): the screens and windows a screencast can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareCmd {
+    /// The next or previous one, going round.
+    Next,
+    Prev,
+    Left,
+    Right,
+    /// From the screens to the windows and between rows of windows.
+    Up,
+    Down,
+    /// Shares the selected one.
+    Commit,
+    Cancel,
+}
+
+/// The keys sheet (Mod+/): every bind, over the blurred screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysCmd {
+    Toggle,
+    Open,
+    Close,
+}
+
 /// A key as from a keyboard, through the binds like a real one (for testing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyCmd {
@@ -380,6 +404,10 @@ pub enum Action {
     /// `overview [next|prev|up|down|left|right|commit|cancel]`: the Super+Tab overview of
     /// every workspace's boards.
     Overview(OverviewCmd),
+    /// The share picker, while it's open.
+    Share(ShareCmd),
+    /// `keys [toggle|open|close]`: the keys sheet, every bind sorted and said in words.
+    Keys(KeysCmd),
     /// `night on|off|toggle|auto` (by hand until the schedule next changes; `auto` goes back to
     /// it), or `night preview <kelvin|off>` (every monitor at that warmth for now).
     Night(NightCmd),
@@ -774,6 +802,26 @@ impl Action {
                 Some("cancel") | Some("close") => OverviewCmd::Cancel,
                 Some(other) => bail!("`overview` takes next, prev, up, down, left, right, commit or cancel, not `{other}`"),
             }),
+            "share" => Action::Share(match arg(0) {
+                Some("next") => ShareCmd::Next,
+                Some("prev") => ShareCmd::Prev,
+                Some("left") => ShareCmd::Left,
+                Some("right") => ShareCmd::Right,
+                Some("up") => ShareCmd::Up,
+                Some("down") => ShareCmd::Down,
+                Some("commit") | Some("accept") => ShareCmd::Commit,
+                Some("cancel") | Some("close") => ShareCmd::Cancel,
+                other => bail!(
+                    "`share` takes next, prev, left, right, up, down, commit or cancel{}",
+                    other.map(|o| format!(", not `{o}`")).unwrap_or_default()
+                ),
+            }),
+            "keys" | "cheatsheet" => Action::Keys(match arg(0) {
+                None | Some("toggle") => KeysCmd::Toggle,
+                Some("open") => KeysCmd::Open,
+                Some("close") | Some("cancel") => KeysCmd::Close,
+                Some(other) => bail!("`keys` takes toggle, open or close, not `{other}`"),
+            }),
             "night" => Action::Night(match arg(0) {
                 Some("on") => NightCmd::Set(Some(true)),
                 Some("off") => NightCmd::Set(Some(false)),
@@ -1009,6 +1057,13 @@ mod tests {
         assert_eq!(Action::parse("switcher cancel").unwrap(), Action::Switcher(SwitcherCmd::Cancel));
         assert_eq!(Action::parse("overview").unwrap(), Action::Overview(OverviewCmd::Next));
         assert_eq!(Action::parse("overview down").unwrap(), Action::Overview(OverviewCmd::Down));
+        assert_eq!(Action::parse("share right").unwrap(), Action::Share(ShareCmd::Right));
+        assert_eq!(Action::parse("keys").unwrap(), Action::Keys(KeysCmd::Toggle));
+        assert_eq!(Action::parse("keys close").unwrap(), Action::Keys(KeysCmd::Close));
+        assert!(Action::parse("keys sideways").is_err());
+        assert_eq!(Action::parse("share commit").unwrap(), Action::Share(ShareCmd::Commit));
+        assert!(Action::parse("share").is_err(), "it only steers an open picker");
+        assert!(Action::parse("share sideways").is_err());
         assert_eq!(Action::parse("overview commit").unwrap(), Action::Overview(OverviewCmd::Commit));
         assert!(Action::parse("overview sideways").is_err());
         assert!(Action::parse("touch down 1 10").is_err());

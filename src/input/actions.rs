@@ -26,6 +26,7 @@ impl State {
             return;
         }
         match action {
+            Action::Keys(cmd) => self.overlay_action(|lb| lb.keys_cmd(cmd)),
             Action::Spawn(cmd) => {
                 crate::spawn::spawn_shell(lb, &cmd);
             }
@@ -172,6 +173,7 @@ impl State {
             Action::Key(cmd, sym) => self.key_test(cmd, sym, time),
             Action::Switcher(cmd) => self.overlay_action(|lb| lb.switcher_cmd(cmd)),
             Action::Overview(cmd) => self.overlay_action(|lb| lb.overview_cmd(cmd)),
+            Action::Share(cmd) => self.overlay_action(|lb| lb.share_cmd(cmd)),
             Action::Night(cmd) => {
                 use crate::config::action::NightCmd;
                 match cmd {

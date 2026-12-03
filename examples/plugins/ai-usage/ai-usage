@@ -54,7 +54,7 @@ ALERT_DEFAULTS = {
     "warn": 80.0, "critical": 95.0,          # % of a limit window (or an OpenRouter key's limit)
     "warn_usd": 5.0, "critical_usd": 1.0,    # an OpenRouter balance
     "pace": True, "pace_hours": 3.0,         # on pace to run out within this many hours
-    "warn_color": "#ff9800", "critical_color": "#f44336",
+    "warn_color": "warning", "critical_color": "error",   # the theme's; any oppas colour works
 }
 SOURCE_KEYS = {
     "claude": {"name", "dir", "enabled", "warn", "critical", "pace", "pace_hours"},

@@ -118,6 +118,40 @@ pub fn render_window(
         draw_render_elements::<GlesRenderer, _, _>(&mut frame, scale, &elements, &full)?;
         let _ = frame.finish()?;
     }
+    mipmap(renderer, &texture)?;
+    Ok(texture)
+}
+
+/// Renders a whole output's `elements` (front to back, as composed for it) into a mipmapped
+/// texture `size` big: the share picker's picture of a screen.
+pub fn render_elements_copy(
+    renderer: &mut GlesRenderer,
+    elements: &[&super::OutputElements],
+    size: Size<i32, Physical>,
+    scale: f64,
+    clear: Color32F,
+    reuse: Option<GlesTexture>,
+) -> Result<GlesTexture, GlesError> {
+    let size = Size::from((size.w.max(1), size.h.max(1)));
+    let buffer_size: Size<i32, Buffer> = Size::from((size.w, size.h));
+    let mut texture = match reuse {
+        Some(texture) if texture.size() == buffer_size => texture,
+        _ => Offscreen::<GlesTexture>::create_buffer(renderer, Fourcc::Abgr8888, buffer_size)?,
+    };
+    {
+        let mut target = renderer.bind(&mut texture)?;
+        let mut frame = renderer.render(&mut target, size, Transform::Normal)?;
+        let full = Rectangle::from_size(size);
+        frame.clear(clear, &[full])?;
+        crate::capture::draw_elements(&mut frame, scale, elements, full, &mut std::collections::HashMap::new())?;
+        let _ = frame.finish()?;
+    }
+    mipmap(renderer, &texture)?;
+    Ok(texture)
+}
+
+/// Gives `texture` its mipmap chain, so a much smaller drawing of it is one smooth lookup.
+fn mipmap(renderer: &mut GlesRenderer, texture: &GlesTexture) -> Result<(), GlesError> {
     let tex_id = texture.tex_id();
     renderer.with_context(|gl| unsafe {
         gl.BindTexture(ffi::TEXTURE_2D, tex_id);
@@ -128,7 +162,7 @@ pub fn render_window(
         gl.TexParameteri(ffi::TEXTURE_2D, ffi::TEXTURE_WRAP_T, ffi::CLAMP_TO_EDGE as i32);
         gl.BindTexture(ffi::TEXTURE_2D, 0);
     })?;
-    Ok(texture)
+    Ok(())
 }
 
 /// What fills a plane: a window's offscreen copy, or a flat colour.

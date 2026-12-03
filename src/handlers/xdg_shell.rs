@@ -168,6 +168,8 @@ impl State {
             mapped.app_id = app_id;
             mapped.title = title;
         }
+        // The rules looked before it had these, maybe (Chromium names its pop-outs late).
+        lb.recheck_rules(id);
     }
 
     /// Keeps popups on screen: the target area is the output their root is shown on.

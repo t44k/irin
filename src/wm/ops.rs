@@ -510,32 +510,34 @@ impl Oppas {
 
     // ---------------------------------------------------------------- windows
 
-    /// Decides where a new toplevel goes, from the window rules.
-    pub fn resolve_map_target(&mut self, window: &Window) -> MapTarget {
-        let (app_id, title) = toplevel_ids(window);
-        let mut target_ws = None;
-        let mut floating = None;
-        let mut fullscreen = false;
+    /// What the window rules (and the built-in picture-in-picture checks) say about a window
+    /// with this app id and title.
+    fn rule_verdict(&self, app_id: &str, title: &str) -> RuleVerdict {
         // Picture-in-picture floats above everything and leaves the focus where it is.
-        let pip = is_picture_in_picture(&title);
-        let mut pinned = pip;
-        let mut silent = pip;
-        let mut size = None;
-        let mut new_set = false;
+        let pip = is_picture_in_picture(app_id, title);
+        let mut v = RuleVerdict { pip, pinned: pip, silent: pip, ..RuleVerdict::default() };
         for rule in &self.config.compiled.rules {
-            if !rule.matches(&app_id, &title) {
+            if !rule.matches(app_id, title) {
                 continue;
             }
             if let Some(ws) = &rule.workspace {
-                target_ws = Some(ws.clone());
-                silent = rule.silent;
+                v.workspace = Some(ws.clone());
+                v.silent = rule.silent;
             }
-            floating = rule.floating.or(floating);
-            fullscreen = rule.fullscreen.unwrap_or(fullscreen);
-            size = rule.size.or(size);
-            new_set |= rule.new_set;
-            pinned = rule.pin.unwrap_or(pinned);
+            v.floating = rule.floating.or(v.floating);
+            v.fullscreen = rule.fullscreen.unwrap_or(v.fullscreen);
+            v.size = rule.size.or(v.size);
+            v.new_set |= rule.new_set;
+            v.pinned = rule.pin.unwrap_or(v.pinned);
         }
+        v
+    }
+
+    /// Decides where a new toplevel goes, from the window rules.
+    pub fn resolve_map_target(&mut self, window: &Window) -> MapTarget {
+        let (app_id, title) = toplevel_ids(window);
+        let RuleVerdict { pip, workspace: mut target_ws, floating, fullscreen, pinned, mut silent, size, mut new_set } =
+            self.rule_verdict(&app_id, &title);
         // Dialogs and fixed-size windows float.
         let toplevel = window.toplevel().unwrap();
         let is_dialog = toplevel.parent().is_some();
@@ -671,6 +673,8 @@ impl Oppas {
             thumbnail: None,
             last_thumbnail_frame: None,
             border,
+            opened: std::time::Instant::now(),
+            by_hand: false,
         });
         let stage = self.tiling_rect(ws);
         let join = self.config.layout.groups.join;
@@ -713,7 +717,69 @@ impl Oppas {
         if let Some(output) = self.showing_output(ws) {
             self.queue_redraw(&output);
         }
+        // Its title may have come after the rules looked (before its first frame).
+        self.recheck_rules(id);
         id
+    }
+
+    /// A window's title or app id came (or changed) soon after it opened, after the rules had
+    /// looked: Chromium names its pop-out windows (Google Meet's, Jitsi's) only once they're up.
+    /// If the rules or the picture-in-picture checks float it now, it floats (pinned above every
+    /// board, if so), unless it was placed by hand meanwhile.
+    pub fn recheck_rules(&mut self, id: WindowId) {
+        let Some(mapped) = self.window(id) else { return };
+        if mapped.by_hand || mapped.floating || mapped.fullscreen || mapped.opened.elapsed() > RULES_LATE {
+            return;
+        }
+        let (ws, app_id, title) = (mapped.workspace, mapped.app_id.clone(), mapped.title.clone());
+        let verdict = self.rule_verdict(&app_id, &title);
+        if !verdict.floating.unwrap_or(verdict.pip) {
+            return;
+        }
+        let area = self.workspace_output(ws).and_then(|o| self.output_state(&o)).map(|o| o.work_area).unwrap_or_default();
+        let size = match verdict.size {
+            Some([w, h]) => Size::from((w.resolve(area.size.w), h.resolve(area.size.h))),
+            None if verdict.pip => pip_size(area.size),
+            None => {
+                let tile = self.placement(id).map(|p| p.rect.size).unwrap_or_else(|| (900.0, 600.0).into());
+                Size::from(((tile.w * 0.8) as i32, (tile.h * 0.8) as i32))
+            }
+        };
+        let loc = if verdict.pinned {
+            let margin = self.config.layout.gaps_out.round() as i32;
+            area.loc + Point::from((area.size.w - size.w - margin, area.size.h - size.h - margin))
+        } else {
+            area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2))
+        };
+        debug!(?id, %app_id, %title, pinned = verdict.pinned, "floating by the rules, late");
+        if let Some(workspace) = self.workspace_mut(ws) {
+            if let Some(set) = workspace.set_of_mut(id) {
+                set.remove(id);
+                if !verdict.pinned {
+                    set.add_floating(id);
+                }
+            }
+            if verdict.pinned {
+                workspace.pinned_floating.push(id);
+            }
+            workspace.strip.normalize();
+        }
+        if let Some(w) = self.window_mut(id) {
+            w.floating = true;
+            w.maximized = false;
+            w.float_rect = Some(Rectangle::new(loc, size));
+        }
+        self.arrange_workspace(ws);
+        if let Some(output) = self.showing_output(ws) {
+            self.queue_redraw(&output);
+        }
+    }
+
+    /// The user floated, tiled, pinned, moved or resized it: the rules leave it be.
+    pub fn placed_by_hand(&mut self, id: WindowId) {
+        if let Some(w) = self.window_mut(id) {
+            w.by_hand = true;
+        }
     }
 
     /// Takes a window out of its workspace, keeping the layout's focus logic.
@@ -809,6 +875,7 @@ impl Oppas {
     }
 
     pub fn toggle_floating(&mut self, id: WindowId) {
+        self.placed_by_hand(id);
         self.unpin(id);
         let Some(mapped) = self.window(id) else { return };
         let ws = mapped.workspace;
@@ -847,6 +914,7 @@ impl Oppas {
     /// where it is, above every set; a tiled one gets a band of the stage that every set leaves
     /// free. Either goes along between workspaces.
     pub fn toggle_pin(&mut self, id: WindowId) {
+        self.placed_by_hand(id);
         let Some(mapped) = self.window(id) else { return };
         let (ws, floating) = (mapped.workspace, mapped.floating);
         if self.workspace(ws).is_some_and(|w| w.is_pinned(id)) {
@@ -1544,9 +1612,56 @@ fn normalized(rect: Rect, area: Rect) -> Rect {
     )
 }
 
-/// Chromium's ("Picture in picture") and Firefox's ("Picture-in-Picture") video windows.
-fn is_picture_in_picture(title: &str) -> bool {
-    title.eq_ignore_ascii_case("picture in picture") || title.eq_ignore_ascii_case("picture-in-picture")
+/// What the window rules (and the picture-in-picture checks) decide for a window.
+#[derive(Debug, Default)]
+struct RuleVerdict {
+    pip: bool,
+    workspace: Option<RuleWorkspace>,
+    floating: Option<bool>,
+    fullscreen: bool,
+    pinned: bool,
+    silent: bool,
+    size: Option<[RuleLength; 2]>,
+    new_set: bool,
+}
+
+/// For how long after a window opens a title or app id it gets still brings the rules.
+const RULES_LATE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Chromium-based browsers by app id, and the product name they end their windows' titles with.
+const CHROMIUM_BRANDS: [(&str, &str); 8] = [
+    ("chromium", "Chromium"),
+    ("google-chrome", "Google Chrome"),
+    ("brave-browser", "Brave"),
+    ("microsoft-edge", "Edge"),
+    ("vivaldi", "Vivaldi"),
+    ("thorium", "Thorium"),
+    ("opera", "Opera"),
+    ("cromite", "Cromite"),
+];
+
+/// Picture-in-picture windows: browsers' video windows (Chromium's "Picture in picture", as
+/// YouTube's, and Firefox's "Picture-in-Picture") and Chromium's pop-out windows (Document
+/// Picture-in-Picture: Google Meet's and Jitsi Meet's call windows).
+///
+/// Chromium ends the title of each normal window and popup with its name (" - Chromium"); its
+/// pop-out windows go without, as do its web apps (which have app ids of their own) and
+/// DevTools (whose titles say so).
+fn is_picture_in_picture(app_id: &str, title: &str) -> bool {
+    if title.eq_ignore_ascii_case("picture in picture") || title.eq_ignore_ascii_case("picture-in-picture") {
+        return true;
+    }
+    let app_id = app_id.to_ascii_lowercase();
+    let Some((_, brand)) = CHROMIUM_BRANDS.iter().find(|(prefix, _)| app_id.starts_with(prefix)) else { return false };
+    let title = title.trim();
+    !title.is_empty() && !title.starts_with("DevTools") && !title.ends_with(brand)
+}
+
+/// A picture-in-picture window floated after it opened (its own size lost to a tile): a 16:9
+/// one about a quarter of the screen wide.
+fn pip_size(area: Size<i32, Logical>) -> Size<i32, Logical> {
+    let w = ((f64::from(area.w) * 0.28).clamp(320.0, 560.0).min(f64::from(area.w.max(1)))) as i32;
+    Size::from((w, w * 9 / 16))
 }
 
 pub fn toplevel_ids(window: &Window) -> (String, String) {
@@ -1595,9 +1710,29 @@ mod tests {
 
     #[test]
     fn picture_in_picture_titles() {
-        assert!(is_picture_in_picture("Picture in picture"));
-        assert!(is_picture_in_picture("Picture-in-Picture"));
-        assert!(!is_picture_in_picture("Picture in picture - Chromium"));
-        assert!(!is_picture_in_picture(""));
+        // Video windows, in either browser (YouTube's too).
+        assert!(is_picture_in_picture("chromium", "Picture in picture"));
+        assert!(is_picture_in_picture("firefox", "Picture-in-Picture"));
+        assert!(!is_picture_in_picture("chromium", "Picture in picture - Chromium"));
+        assert!(!is_picture_in_picture("", ""));
+        // Chromium's pop-out windows (Google Meet's, Jitsi's): no product name at the end.
+        assert!(is_picture_in_picture("chromium", "Meet – rba-nftb-gxx"));
+        assert!(is_picture_in_picture("google-chrome", "Jitsi Meet"));
+        assert!(!is_picture_in_picture("chromium", "Meet – rba-nftb-gxx - Chromium"), "the call's tab");
+        assert!(!is_picture_in_picture("google-chrome", "Inbox - Gmail - Google Chrome"));
+        assert!(!is_picture_in_picture("microsoft-edge", "New tab - Microsoft\u{200b} Edge"));
+        assert!(!is_picture_in_picture("chromium", "DevTools - example.com/"));
+        assert!(!is_picture_in_picture("chromium", ""), "not named yet");
+        assert!(!is_picture_in_picture("chromium", "Chromium"), "the profile picker");
+        // Other apps' windows without a product name are theirs to name.
+        assert!(!is_picture_in_picture("firefox", "Meet – rba-nftb-gxx"));
+        assert!(!is_picture_in_picture("chrome-meet.google.com__-Default", "Google Meet"), "a web app");
+    }
+
+    #[test]
+    fn late_picture_in_picture_gets_a_small_16_9_size() {
+        assert_eq!(pip_size(Size::from((1728, 1040))), Size::from((483, 271)));
+        assert_eq!(pip_size(Size::from((2752, 1100))), Size::from((560, 315)));
+        assert_eq!(pip_size(Size::from((800, 600))), Size::from((320, 180)));
     }
 }

@@ -67,6 +67,8 @@ roles! {
     InverseSurface => "inverse_surface",
     InverseOnSurface => "inverse_on_surface",
     InversePrimary => "inverse_primary",
+    // Not Material's: worked out from the error colour and the primary (see `Palette::from_fn`).
+    Warning => "warning",
 }
 
 /// One color per role.
@@ -81,9 +83,14 @@ impl Palette {
         self.colors[role as usize]
     }
 
-    /// Builds a palette from a role lookup; roles it doesn't know are black.
+    /// Builds a palette from a role lookup; roles it doesn't know are black, but for the
+    /// warning colour, which is worked out from the error colour and the primary.
     pub fn from_fn(dark: bool, mut color: impl FnMut(Role) -> Option<Color>) -> Palette {
-        let colors = Role::ALL.iter().map(|&role| color(role).unwrap_or(Color([0.0, 0.0, 0.0, 1.0]))).collect();
+        let given: Vec<Option<Color>> = Role::ALL.iter().map(|&role| color(role)).collect();
+        let mut colors: Vec<Color> = given.iter().map(|c| c.unwrap_or(Color([0.0, 0.0, 0.0, 1.0]))).collect();
+        if given[Role::Warning as usize].is_none() {
+            colors[Role::Warning as usize] = extract::warning_from(colors[Role::Error as usize], colors[Role::Primary as usize]);
+        }
         Palette { dark, colors }
     }
 
@@ -124,6 +131,7 @@ impl Palette {
                 Role::InverseSurface => 0xe6e3f5,
                 Role::InverseOnSurface => 0x262430,
                 Role::InversePrimary => 0x6b558c,
+                Role::Warning => return None,
             };
             Some(Color::from_rgb(hex))
         })
@@ -390,6 +398,32 @@ mod tests {
         for &role in Role::ALL {
             assert_eq!(Role::from_name(role.name()), Some(role));
         }
+        assert_eq!(parse("warning/0.5").unwrap(), ColorRef::Role(Role::Warning, Some(0.5)));
+    }
+
+    #[test]
+    fn warning_comes_from_the_theme() {
+        use material_colors::hct::Hct;
+        let hct = |c: Color| Hct::new(extract::to_rgb(c));
+        for palette in [
+            Palette::builtin(),
+            extract::palette_from_seed(Color::from_rgb(0x3daee9), SchemeKind::TonalSpot, true, 0.0),
+            extract::palette_from_seed(Color::from_rgb(0x3daee9), SchemeKind::TonalSpot, false, 0.0),
+        ] {
+            let (warning, error) = (hct(palette.get(Role::Warning)), hct(palette.get(Role::Error)));
+            // As light as the error colour (it sits beside it on any theme), but orange.
+            assert!((warning.get_tone() - error.get_tone()).abs() < 3.0, "{} vs {}", warning.get_tone(), error.get_tone());
+            assert!((40.0..105.0).contains(&warning.get_hue()), "hue {}", warning.get_hue());
+        }
+        // Distinct from the error colour, even where the primary is as warm as it.
+        let warm = extract::palette_from_seed(Color::from_rgb(0xffb4ab), SchemeKind::TonalSpot, true, 0.0);
+        assert!((hct(warm.get(Role::Warning)).get_hue() - hct(warm.get(Role::Error)).get_hue()).abs() > 25.0);
+        // The strong red is redder than a theme's soft error colour: more saturated.
+        let error = warm.get(Role::Error);
+        assert!(hct(extract::strong(error, true)).get_chroma() > hct(error).get_chroma() + 20.0);
+        // A palette that brings its own keeps it.
+        let given = Palette::from_fn(true, |role| (role == Role::Warning).then(|| Color::from_rgb(0x123456)));
+        assert_eq!(given.get(Role::Warning), Color::from_rgb(0x123456));
     }
 
     #[test]

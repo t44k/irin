@@ -78,7 +78,7 @@ impl WinitBackend {
             };
             let elements = lb.output_elements(renderer, output);
             let result = self.damage_tracker.render_output(renderer, &mut framebuffer, age, &elements, clear);
-            lb.fulfill_captures(renderer, output, &elements);
+            lb.capture_after_render(renderer, output, &elements, target);
             result
         };
         match result {

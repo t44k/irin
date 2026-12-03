@@ -106,6 +106,9 @@ pub enum Ink {
     /// The empty track's.
     Track,
     Role(Role),
+    /// A role's colour stronger: its hue, saturated, at a mid tone (stands out from the soft
+    /// roles; swap in use).
+    Strong(Role),
 }
 
 impl WidgetView {

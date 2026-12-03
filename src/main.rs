@@ -1,4 +1,5 @@
 mod backend;
+mod pacing;
 mod capture;
 mod clipboard;
 mod clipview;
@@ -49,6 +50,7 @@ usage:
           [--no-export-env]
   oppas msg [--json] <action>|version|windows|workspaces|outputs|focused|pointer|theme|panel|widgets|services
   oppas validate [PATH]
+  oppas share-pick    pick a screen or window to share (xdg-desktop-portal-wlr's chooser_cmd)
 
 The backend defaults to winit (nested, Mod = Alt) inside another Wayland or X11 session and to
 udev (DRM/KMS) on a TTY. Nested sessions skip `autostart` unless --autostart is given.
@@ -60,6 +62,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("msg") => ipc::client(&args[1..]),
+        Some("share-pick") => ipc::share_pick_client(),
         Some("validate") => validate(args.get(1)),
         Some("-h" | "--help" | "help") => {
             print!("{USAGE}");
@@ -272,9 +275,12 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Lets D-Bus activated services and systemd user units (portals!) find this session.
+/// Lets D-Bus activated services and systemd user units (portals!) find this session. Portals
+/// still running from an earlier session (the systemd user manager outlives a login) are
+/// restarted once that's done: they chose their backends by the desktop they started under and
+/// talk to its display, so screen sharing would go nowhere. Ones not running start on demand.
 fn export_session_env(state: &State) {
-    let mut args = vec!["--systemd".to_string()];
+    let mut args = vec!["-c".to_string(), PORTAL_RESTART.to_string(), "sh".to_string(), "--systemd".to_string()];
     for (key, value) in spawn::session_env(&state.oppas) {
         if matches!(
             key.as_str(),
@@ -284,8 +290,13 @@ fn export_session_env(state: &State) {
         }
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    spawn::spawn(&state.oppas, "dbus-update-activation-environment", &args);
+    spawn::spawn(&state.oppas, "sh", &args);
 }
+
+/// The environment goes to D-Bus and systemd first, then the portals that were running restart
+/// with it (`try-restart` leaves the others alone).
+const PORTAL_RESTART: &str = "dbus-update-activation-environment \"$@\" && \
+    systemctl --user try-restart xdg-desktop-portal.service xdg-desktop-portal-wlr.service xdg-desktop-portal-gtk.service";
 
 /// Reloads the config shortly after it changes on disk (editors save in several steps).
 fn watch_config(state: &mut State) -> anyhow::Result<()> {

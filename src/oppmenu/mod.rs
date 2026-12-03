@@ -14,6 +14,7 @@ pub mod plugin_notify;
 pub mod plugins;
 pub mod popups;
 pub mod traymenu;
+pub mod wsmenu;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -123,6 +124,10 @@ pub struct Oppmenu {
     /// A tray icon's menu: asked for (its item, the output and where), then shown.
     pub tray_pending: Option<(String, String, f64)>,
     pub tray_menu: Option<traymenu::TrayMenuView>,
+    /// The workspace list under the workspace number, and where the pointer rests on a number
+    /// (the output, since when) before it opens.
+    pub ws_menu: Option<wsmenu::WsMenu>,
+    pub ws_hover: Option<(String, Instant, crate::layout::tiling::Rect)>,
     /// The plugin folders found (`installed::scan`), and every external plugin as the settings
     /// page lists it.
     pub installed: Vec<installed::Installed>,
@@ -158,6 +163,8 @@ impl Oppmenu {
             folds: HashMap::new(),
             tray_pending: None,
             tray_menu: None,
+            ws_menu: None,
+            ws_hover: None,
             installed: Vec::new(),
             plugin_entries: Vec::new(),
         };
@@ -328,6 +335,8 @@ impl Oppas {
 
     pub fn fold_menus(&mut self) {
         self.oppmenu.hover = None;
+        self.oppmenu.ws_hover = None;
+        self.oppmenu.ws_menu = None;
         let outputs: Vec<String> = self.oppmenu.folds.keys().cloned().collect();
         for output in outputs {
             self.fold(&output, false, false);
@@ -337,12 +346,18 @@ impl Oppas {
     /// The pointer moved to `pos`: the toolbar folds out under it, and in again a moment after
     /// it left.
     pub fn menu_motion(&mut self, pos: Point<f64, Logical>) {
+        self.ws_menu_motion(pos);
+        // The workspace list counts as the card it hangs from, and covers what's under it.
+        let on_list = self.oppmenu.ws_menu.as_ref().map(|m| m.output.clone()).filter(|_| self.ws_menu_contains(pos));
         let over = self
             .outputs
             .iter()
             .map(|o| o.output.clone())
-            .find(|o| self.menu_visible(o) && self.menu_card_rect(o).is_some_and(|r| r.contains(pos)));
+            .find(|o| on_list.as_deref() == Some(o.name().as_str()) || (self.menu_visible(o) && self.menu_card_rect(o).is_some_and(|r| r.contains(pos))));
         let hover = over.map(|output| {
+            if on_list.is_some() {
+                return MenuHover { output: output.name(), tool: None, popup: None, clip: None, tray: None };
+            }
             let layout = self.oppmenu.layouts.get(&output.name());
             let local = layout.map(|(origin, _)| pos - *origin);
             let tool = layout.zip(local).and_then(|((_, layout), local)| {
@@ -372,8 +387,9 @@ impl Oppas {
                 let output = before.output;
                 let _ = self.loop_handle.insert_source(Timer::from_duration(FOLD_IN_AFTER), move |_, _, state| {
                     let lb = &mut state.oppas;
-                    // A tray icon's menu open under it keeps it out.
-                    let menu = lb.oppmenu.tray_menu.as_ref().is_some_and(|m| m.output == output);
+                    // A tray icon's menu open under it, or the workspace list, keeps it out.
+                    let menu = lb.oppmenu.tray_menu.as_ref().is_some_and(|m| m.output == output)
+                        || lb.oppmenu.ws_menu.as_ref().is_some_and(|m| m.output == output);
                     if lb.oppmenu.hover.as_ref().is_none_or(|h| h.output != output) && !menu {
                         lb.fold(&output, false, true);
                     }
@@ -705,6 +721,11 @@ impl Oppas {
             let local = pos - *origin;
             layout.widgets.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, id)| id.clone())
         });
+        // The workspace number opens the workspace list (hovering does too, but a finger can't).
+        if widget.as_deref() == Some("workspace") {
+            self.open_ws_menu(&output.name(), None);
+            return;
+        }
         let mut effects = Vec::new();
         match widget.as_deref().and_then(|w| self.oppmenu.provider(w).map(|i| (w, i))) {
             Some((widget, index)) => {

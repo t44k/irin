@@ -142,6 +142,13 @@ enum PlaneKey {
     OverviewWindow(WindowId, WorkspaceId),
     OverviewPlate(SetId, WorkspaceId),
     OverviewRing,
+    /// The share picker: a screen's picture (by its place), a window's, a card (by its place),
+    /// the selection and its tint.
+    ShareScreen(usize),
+    ShareWindow(WindowId),
+    ShareCard(usize),
+    ShareRing,
+    ShareHighlight,
 }
 
 /// A slot's blur: its element id, and a commit that moves with its shape.
@@ -235,6 +242,11 @@ impl Oppas {
             self.overlay_elements(renderer, shaders.as_deref(), output, scale, veil, &mut elements);
             let mut scene = Vec::new();
             self.scene_elements(renderer, output, scale, shaders.as_deref(), blurring.as_ref(), &mut scene);
+            // The share picker's picture of this screen: what's under it.
+            if matches!(self.overlay.as_ref().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. })) {
+                let refs: Vec<&OutputElements> = scene.iter().collect();
+                self.refresh_share_screen(renderer, output, &refs);
+            }
             let passes = self.config.decoration.special_blur.clamp(1, 8);
             let dim = (OVERLAY_DIM * veil) as f32;
             let id = self.renderables.overlay_dim.get_or_insert_with(Id::new).clone();
@@ -280,6 +292,9 @@ impl Oppas {
             elements.push(OutputElements::Ui(panel));
         }
         if let Some(menu) = self.tray_menu_element(renderer, output, scale) {
+            elements.push(OutputElements::Ui(menu));
+        }
+        if let Some(menu) = self.ws_menu_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(menu));
         }
 
@@ -544,7 +559,18 @@ impl Oppas {
         if !output_geo.contains(pos) {
             return;
         }
-        let local = pos - output_geo.loc;
+        self.cursor_elements_at(renderer, pos - output_geo.loc, scale, out);
+    }
+
+    /// The cursor, and an icon being dragged, with the hot spot at `local` in the space being
+    /// drawn: an output's, or a window's for a capture of it.
+    pub(crate) fn cursor_elements_at(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        local: Point<f64, Logical>,
+        scale: f64,
+        out: &mut Vec<OutputElements>,
+    ) {
         if let Some(icon) = &self.dnd_icon {
             let loc = local.to_physical_precise_round(scale);
             out.extend(
@@ -1388,7 +1414,12 @@ impl Oppas {
             | PlaneKey::SwitcherHighlight
             | PlaneKey::OverviewWindow(..)
             | PlaneKey::OverviewPlate(..)
-            | PlaneKey::OverviewRing => overlay,
+            | PlaneKey::OverviewRing
+            | PlaneKey::ShareScreen(_)
+            | PlaneKey::ShareWindow(_)
+            | PlaneKey::ShareCard(_)
+            | PlaneKey::ShareRing
+            | PlaneKey::ShareHighlight => overlay,
         });
         if !overlay {
             self.renderables.overlay_labels.clear();

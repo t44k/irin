@@ -49,10 +49,11 @@ fn idle_step(current: u64, delta: i8) -> u64 {
     }
 }
 
+/// A lit monitor (screens stay on), a crossed-out sleep (the machine stays up), a laptop (even
+/// with the lid closed).
 fn keep_awake_glyph(level: KeepAwake) -> &'static str {
     match level {
-        KeepAwake::Off => "\u{f0176}",
-        KeepAwake::Monitors => "\u{f0176}",
+        KeepAwake::Off | KeepAwake::Monitors => "\u{f1104}",
         KeepAwake::Machine => "\u{f04b3}",
         KeepAwake::Lid => "\u{f0322}",
     }
@@ -153,7 +154,7 @@ impl Plugin for Power {
             }
             // Only while something is held: it's a reminder.
             "keep-awake" if cx.keep_awake != KeepAwake::Off => {
-                Some(WidgetView::glyph(keep_awake_glyph(cx.keep_awake)).with_color(Role::Tertiary))
+                Some(WidgetView::glyph(keep_awake_glyph(cx.keep_awake)).with_color(Role::Warning))
             }
             _ => None,
         }

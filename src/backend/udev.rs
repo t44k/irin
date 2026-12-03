@@ -50,6 +50,7 @@ use super::{Backend, RenderResult};
 use crate::config::{AccelProfile, Config, OutputConfig};
 use crate::render::OutputElements;
 use crate::services::{BluetoothCmd, ServiceCmd};
+use crate::backend::vrr::{VrrPolicy, VrrSetting, VrrSupport};
 use crate::state::{Oppas, State};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
@@ -77,6 +78,9 @@ struct OutputSurface {
     connector: connector::Handle,
     feedback: Option<OutputDmabufFeedback>,
     gamma_size: u32,
+    vrr: VrrPolicy,
+    /// The frame waiting for its vblank went out with VRR on.
+    vrr_submitted: bool,
 }
 
 struct Gpu {
@@ -86,7 +90,8 @@ struct Gpu {
     manager: OutputManager,
     scanner: DrmScanner,
     surfaces: HashMap<crtc::Handle, OutputSurface>,
-    render_formats: FormatSet,
+    /// What the GPU can read (sample) from client buffers: YUV ones like NV12 too.
+    texture_formats: FormatSet,
     _token: RegistrationToken,
 }
 
@@ -164,6 +169,7 @@ impl UdevBackend {
             let Some(cfg) = lb.config.output_config(&surface.output.name(), &description).cloned() else {
                 continue;
             };
+            surface.vrr.set(cfg.vrr.unwrap_or_default());
             let scale = cfg.scale.map(OutputScale::Fractional);
             let transform = cfg.transform.as_deref().and_then(parse_transform);
             let position = cfg.position.map(|[x, y]| (x, y).into());
@@ -186,6 +192,13 @@ impl UdevBackend {
             }
             lb.output_changed(&surface.output.clone());
         }
+    }
+
+    /// An output's VRR, for `oppas msg outputs`.
+    pub fn vrr_info(&self, output: &Output) -> Option<serde_json::Value> {
+        let surface = self.gpu.as_ref()?.surfaces.values().find(|s| s.output == *output)?;
+        let v = &surface.vrr;
+        Some(serde_json::json!({ "setting": v.setting.name(), "support": v.support.name(), "enabled": v.enabled, "failed": v.failed }))
     }
 
     /// Applies a gamma ramp (`None` restores the identity ramp).
@@ -273,6 +286,16 @@ impl UdevBackend {
         };
         let Some(surface) = gpu.surfaces.get_mut(&id.crtc) else { return RenderResult::Skipped };
 
+        // VRR on demand: on while a fullscreen window (or a game or video) shows.
+        if let Some(on) = surface.vrr.decide(lb.vrr_wanted(output), std::time::Instant::now()) {
+            match surface.drm_output.with_compositor(|c| c.use_vrr(on)) {
+                Ok(()) => surface.vrr.enabled = on,
+                Err(err) => {
+                    warn!("couldn't turn VRR {} on {}: {err:?}", if on { "on" } else { "off" }, output.name());
+                    surface.vrr.failed = true;
+                }
+            }
+        }
         let elements = lb.output_elements(&mut gpu.renderer, output);
         let clear = lb.config.decoration.background.premultiplied();
         // Direct scanout of the primary plane and a hardware cursor; overlay planes stay off,
@@ -297,14 +320,14 @@ impl UdevBackend {
         }
         let empty = result.is_empty;
         let states = result.states;
-        lb.fulfill_captures(&mut gpu.renderer, output, &elements);
+        lb.capture_after_render(&mut gpu.renderer, output, &elements, target);
         if empty {
             return RenderResult::NotSubmitted;
         }
         let feedback = lb.take_presentation_feedback(output, &states);
         match surface.drm_output.queue_frame(Some(feedback)) {
             Ok(()) => {
-                let _ = target;
+                surface.vrr_submitted = surface.vrr.enabled;
                 lb.frame_submitted(output);
                 RenderResult::Submitted
             }
@@ -347,7 +370,9 @@ impl State {
         let seq = meta.map(|m| m.sequence).unwrap_or(0);
         match surface.drm_output.frame_submitted() {
             Ok(Some(Some(mut feedback))) => {
-                feedback.presented::<_, smithay::utils::Monotonic>(time, Refresh::fixed(refresh), u64::from(seq), flags)
+                // With VRR the refresh varies: what's told is the fastest it goes.
+                let refresh = if surface.vrr_submitted { Refresh::variable(refresh) } else { Refresh::fixed(refresh) };
+                feedback.presented::<_, smithay::utils::Monotonic>(time, refresh, u64::from(seq), flags)
             }
             Ok(_) => (),
             Err(err) => warn!("frame_submitted failed: {err:?}"),
@@ -396,6 +421,7 @@ impl State {
             .map_err(|err| anyhow!("opening {}: {err}", path.display()))?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
         let (drm, notifier) = DrmDevice::new(fd.clone(), true)?;
+        let sync_device = fd.clone();
         let gbm = GbmDevice::new(fd)?;
         let display = unsafe { EGLDisplay::new(gbm.clone())? };
         let render_node = smithay::backend::egl::EGLDevice::device_for_display(&display)
@@ -407,10 +433,11 @@ impl State {
         info!("GPU context priority: {:?}", context.get_context_priority());
         let renderer = unsafe { GlesRenderer::new(context)? };
         let render_formats: FormatSet = renderer.egl_context().dmabuf_render_formats().clone();
+        let texture_formats: FormatSet = renderer.dmabuf_formats();
 
         let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
         let exporter = GbmFramebufferExporter::new(gbm.clone(), render_node.into());
-        let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), COLOR_FORMATS, render_formats.clone());
+        let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), COLOR_FORMATS, render_formats);
 
         let token = self
             .oppas
@@ -429,7 +456,7 @@ impl State {
             manager,
             scanner: DrmScanner::new(),
             surfaces: HashMap::new(),
-            render_formats,
+            texture_formats,
             _token: token,
         });
         info!(%node, %render_node, "using GPU {}", path.display());
@@ -438,10 +465,10 @@ impl State {
         let gpu = udev.gpu.as_mut().unwrap();
         let lb = &mut self.oppas;
         lb.shm_state.update_formats(gpu.renderer.shm_formats());
-        let formats = gpu.renderer.dmabuf_formats();
-        let feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), formats).build()?;
+        let feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), gpu.texture_formats.clone()).build()?;
         lb.dmabuf_state.create_global_with_default_feedback::<State>(&lb.display_handle, &feedback);
         lb.capture.dmabuf = Some(crate::capture::dmabuf_constraints(&gpu.renderer, render_node));
+        lb.enable_explicit_sync(sync_device);
 
         self.scan_connectors();
         Ok(())
@@ -560,19 +587,40 @@ impl State {
                 return;
             }
         };
-        if let Some(vrr) = cfg.as_ref().and_then(|c| c.vrr) {
-            let res = drm_output.with_compositor(|c| c.use_vrr(vrr));
-            if let Err(err) = res {
-                warn!("couldn't set VRR on {name}: {err:?}");
+        let setting = cfg.as_ref().and_then(|c| c.vrr).unwrap_or_default();
+        let support = match drm_output.with_compositor(|c| c.vrr_supported(connector.handle())) {
+            Ok(smithay::backend::drm::VrrSupport::Supported) => VrrSupport::Supported,
+            Ok(smithay::backend::drm::VrrSupport::RequiresModeset) => VrrSupport::RequiresModeset,
+            _ => VrrSupport::NotSupported,
+        };
+        // Plain `on` is set as the monitor comes up (a modeset anyway); on demand starts off.
+        let mut enabled = false;
+        if setting == VrrSetting::On && support != VrrSupport::NotSupported {
+            match drm_output.with_compositor(|c| c.use_vrr(true)) {
+                Ok(()) => enabled = true,
+                Err(err) => warn!("couldn't set VRR on {name}: {err:?}"),
             }
         }
+        if setting != VrrSetting::Off {
+            info!("{name}: VRR {} (support: {})", setting.name(), support.name());
+        }
+        let vrr = VrrPolicy::new(setting, support, enabled);
         let feedback = drm_output.with_compositor(|c| {
-            surface_dmabuf_feedback(gpu.render_node, gpu.render_formats.clone(), c.surface())
+            surface_dmabuf_feedback(gpu.render_node, gpu.texture_formats.clone(), c.surface())
         });
 
         gpu.surfaces.insert(
             crtc,
-            OutputSurface { output: output.clone(), global, drm_output, connector: connector.handle(), feedback, gamma_size },
+            OutputSurface {
+                output: output.clone(),
+                global,
+                drm_output,
+                connector: connector.handle(),
+                feedback,
+                gamma_size,
+                vrr,
+                vrr_submitted: false,
+            },
         );
         let refresh = Duration::from_secs_f64(1000.0 / f64::from(wl_mode.refresh.max(1)));
         info!("{name}: {}x{}@{:.2} scale {scale} at {:?}", wl_mode.size.w, wl_mode.size.h, f64::from(wl_mode.refresh) / 1000.0, position);
@@ -696,23 +744,17 @@ fn parse_transform(s: &str) -> Option<Transform> {
     })
 }
 
+/// A surface's dmabuf feedback on this output: everything the GPU can read for composited
+/// windows (YUV video included, so decoded frames come as they are), and with a scanout tranche
+/// first for the primary plane's formats, where a fullscreen window's buffer can go straight
+/// to the screen. Overlay planes stay unused, so their formats aren't offered.
 fn surface_dmabuf_feedback(
     render_node: DrmNode,
-    render_formats: FormatSet,
+    texture_formats: FormatSet,
     surface: &DrmSurface,
 ) -> Option<OutputDmabufFeedback> {
-    let planes = surface.planes().clone();
-    let plane_formats: FormatSet = surface
-        .plane_info()
-        .formats
-        .iter()
-        .copied()
-        .chain(planes.overlay.into_iter().flat_map(|p| p.formats))
-        .collect::<FormatSet>()
-        .intersection(&render_formats)
-        .copied()
-        .collect();
-    let builder = DmabufFeedbackBuilder::new(render_node.dev_id(), render_formats);
+    let plane_formats: FormatSet = surface.plane_info().formats.intersection(&texture_formats).copied().collect();
+    let builder = DmabufFeedbackBuilder::new(render_node.dev_id(), texture_formats);
     let render = builder.clone().build().ok()?;
     let scanout_node = surface.device_fd().dev_id().ok()?;
     let scanout = builder
