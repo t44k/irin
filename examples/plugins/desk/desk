@@ -21,8 +21,10 @@ import subprocess
 import sys
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-HELPER = os.path.join(HERE, "desk-helper.py")
+# This script's folder, held open: if it's renamed or moved while the plugin runs (the repo an
+# installed symlink points into, say), /proc still says where it is now, where a path worked
+# out at startup would point at nothing and every job would fail.
+HERE_FD = os.open(os.path.dirname(os.path.abspath(__file__)), os.O_RDONLY | os.O_DIRECTORY)
 PYTHON = os.path.expanduser("~/.local/share/mise/installs/pypi-idasen/latest/idasen/bin/python")
 
 PROBE_EVERY = 60          # s between presence scans
@@ -70,6 +72,11 @@ def going(target):
 def remaining(seconds):
     s = max(0, round(seconds))
     return f"{round(s / 60)} min" if s >= 60 else f"{s} s"
+
+
+def helper_path():
+    """desk-helper.py beside this script, wherever its folder is now."""
+    return os.path.join(os.readlink(f"/proc/self/fd/{HERE_FD}"), "desk-helper.py")
 
 
 def settings_path():
@@ -198,8 +205,13 @@ class Desk:
         if self.job or not self.queue:
             return
         item = self.queue.pop(0)
+        helper = helper_path()
+        if not os.path.isfile(helper):
+            item["on_result"]({"ok": False, "error": f"{helper} is missing"})
+            self.run_next()
+            return
         try:
-            proc = subprocess.Popen([self.python, HELPER, *item["args"]], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+            proc = subprocess.Popen([self.python, helper, *item["args"]], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
         except OSError as e:
             item["on_result"]({"ok": False, "error": f"could not start {self.python}: {e}"})
             self.run_next()
