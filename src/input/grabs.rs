@@ -37,7 +37,7 @@ impl Edges {
 
 /// A drag starts on `id`'s workspace, with this cursor.
 fn begin_drag(state: &mut State, id: WindowId, cursor: CursorIcon) {
-    let lb = &mut state.oppas;
+    let lb = &mut state.irin;
     if let Some(ws) = lb.window(id).map(|w| w.workspace) {
         lb.dragging = Some(Dragging { ws });
     }
@@ -77,7 +77,7 @@ pub struct WindowGrab {
 
 /// Makes a tiled window float where it currently is, so it can be dragged.
 fn ensure_floating(state: &mut State, id: WindowId) -> Option<Rectangle<i32, Logical>> {
-    let lb = &mut state.oppas;
+    let lb = &mut state.irin;
     let mapped = lb.window(id)?;
     if mapped.fullscreen {
         return None;
@@ -124,10 +124,10 @@ pub fn start_resize(state: &mut State, seat: &Seat<State>, id: WindowId, serial:
         return;
     }
     let Some(start_data) = pointer.grab_start_data() else { return };
-    if !state.oppas.window(id).is_some_and(|w| w.floating) {
+    if !state.irin.window(id).is_some_and(|w| w.floating) {
         return;
     }
-    let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
+    let Some(rect) = state.irin.window(id).and_then(|w| w.float_rect) else { return };
     begin_resize(state, id);
     begin_drag(state, id, edges.cursor());
     let grab = WindowGrab { start_data, id, kind: Kind::Resize { edges, initial: rect } };
@@ -135,7 +135,7 @@ pub fn start_resize(state: &mut State, seat: &Seat<State>, id: WindowId, serial:
 }
 
 fn compositor_start_data(state: &State, button: u32) -> GrabStartData<State> {
-    let pointer = state.oppas.seat.get_pointer().unwrap();
+    let pointer = state.irin.seat.get_pointer().unwrap();
     GrabStartData { focus: None, button, location: pointer.current_location() }
 }
 
@@ -143,7 +143,7 @@ pub fn start_move_with_button(state: &mut State, id: WindowId, button: u32, seri
     let Some(rect) = ensure_floating(state, id) else { return };
     begin_drag(state, id, CursorIcon::Grabbing);
     let start_data = compositor_start_data(state, button);
-    let pointer = state.oppas.seat.get_pointer().unwrap();
+    let pointer = state.irin.seat.get_pointer().unwrap();
     let grab = WindowGrab { start_data, id, kind: Kind::Move { initial: rect.loc } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
@@ -155,10 +155,10 @@ pub fn start_resize_with_button(
     serial: Serial,
     pos: Point<f64, Logical>,
 ) {
-    if !state.oppas.window(id).is_some_and(|w| w.floating) {
+    if !state.irin.window(id).is_some_and(|w| w.floating) {
         return;
     }
-    let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
+    let Some(rect) = state.irin.window(id).and_then(|w| w.float_rect) else { return };
     // Resize from the corner nearest to the pointer.
     let center = rect.to_f64().loc + rect.to_f64().size.downscale(2.0).to_point();
     let edges = Edges {
@@ -173,21 +173,21 @@ pub fn start_resize_with_button(
 /// Resizes a floating window from `edges` (grabbed just outside them, or the corner nearest the
 /// pointer with Mod+right-drag).
 pub fn start_resize_edges(state: &mut State, id: WindowId, button: u32, serial: Serial, edges: Edges) {
-    if !state.oppas.window(id).is_some_and(|w| w.floating) {
+    if !state.irin.window(id).is_some_and(|w| w.floating) {
         return;
     }
-    let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
-    state.oppas.placed_by_hand(id);
+    let Some(rect) = state.irin.window(id).and_then(|w| w.float_rect) else { return };
+    state.irin.placed_by_hand(id);
     begin_resize(state, id);
     begin_drag(state, id, edges.cursor());
     let start_data = compositor_start_data(state, button);
-    let pointer = state.oppas.seat.get_pointer().unwrap();
+    let pointer = state.irin.seat.get_pointer().unwrap();
     let grab = WindowGrab { start_data, id, kind: Kind::Resize { edges, initial: rect } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
 
 fn begin_resize(state: &mut State, id: WindowId) {
-    if let Some(mapped) = state.oppas.window(id) {
+    if let Some(mapped) = state.irin.window(id) {
         mapped.toplevel().with_pending_state(|s| s.states.set(xdg_toplevel::State::Resizing));
     }
 }
@@ -195,7 +195,7 @@ fn begin_resize(state: &mut State, id: WindowId) {
 impl WindowGrab {
     fn update(&self, state: &mut State, location: Point<f64, Logical>) {
         let delta = (location - self.start_data.location).to_i32_round::<i32>();
-        let lb = &mut state.oppas;
+        let lb = &mut state.irin;
         let Some(mapped) = lb.window(self.id) else { return };
         let ws = mapped.workspace;
         let new_rect = match &self.kind {
@@ -253,7 +253,7 @@ impl WindowGrab {
     }
 
     fn finish(&self, state: &mut State) {
-        let lb = &mut state.oppas;
+        let lb = &mut state.irin;
         lb.dragging = None;
         lb.cursor_override = None;
         lb.drag_arrange = None;
@@ -282,8 +282,8 @@ pub struct SplitGrab {
 }
 
 pub fn start_split(state: &mut State, ws: WorkspaceId, handles: Vec<SplitHandle>, button: u32, serial: Serial, pos: Point<f64, Logical>) {
-    let gap = state.oppas.config.layout.gaps_in;
-    let Some(workspace) = state.oppas.workspace(ws) else { return };
+    let gap = state.irin.config.layout.gaps_in;
+    let Some(workspace) = state.irin.workspace(ws) else { return };
     let tiling = &workspace.set().tiling;
     let taken: Vec<(SplitHandle, f64)> = handles
         .into_iter()
@@ -297,18 +297,18 @@ pub fn start_split(state: &mut State, ws: WorkspaceId, handles: Vec<SplitHandle>
         return;
     }
     let cursor = crate::input::pointer::gap_cursor(&taken.iter().map(|(h, _)| h.clone()).collect::<Vec<_>>());
-    let lb = &mut state.oppas;
+    let lb = &mut state.irin;
     lb.dragging = Some(Dragging { ws });
     lb.cursor_override = Some(cursor);
     let start_data = compositor_start_data(state, button);
-    let pointer = state.oppas.seat.get_pointer().unwrap();
+    let pointer = state.irin.seat.get_pointer().unwrap();
     pointer.set_grab(state, SplitGrab { start_data, ws, handles: taken }, serial, Focus::Clear);
 }
 
 /// Mod+right-drag on a tile: the lines beside it toward the pointer (its right or left edge, its
 /// bottom or top one) follow the pointer, so that corner of the tile does.
 pub fn start_tile_resize(state: &mut State, id: WindowId, button: u32, serial: Serial, pos: Point<f64, Logical>) {
-    let lb = &state.oppas;
+    let lb = &state.irin;
     let Some(ws) = lb.window(id).map(|w| w.workspace) else { return };
     let Some(rect) = lb.placement(id).map(|p| p.rect) else { return };
     let Some(workspace) = lb.workspace(ws) else { return };
@@ -326,7 +326,7 @@ pub fn start_tile_resize(state: &mut State, id: WindowId, button: u32, serial: S
 
 impl SplitGrab {
     fn update(&self, state: &mut State, location: Point<f64, Logical>) {
-        let lb = &mut state.oppas;
+        let lb = &mut state.irin;
         let gap = lb.config.layout.gaps_in;
         let Some(workspace) = lb.workspace_mut(self.ws) else { return };
         let tiling = &mut workspace.set_mut().tiling;
@@ -344,7 +344,7 @@ impl SplitGrab {
     }
 
     fn finish(&self, state: &mut State) {
-        let lb = &mut state.oppas;
+        let lb = &mut state.irin;
         lb.dragging = None;
         lb.cursor_override = None;
         lb.drag_arrange = None;

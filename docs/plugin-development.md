@@ -1,6 +1,6 @@
-# Writing oppas plugins
+# Writing irin plugins
 
-An oppas plugin is a program, in any language, that adds things to the desktop:
+An irin plugin is a program, in any language, that adds things to the desktop:
 
 - **widgets** in the menu island (a glyph, a short text, a small bar);
 - **toolbar buttons** under the island;
@@ -11,12 +11,12 @@ An oppas plugin is a program, in any language, that adds things to the desktop:
   buttons in colours of your choosing, progress bars, answers typed in place, and updates in
   place (a timer counting down).
 
-It talks to oppas with **JSON lines**: one JSON object per line, oppas's messages on the
-plugin's stdin and the plugin's on its stdout. stderr goes to oppas's log. The plugin runs as
-its own process: it can't freeze or crash the compositor, and if it exits, oppas starts it
+It talks to irin with **JSON lines**: one JSON object per line, irin's messages on the
+plugin's stdin and the plugin's on its stdout. stderr goes to irin's log. The plugin runs as
+its own process: it can't freeze or crash the compositor, and if it exits, irin starts it
 again.
 
-Four plugins come with oppas as examples, all Python with the standard library only:
+Four plugins come with irin as examples, all Python with the standard library only:
 [`examples/plugins/demo`](../examples/plugins/demo) (everything a plugin can do, in one file),
 [`examples/plugins/fans`](../examples/plugins/fans) (the fan speed from hwmon),
 [`examples/plugins/desk`](../examples/plugins/desk) (a standing desk over Bluetooth: a helper
@@ -35,7 +35,7 @@ in a thread, a widget that shows only when something needs attention).
 - [Node reference](#node-reference)
 - [Notifications](#notifications)
 - [Colours](#colours)
-- [Calling oppas back](#calling-oppas-back)
+- [Calling irin back](#calling-irin-back)
 - [Limits and good manners](#limits-and-good-manners)
 - [Debugging](#debugging)
 - [Versions](#versions)
@@ -46,7 +46,7 @@ in a thread, a widget that shows only when something needs attention).
 A folder with a manifest and a program:
 
 ```
-~/.local/share/oppas/plugins/hello/
+~/.local/share/irin/plugins/hello/
 ├── plugin.toml
 └── hello
 ```
@@ -68,7 +68,7 @@ def send(message):
     print(json.dumps(message), flush=True)
 
 send({"type": "hello", "api": 1, "title": "Hello", "widgets": [{"id": "time", "title": "Seconds"}]})
-for line in sys.stdin:                      # oppas's messages, one per line
+for line in sys.stdin:                      # irin's messages, one per line
     message = json.loads(line)
     if message["type"] == "init":
         send({"type": "widget", "id": "time", "view": {"glyph": "󰥔", "text": time.strftime("%S")}})
@@ -77,7 +77,7 @@ for line in sys.stdin:                      # oppas's messages, one per line
 ```
 
 Open the hub's **Settings**, find **Hello** under **Plugins**, switch it on, then pick
-**Seconds** for a lane in the **Menu island** rows above. (This one only updates when oppas
+**Seconds** for a lane in the **Menu island** rows above. (This one only updates when irin
 says something; the [demo](../examples/plugins/demo/demo) shows a loop that also wakes up on a
 timer.)
 
@@ -85,17 +85,17 @@ timer.)
 
 ### The plugins folder
 
-Plugins live in `$XDG_DATA_HOME/oppas/plugins` (`~/.local/share/oppas/plugins`), a folder each.
+Plugins live in `$XDG_DATA_HOME/irin/plugins` (`~/.local/share/irin/plugins`), a folder each.
 The folder's name is the plugin's **id**: lowercase letters, digits, `-` and `_`, at most 40
 characters, and not the id of a built-in plugin (`home`, `power`, `weather`, `settings`…).
 
 A folder can be a symbolic link, which is the easy way to work on a plugin from a checkout:
 
 ```sh
-ln -s ~/code/my-plugin ~/.local/share/oppas/plugins/my-plugin
+ln -s ~/code/my-plugin ~/.local/share/irin/plugins/my-plugin
 ```
 
-oppas looks at the folder when it starts, whenever the config is saved, and whenever the hub
+irin looks at the folder when it starts, whenever the config is saved, and whenever the hub
 opens. A plugin that's found **doesn't start by itself**: it's listed in Settings, off, until
 it's switched on there. Switching it on writes this into `config.toml`, and off writes
 `enabled = false`:
@@ -135,7 +135,7 @@ A plugin's settings are its `[plugins.<id>]` table in `config.toml`, minus `exec
 units = "rpm"          # sent to the plugin as {"units": "rpm"}
 ```
 
-The plugin gets them in `init`, and again in a `settings` message whenever they change (oppas
+The plugin gets them in `init`, and again in a `settings` message whenever they change (irin
 reloads the config on save).
 
 ### Without the folder
@@ -144,7 +144,7 @@ A plugin can also be run straight from the config, with its own `exec`:
 
 ```toml
 [plugins.fans]
-exec = "~/code/oppas/examples/plugins/fans/fan-speed"   # ~ is expanded
+exec = "~/code/irin/examples/plugins/fans/fan-speed"   # ~ is expanded
 # enabled = false                                       # configured but stopped
 units = "krpm"
 ```
@@ -158,26 +158,26 @@ another build of it. Settings lists such plugins too ("from the config").
 
 | Variable | What |
 |---|---|
-| `OPPAS_PLUGIN` | Its id. |
-| `OPPAS_PLUGIN_DIR` | Its folder (installed plugins only; also its working directory). |
-| `OPPAS_SOCKET` | oppas's IPC socket, for `oppas msg …` ([below](#calling-oppas-back)). |
+| `IRIN_PLUGIN` | Its id. |
+| `IRIN_PLUGIN_DIR` | Its folder (installed plugins only; also its working directory). |
+| `IRIN_SOCKET` | irin's IPC socket, for `irin msg …` ([below](#calling-irin-back)). |
 | `WAYLAND_DISPLAY`, `DISPLAY` | The session's displays, for anything graphical it starts. |
-| `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE` | `oppas`, `wayland`. |
+| `XDG_CURRENT_DESKTOP`, `XDG_SESSION_TYPE` | `irin`, `wayland`. |
 
 Variables from the config's `[env]` table are set too. The plugin runs at normal priority
-(nice 0) even if oppas runs higher, and gets `SIGTERM` if oppas itself dies.
+(nice 0) even if irin runs higher, and gets `SIGTERM` if irin itself dies.
 
 **Lifecycle:**
 
-1. oppas starts the program and sends `init` (its id, settings and the theme).
+1. irin starts the program and sends `init` (its id, settings and the theme).
 2. The plugin sends `hello` (its title, widgets, toolbar buttons, whether it has a page). It
    counts as running from then on. Send `hello` first, before or after reading `init`.
 3. From then on, both sides send messages whenever they like: the plugin its widgets, page,
-   tile and notifications as they change; oppas events, settings and theme changes.
-4. Before stopping it (switched off, uninstalled, oppas quitting), oppas sends `shutdown`, then
+   tile and notifications as they change; irin events, settings and theme changes.
+4. Before stopping it (switched off, uninstalled, irin quitting), irin sends `shutdown`, then
    kills the process **right away**. Don't count on time to clean up.
 
-**Exits.** If the plugin exits (or its stdout closes), oppas starts it again after 1 s, then 2,
+**Exits.** If the plugin exits (or its stdout closes), irin starts it again after 1 s, then 2,
 4, 8… up to a minute between tries; saying `hello` resets the wait. While it's down, its
 widgets disappear, its page says why it isn't running, and Settings shows the reason with
 the last line it wrote to stderr. Its notifications stay, and once it's back it can update
@@ -197,7 +197,7 @@ Every message is one line: a JSON object with a `type`. Unknown types are ignore
 | `tile` | `node` | A tile for the hub's home page (usually a `tile` node); `null` clears it. |
 | `notify` | `id`, `summary`, … | Posts or updates a notification. [Notifications](#notifications). |
 | `notify-close` | `id` | Takes a notification back. |
-| `log` | `level`, `message` | A line in oppas's log; `level` is `info`, `warn` or `error`. |
+| `log` | `level`, `message` | A line in irin's log; `level` is `info`, `warn` or `error`. |
 
 ### `hello`
 
@@ -229,7 +229,7 @@ Sending `hello` again replaces all of this (a plugin can add widgets later).
 | `visible` | `page` | Its page was shown (`true`) or hidden: a good time to start or stop work. |
 | `event` | `id`, `event` | Something happened on its page, its tile or a toolbar button. [Events](#events). |
 | `notification` | `id`, `event` | Something happened to one of its notifications. [Events](#notification-events). |
-| `ipc` | `args` | `oppas msg plugin <id> <args…>` was run. |
+| `ipc` | `args` | `irin msg plugin <id> <args…>` was run. |
 | `shutdown` | | It's about to be stopped. |
 
 `theme` (in `init` too) carries the light or dark mode and every palette colour:
@@ -239,7 +239,7 @@ Sending `hello` again replaces all of this (a plugin can add widgets later).
 ```
 
 The names are the [colour roles](#colours). Most plugins don't need them: nodes and views take
-role names and oppas resolves them, so they follow the theme by themselves.
+role names and irin resolves them, so they follow the theme by themselves.
 
 ## Widgets
 
@@ -305,12 +305,12 @@ A plugin with `"page": true` gets a tab in the hub. Its page is the node tree it
 ]}}
 ```
 
-oppas lays it out to the hub's width, draws it in the theme's colours and fonts, scrolls it,
+irin lays it out to the hub's width, draws it in the theme's colours and fonts, scrolls it,
 and handles the pointer, the keyboard and touch on it. Interactive nodes have an `id`, which
-comes back in events. oppas puts a line saying where the page comes from above it, and a note
+comes back in events. irin puts a line saying where the page comes from above it, and a note
 while the plugin isn't running.
 
-Send the page again whenever it should change; oppas redraws only when it does. Pages are
+Send the page again whenever it should change; irin redraws only when it does. Pages are
 cheapest built only while shown: `visible` tells when.
 
 A `tile` message puts a node on the hub's home page, beside the built-in tiles (usually a
@@ -338,7 +338,7 @@ once the plugin sends the page again with the new `value`.
 ## Node reference
 
 Every node is an object with a `type`. Numbers are logical pixels unless said otherwise;
-fields marked optional may be left out. A node type oppas doesn't know takes no space.
+fields marked optional may be left out. A node type irin doesn't know takes no space.
 
 **Layout**
 
@@ -377,7 +377,7 @@ them).
 | `segmented` | `id`, `options`; optional `selected` | A choice of a few, side by side. |
 | `slider` | `id`, `value` (0–1); optional `glyph`, `label` | A slider; `label` shows its value. |
 | `stepper` | `id`, `label`, `value` | `‹ value ›`, for stepping through choices. |
-| `input` | `id`; optional `placeholder`, `secret` | A text field. Enter sends `submit` with the text; `secret` shows dots. Its text stays in oppas until it's submitted. |
+| `input` | `id`; optional `placeholder`, `secret` | A text field. Enter sends `submit` with the text; `secret` shows dots. Its text stays in irin until it's submitted. |
 
 Example, a few together:
 
@@ -447,7 +447,7 @@ D-Bus.
 ```
 
 A message with a mistake (an unknown `urgency` or `mode`, a colour that isn't one, a reserved
-action id) is dropped, with the reason in oppas's log. Fields oppas doesn't know are ignored.
+action id) is dropped, with the reason in irin's log. Fields irin doesn't know are ignored.
 
 ### Modes
 
@@ -523,7 +523,7 @@ After `action` or `reply` on one that isn't `resident`, a `closed` event with `o
   them by key. Clicks on them while it's down go nowhere.
 - A plugin that's **switched off or uninstalled** leaves its notifications in place, without
   their buttons.
-- After **oppas restarts**, earlier notifications are still listed (not the transient ones)
+- After **irin restarts**, earlier notifications are still listed (not the transient ones)
   but without buttons, and the plugin can't update them any more: the same key posts a new one.
 
 ## Colours
@@ -549,21 +549,21 @@ A button with a `color` and no `text_color` gets text that suits it: the role's 
 (`primary` → `on_primary`, a surface → `on_surface`), or for a hex colour, near-black or
 white, whichever stands out more.
 
-## Calling oppas back
+## Calling irin back
 
-A plugin can run any `oppas msg` command: `OPPAS_SOCKET` in its environment points `oppas msg`
+A plugin can run any `irin msg` command: `IRIN_SOCKET` in its environment points `irin msg`
 at the right session.
 
 ```sh
-oppas msg workspace 2                 # any action a bind can do
-oppas msg windows                     # queries: windows, workspaces, outputs, focused, notifications, plugins…
-oppas msg event-stream                # one JSON line per change, for as long as it's open
+irin msg workspace 2                 # any action a bind can do
+irin msg windows                     # queries: windows, workspaces, outputs, focused, notifications, plugins…
+irin msg event-stream                # one JSON line per change, for as long as it's open
 ```
 
-Talking to the socket directly works too: connect to `$OPPAS_SOCKET`, write
+Talking to the socket directly works too: connect to `$IRIN_SOCKET`, write
 `{"action": "workspace 2"}` or `{"query": "windows"}` and a newline, and read one JSON line back.
 
-The other way round, `oppas msg plugin <id> <args…>` sends the plugin an `ipc` message with
+The other way round, `irin msg plugin <id> <args…>` sends the plugin an `ipc` message with
 the words; a bind can use it too:
 
 ```toml
@@ -579,52 +579,52 @@ the words; a bind can use it too:
 | Messages | About 30 a second; beyond that they're dropped (and the log says so). |
 | A page or tile | 2,000 nodes and 32 levels deep. |
 | Widgets, toolbar buttons | 16 and 8. |
-| Unread input | If the plugin stops reading its stdin, oppas keeps about 1 MiB for it, then drops messages. |
+| Unread input | If the plugin stops reading its stdin, irin keeps about 1 MiB for it, then drops messages. |
 
-- **Send only what changed.** oppas keeps the last widget view, tool view, page and tile, so
+- **Send only what changed.** irin keeps the last widget view, tool view, page and tile, so
   there's no need to repeat them. The demo has a five-line `send_changed` helper for this.
 - **Build the page only while it's shown** (`visible`), and slow down background work while
   it's hidden.
 - **Flush every line** (`print(..., flush=True)` in Python, `fflush`, `setvbuf`…): output that
-  waits in a buffer reaches oppas late, or never.
+  waits in a buffer reaches irin late, or never.
 - **Read stdin.** A plugin that doesn't read its input never sees `shutdown` or events.
 - **Don't block on stdin forever** if the plugin also has work on a timer: use `select`/`poll`,
   threads or an event loop.
 
 ## Debugging
 
-- **The log.** Everything the plugin writes to stderr goes to oppas's log as
-  `plugin <id>: …`, with oppas's notes about it (started, exited, bad messages, dropped
-  messages). On a TTY session the log is wherever oppas's output goes; `OPPAS_LOG=debug` says
+- **The log.** Everything the plugin writes to stderr goes to irin's log as
+  `plugin <id>: …`, with irin's notes about it (started, exited, bad messages, dropped
+  messages). On a TTY session the log is wherever irin's output goes; `IRIN_LOG=debug` says
   more.
 - **Settings → Plugins** shows each plugin's state; for one that isn't running, why, with the
   last line it wrote to stderr.
-- **`oppas msg plugins`** says the same as JSON: the plugins folder, and each plugin's state,
-  reason, last error and widgets. `oppas msg notifications` lists the live notifications with
+- **`irin msg plugins`** says the same as JSON: the plugins folder, and each plugin's state,
+  reason, last error and widgets. `irin msg notifications` lists the live notifications with
   their plugin, key and buttons.
 - **By hand.** A plugin is just a program reading lines: run it in a terminal and type
-  oppas's messages yourself:
+  irin's messages yourself:
 
   ```sh
-  cd ~/.local/share/oppas/plugins/my-plugin
+  cd ~/.local/share/irin/plugins/my-plugin
   ./my-plugin
   {"type":"init","api":1,"id":"my-plugin","settings":{},"theme":{"mode":"dark","colors":{}}}
   {"type":"visible","page":true}
   {"type":"event","id":"refresh","event":{"kind":"click"}}
   ```
 
-- **A throwaway oppas.** `oppas --backend headless` runs a session with no screen, for trying
+- **A throwaway irin.** `irin --backend headless` runs a session with no screen, for trying
   things out; its README section explains capturing it with `grim` and driving it with
-  `oppas msg pointer …` and `key …`. Give it its own `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
+  `irin msg pointer …` and `key …`. Give it its own `XDG_CONFIG_HOME`, `XDG_STATE_HOME`,
   `XDG_CACHE_HOME` and `XDG_DATA_HOME`, as **absolute** paths: relative ones are ignored, and the
   test session would use your real settings and notifications.
 
 ## Versions
 
-The protocol is version 1: `api` in `hello`, `init` and `plugin.toml`. Newer versions of oppas
+The protocol is version 1: `api` in `hello`, `init` and `plugin.toml`. Newer versions of irin
 add messages, fields and node types without breaking older plugins. On both sides, unknown
 messages are ignored, unknown fields are left out, and unknown node types take no space, so a
-plugin written for a newer oppas still works on an older one, minus what that one doesn't
+plugin written for a newer irin still works on an older one, minus what that one doesn't
 know.
 
 ## More examples
@@ -670,5 +670,5 @@ The full tour, with every widget, node and notification kind, is
 [`examples/plugins/demo/demo`](../examples/plugins/demo/demo):
 
 ```sh
-ln -s ~/code/oppas/examples/plugins/demo ~/.local/share/oppas/plugins/demo
+ln -s ~/code/irin/examples/plugins/demo ~/.local/share/irin/plugins/demo
 ```

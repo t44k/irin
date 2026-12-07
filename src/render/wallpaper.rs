@@ -18,7 +18,7 @@ use smithay::reexports::calloop::channel::{self, Sender};
 use smithay::utils::{Physical, Point, Size};
 
 use crate::config::WallpaperMode;
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 use crate::ui::UiElement;
 
 /// What an output's wallpaper is made from; a change means a reload.
@@ -63,7 +63,7 @@ impl Wallpapers {
         let (sender, receiver) = channel::channel::<Loaded>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(loaded) = event {
-                state.oppas.wallpaper_loaded(loaded);
+                state.irin.wallpaper_loaded(loaded);
             }
         });
         if let Err(err) = inserted {
@@ -73,7 +73,7 @@ impl Wallpapers {
     }
 }
 
-impl Oppas {
+impl Irin {
     /// The wallpaper of `output` as a render element, starting a load if needed.
     pub fn wallpaper_element(
         &mut self,
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn fill_crops_to_the_output_aspect() {
-        let dir = std::env::temp_dir().join(format!("oppas-wall-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("irin-wall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = write_test_image(&dir);
         // A square output keeps the middle 20x20: half red, half blue, no background.

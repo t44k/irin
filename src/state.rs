@@ -86,7 +86,7 @@ impl ClientData for ClientState {
 
 pub struct State {
     pub backend: Backend,
-    pub oppas: Oppas,
+    pub irin: Irin,
 }
 
 #[derive(Debug)]
@@ -99,7 +99,7 @@ pub enum LockState {
     Internal,
 }
 
-pub struct Oppas {
+pub struct Irin {
     pub config: Config,
     pub config_path: PathBuf,
     pub mod_override: Option<ModKey>,
@@ -138,7 +138,7 @@ pub struct Oppas {
     pub toplevel_capture_source_state: ToplevelCaptureSourceState,
     pub image_copy_capture_state: ImageCopyCaptureState,
     pub capture: crate::capture::CaptureState,
-    /// An `oppas share-pick` waiting for the share picker's choice.
+    /// An `irin share-pick` waiting for the share picker's choice.
     pub share_pick: Option<crate::wm::share::PendingSharePick>,
     /// linux-drm-syncobj (explicit sync), when the GPU's driver can signal its sync points.
     pub syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
@@ -193,7 +193,7 @@ pub struct Oppas {
     /// The indicator of where the next window opens.
     pub placing: crate::wm::placing::Placing,
     /// Tray icons' pixels as surfaces, and the drawn tray menu per output.
-    pub tray_images: crate::oppmenu::traymenu::TrayImages,
+    pub tray_images: crate::irinmenu::traymenu::TrayImages,
     pub tray_menu_buffers: std::collections::HashMap<String, crate::ui::UiBuffer>,
     pub ws_menu_buffers: std::collections::HashMap<String, crate::ui::UiBuffer>,
     /// How the menu island and rail show, by output name (a change at runtime), and their hover
@@ -216,7 +216,7 @@ pub struct Oppas {
     /// A workspace to arrange once the events of this pass are in (a drag's many motions
     /// make one arrange, one configure).
     pub drag_arrange: Option<WorkspaceId>,
-    /// The cursor oppas shows itself, over the client's (resizing, moving).
+    /// The cursor irin shows itself, over the client's (resizing, moving).
     pub cursor_override: Option<smithay::input::pointer::CursorIcon>,
     /// A window whose opacity just changed, shown at it for a moment though it's focused.
     pub opacity_preview: Option<(WindowId, std::time::Instant)>,
@@ -240,7 +240,7 @@ pub struct Oppas {
     /// Touchscreens and the touches under way.
     pub touch: crate::input::touch::TouchState,
     /// The monitors as the Monitors page shows them.
-    pub monitors_cx: crate::oppmenu::plugin::MonitorsCx,
+    pub monitors_cx: crate::irinmenu::plugin::MonitorsCx,
     /// Idle sleep was asked for since the last input.
     pub sleep_requested: bool,
     /// The battery ran below `[idle] battery_sleep` while kept awake and the machine was sent to
@@ -253,13 +253,13 @@ pub struct Oppas {
     /// Sleep is waiting for the lock screen to be shown, until this deadline.
     pub sleep_wait: Option<std::time::Instant>,
     /// The menubar and its plugins.
-    pub oppmenu: crate::oppmenu::Oppmenu,
+    pub irinmenu: crate::irinmenu::Irinmenu,
     /// D-Bus services and what they last reported.
     pub services: crate::services::Services,
     pub services_state: crate::services::state::ServicesState,
     /// Notification pop-ups on the menubar card.
-    pub notify_popups: crate::oppmenu::popups::Popups,
-    /// The clipboard history, and the copy oppas holds as the clipboard.
+    pub notify_popups: crate::irinmenu::popups::Popups,
+    /// The clipboard history, and the copy irin holds as the clipboard.
     pub clipboard: crate::clipboard::Clipboard,
     pub art: crate::services::art::ArtCache,
     pub weather: crate::services::weather::Weather,
@@ -268,7 +268,7 @@ pub struct Oppas {
     /// reloads are skipped (once each, so going back to one by hand later still reloads).
     pub config_echo: Vec<u64>,
     /// What plugins asked for (and which plugin), carried out where `&mut State` is around.
-    pub pending_effects: Vec<(Option<usize>, crate::oppmenu::plugin::Effect)>,
+    pub pending_effects: Vec<(Option<usize>, crate::irinmenu::plugin::Effect)>,
     pub animations: Animations,
     pub xwayland_display: Option<String>,
     /// Keyboard focus change computed by `refresh_focus`, applied where `&mut State` is around.
@@ -293,7 +293,7 @@ pub struct Oppas {
     pub expanding: Option<crate::wm::expand::Expanding>,
     /// Special workspaces waiting for the window their `spawn_on_empty` command opens.
     pub pending_spawn_targets: Vec<(WorkspaceId, std::time::Instant)>,
-    /// Commands a special workspace starts with oppas (`[[special]] autostart`): their session
+    /// Commands a special workspace starts with irin (`[[special]] autostart`): their session
     /// (the spawned shell's pid), the special workspace and when; their windows open there.
     pub pending_autostart: Vec<(u32, String, std::time::Instant)>,
     pub ipc_subscribers: Vec<std::os::unix::net::UnixStream>,
@@ -311,7 +311,7 @@ impl State {
         config_path: PathBuf,
         mod_override: Option<ModKey>,
     ) -> State {
-        let mut oppas = Oppas::new(
+        let mut irin = Irin::new(
             &backend,
             display_handle,
             loop_handle,
@@ -321,40 +321,40 @@ impl State {
             config_path,
             mod_override,
         );
-        oppas.rearm_idle_timer();
-        oppas.rearm_night_timer();
-        oppas.request_theme();
-        oppas.services_state.weather = crate::services::weather::Weather::cached(&oppas.config.weather());
-        oppas.refresh_weather();
-        oppas.sync_externals();
-        State { backend, oppas }
+        irin.rearm_idle_timer();
+        irin.rearm_night_timer();
+        irin.request_theme();
+        irin.services_state.weather = crate::services::weather::Weather::cached(&irin.config.weather());
+        irin.refresh_weather();
+        irin.sync_externals();
+        State { backend, irin }
     }
 
     /// Runs after every event-loop dispatch: housekeeping, then at most one redraw per output.
     pub fn refresh_and_flush(&mut self) {
-        self.oppas.refresh();
-        if std::mem::take(&mut self.oppas.input_changed) {
-            self.backend.input_changed(&self.oppas.config);
+        self.irin.refresh();
+        if std::mem::take(&mut self.irin.input_changed) {
+            self.backend.input_changed(&self.irin.config);
         }
-        if let Some(ws) = self.oppas.drag_arrange.take() {
-            self.oppas.arrange_workspace(ws);
+        if let Some(ws) = self.irin.drag_arrange.take() {
+            self.irin.arrange_workspace(ws);
         }
         self.output_management_poll();
         self.apply_pending_focus();
         self.apply_pending_warp();
         // Input queued during this dispatch goes out now, not after the render.
-        let _ = self.oppas.display_handle.flush_clients();
+        let _ = self.irin.display_handle.flush_clients();
         self.redraw_queued_outputs();
         // Commits that waited on a FIFO barrier or their time, released by this pass.
         self.flush_blocker_clients();
-        if let Err(err) = self.oppas.display_handle.flush_clients() {
+        if let Err(err) = self.irin.display_handle.flush_clients() {
             warn!("error flushing clients: {err}");
         }
     }
 
     pub fn redraw_queued_outputs(&mut self) {
         let queued: Vec<Output> = self
-            .oppas
+            .irin
             .outputs
             .iter()
             .filter(|o| o.redraw.is_queued())
@@ -366,37 +366,37 @@ impl State {
     }
 
     fn redraw(&mut self, output: &Output) {
-        let Some(os) = self.oppas.output_state(output) else {
+        let Some(os) = self.irin.output_state(output) else {
             return;
         };
-        let now = self.oppas.clock.now().into();
+        let now = self.irin.clock.now().into();
         let target = os.frame_clock.next_presentation_time(now);
 
         // Commits timed for this frame go in first (also while the output is off, so their
         // clients go on).
-        self.oppas.release_commit_timers(output, target);
+        self.irin.release_commit_timers(output, target);
         self.flush_blocker_clients();
 
-        let lit = self.oppas.output_lit(output);
+        let lit = self.irin.output_lit(output);
         let mut result = RenderResult::Skipped;
         if lit && self.backend.is_active() {
-            self.oppas.animations.advance(target);
+            self.irin.animations.advance(target);
             // The island's size this frame: the rail follows it, its pinned boards go with it.
-            self.oppas.follow_island(output);
-            result = self.backend.render(&mut self.oppas, output, target);
+            self.irin.follow_island(output);
+            result = self.backend.render(&mut self.irin, output, target);
         }
 
         // Without real vblanks (nested, headless), a rendered frame counts as shown.
         let presents = !matches!(self.backend, Backend::Udev(_));
-        let oppas = &mut self.oppas;
+        let irin = &mut self.irin;
         let animating =
-            oppas.animations.is_running(output)
-                || oppas.menu_animating(output)
-                || oppas.placing_animating()
-                || oppas.rail_animating(output)
-                || oppas.overlay_animating(output);
-        let locked = !matches!(oppas.lock, LockState::Unlocked);
-        let Some(os) = oppas.output_state_mut(output) else {
+            irin.animations.is_running(output)
+                || irin.menu_animating(output)
+                || irin.placing_animating()
+                || irin.rail_animating(output)
+                || irin.overlay_animating(output);
+        let locked = !matches!(irin.lock, LockState::Unlocked);
+        let Some(os) = irin.output_state_mut(output) else {
             return;
         };
         os.animations_running = animating;
@@ -408,47 +408,47 @@ impl State {
         }
         if result != RenderResult::Submitted {
             // Keep frame callbacks paced at the refresh rate without submitting a frame.
-            oppas.queue_estimated_vblank_timer(output.clone(), target);
+            irin.queue_estimated_vblank_timer(output.clone(), target);
         }
         // Clients draw their next frame while this one waits for the vblank. Waiting for that
         // vblank instead would cost them the whole refresh whenever something else (the pointer,
         // another window, a timer) queued a redraw meanwhile. At most one per surface per refresh.
-        oppas.send_frame_callbacks(output);
-        oppas.schedule_commit_wakeup(output);
-        oppas.maybe_confirm_lock();
-        oppas.check_sleep_wait();
+        irin.send_frame_callbacks(output);
+        irin.schedule_commit_wakeup(output);
+        irin.maybe_confirm_lock();
+        irin.check_sleep_wait();
     }
 
     pub fn reload_config(&mut self) {
         // Our own settings writes coming back are already applied, each once; so is an older one
         // landing while a newer one is on its way (what's in memory is newer still).
-        if let Ok(text) = std::fs::read_to_string(&self.oppas.config_path) {
+        if let Ok(text) = std::fs::read_to_string(&self.irin.config_path) {
             let hash = crate::config::edit::text_hash(&text);
-            if let Some(index) = self.oppas.config_echo.iter().position(|h| *h == hash) {
-                self.oppas.config_echo.drain(..=index);
+            if let Some(index) = self.irin.config_echo.iter().position(|h| *h == hash) {
+                self.irin.config_echo.drain(..=index);
                 return;
             }
         }
-        match Config::load(&self.oppas.config_path, self.oppas.mod_override) {
+        match Config::load(&self.irin.config_path, self.irin.mod_override) {
             Ok(config) => {
                 info!("config reloaded");
-                // An action this build doesn't know (a config ahead of the running oppas)
+                // An action this build doesn't know (a config ahead of the running irin)
                 // leaves out just that bind.
                 if !config.compiled.problems.is_empty() {
-                    crate::spawn::notify("oppas: left out of the config", &config.compiled.problems.join("\n"));
+                    crate::spawn::notify("irin: left out of the config", &config.compiled.problems.join("\n"));
                 }
-                self.oppas.apply_config(config);
-                self.backend.config_changed(&mut self.oppas);
+                self.irin.apply_config(config);
+                self.backend.config_changed(&mut self.irin);
             }
             Err(err) => {
                 warn!("config not reloaded: {err:#}");
-                crate::spawn::notify("oppas: config error", &format!("{err:#}"));
+                crate::spawn::notify("irin: config error", &format!("{err:#}"));
             }
         }
     }
 }
 
-impl Oppas {
+impl Irin {
     #[allow(clippy::too_many_arguments)]
     fn new(
         backend: &Backend,
@@ -459,7 +459,7 @@ impl Oppas {
         config: Config,
         config_path: PathBuf,
         mod_override: Option<ModKey>,
-    ) -> Oppas {
+    ) -> Irin {
         let clock = Clock::new();
 
         let compositor_state = CompositorState::new::<State>(&dh);
@@ -528,7 +528,7 @@ impl Oppas {
         // Num Lock as configured, and the layouts for the island, once the loop runs.
         loop_handle.insert_idle(|state| {
             state.apply_numlock();
-            state.oppas.refresh_kb_layout();
+            state.irin.refresh_kb_layout();
         });
 
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
@@ -536,7 +536,7 @@ impl Oppas {
         let (theme_worker, cached_palette) = crate::theme::worker::ThemeWorker::new(&loop_handle, &config);
         let theme = crate::theme::Theme::new(cached_palette.unwrap_or_else(crate::theme::Palette::builtin), &config);
         let wallpapers = crate::render::wallpaper::Wallpapers::new(&loop_handle);
-        crate::oppmenu::start(&loop_handle);
+        crate::irinmenu::start(&loop_handle);
         let icons = crate::ui::icons::IconCache::new(&loop_handle);
         let locker = crate::ui::lock::Locker::new(&loop_handle);
         let media = crate::ui::media::Media::new(&loop_handle);
@@ -546,7 +546,7 @@ impl Oppas {
         let loop_handle_for_clipboard = loop_handle.clone();
         let notify = &config.notifications;
         // The saved notifications, so ids go on from theirs.
-        let history = crate::oppmenu::history::load();
+        let history = crate::irinmenu::history::load();
         let first_id = history.live.next_id;
         let services = crate::services::Services::start(
             &loop_handle,
@@ -555,7 +555,7 @@ impl Oppas {
             notify.enabled.then_some((notify.take_over, first_id)),
         );
 
-        let mut oppas = Oppas {
+        let mut irin = Irin {
             config,
             config_path,
             mod_override,
@@ -662,7 +662,7 @@ impl Oppas {
             locked_hint: None,
             wake_grace_until: None,
             sleep_wait: None,
-            oppmenu: crate::oppmenu::Oppmenu::new(),
+            irinmenu: crate::irinmenu::Irinmenu::new(),
             services,
             services_state: Default::default(),
             notify_popups: Default::default(),
@@ -687,9 +687,9 @@ impl Oppas {
             ipc_subscribers: Vec::new(),
             ipc_last_snapshot: None,
         };
-        oppas.restore_history(history);
-        oppas.restore_clipboard();
-        oppas
+        irin.restore_history(history);
+        irin.restore_clipboard();
+        irin
     }
 
     pub fn next_id(&mut self) -> u64 {
@@ -783,7 +783,7 @@ impl Oppas {
         let token = self
             .loop_handle
             .insert_source(Timer::from_duration(delay), move |_, _, state| {
-                state.oppas.on_estimated_vblank(&timer_output);
+                state.irin.on_estimated_vblank(&timer_output);
                 TimeoutAction::Drop
             })
             .expect("inserting a timer");
@@ -1138,7 +1138,7 @@ impl Oppas {
                 xkb.options.clone(),
             );
             self.loop_handle.insert_idle(move |state| {
-                let Some(keyboard) = state.oppas.seat.get_keyboard() else { return };
+                let Some(keyboard) = state.irin.seat.get_keyboard() else { return };
                 let config = XkbConfig {
                     rules: &xkb_owned.0,
                     model: &xkb_owned.1,
@@ -1146,7 +1146,7 @@ impl Oppas {
                     variant: &xkb_owned.3,
                     options: xkb_owned.4.clone(),
                 };
-                let (active, layouts) = state.oppas.kb_layout.clone();
+                let (active, layouts) = state.irin.kb_layout.clone();
                 if let Err(err) = keyboard.set_xkb_config(state, config) {
                     warn!("bad keyboard config: {err:?}");
                 }
@@ -1155,7 +1155,7 @@ impl Oppas {
                 if active > 0 && crate::input::xkb::configured_layouts(&xkb_owned.2) == layouts {
                     state.keyboard_layout(crate::config::action::LayoutCmd::Index(active as u32));
                 }
-                state.oppas.refresh_kb_layout();
+                state.irin.refresh_kb_layout();
             });
         }
         if self.config.general.cursor_theme != old.general.cursor_theme

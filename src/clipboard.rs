@@ -1,11 +1,11 @@
 //! The clipboard manager. Every copy is read whole (each type the app offers, through pipes in the
-//! event loop) and kept with the app it came from; oppas then holds the clipboard itself, so a
-//! copy outlives its app and every paste is a request to oppas, noted with the app pasting (the
-//! focused one, when a paste key was just pressed or oppas pasted).
+//! event loop) and kept with the app it came from; irin then holds the clipboard itself, so a
+//! copy outlives its app and every paste is a request to irin, noted with the app pasting (the
+//! focused one, when a paste key was just pressed or irin pasted).
 //!
 //! Copies marked secret (`x-kde-passwordManagerHint`, as KeePassXC marks them) and copies from apps
 //! in `[clipboard] ignore` are left alone: not kept, not held, so a password manager's own clearing
-//! keeps working. The history is kept in ~/.local/state/oppas/clipboard.json, pictures beside it.
+//! keeps working. The history is kept in ~/.local/state/irin/clipboard.json, pictures beside it.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -28,10 +28,10 @@ use smithay::wayland::selection::data_device::{
 
 use crate::clipview::{self, Kind, Shown};
 use crate::config::action::{ClipAction, ClipRef, PickCmd};
-use crate::oppmenu::menubar::{ClipView, PeekView};
-use crate::oppmenu::popups::{Height, surface};
+use crate::irinmenu::menubar::{ClipView, PeekView};
+use crate::irinmenu::popups::{Height, surface};
 use crate::services::state::age_label;
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 /// Text types, best first; a kept copy's text is offered in all of them.
 const TEXT: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
@@ -307,7 +307,7 @@ pub struct Thumb {
 
 /// Decodes a picture into a preview, and saves it as a PNG with `save`, off the event loop.
 fn picture_worker(tx: channel::Sender<Thumb>, id: u64, mime: String, data: Arc<[u8]>, save: bool) {
-    let spawned = std::thread::Builder::new().name("oppas-clip-picture".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("irin-clip-picture".into()).spawn(move || {
         crate::priority::background();
         let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(&*data)).with_guessed_format() else { return };
         let mut limits = image::Limits::default();
@@ -352,7 +352,7 @@ struct Reading {
 pub struct Clipboard {
     /// Newest first.
     pub history: Vec<Clip>,
-    /// The copy oppas holds as the clipboard now.
+    /// The copy irin holds as the clipboard now.
     pub current: Option<u64>,
     /// Pictures' previews, by copy.
     pub thumbs: HashMap<u64, cairo::ImageSurface>,
@@ -387,7 +387,7 @@ impl Clipboard {
         let (tx, rx) = channel::channel::<Thumb>();
         let inserted = loop_handle.insert_source(rx, |event, _, state| {
             if let channel::Event::Msg(thumb) = event {
-                state.oppas.clipboard_thumb(thumb);
+                state.irin.clipboard_thumb(thumb);
             }
         });
         if let Err(err) = &inserted {
@@ -397,7 +397,7 @@ impl Clipboard {
     }
 }
 
-impl Oppas {
+impl Irin {
     /// The focused window's app: its id, and its name from its desktop file.
     pub fn focused_app(&mut self) -> Option<(String, String)> {
         let app_id = self.focused_window().and_then(|id| self.window(id)).map(|w| w.app_id.clone()).filter(|a| !a.is_empty())?;
@@ -446,7 +446,7 @@ impl Oppas {
         let generation = self.clipboard.generation;
         // smithay puts the new selection in place only after telling us about it: it's read once
         // it is (unless another copy came meanwhile).
-        self.loop_handle.insert_idle(move |state| state.oppas.clipboard_read_all(generation, &mimes, source));
+        self.loop_handle.insert_idle(move |state| state.irin.clipboard_read_all(generation, &mimes, source));
     }
 
     fn clipboard_read_all(&mut self, generation: u64, mimes: &[String], source: Option<(String, String)>) {
@@ -465,7 +465,7 @@ impl Oppas {
         }
         self.clipboard.reading = Some(Reading { generation, source, reads, data: Vec::new() });
         let _ = self.loop_handle.insert_source(Timer::from_duration(READ_TIMEOUT), move |_, _, state| {
-            state.oppas.clipboard_read_timeout(generation);
+            state.irin.clipboard_read_timeout(generation);
             TimeoutAction::Drop
         });
     }
@@ -490,21 +490,21 @@ impl Oppas {
             loop {
                 match (&**read).read(&mut chunk) {
                     Ok(0) => {
-                        state.oppas.clipboard_read(generation, &mime, Some(std::mem::take(&mut data)));
+                        state.irin.clipboard_read(generation, &mime, Some(std::mem::take(&mut data)));
                         return Ok(PostAction::Remove);
                     }
                     Ok(n) => {
                         data.extend_from_slice(&chunk[..n]);
                         if data.len() > max {
                             tracing::debug!("clipboard: {mime} is over the size limit; not kept");
-                            state.oppas.clipboard_read(generation, &mime, None);
+                            state.irin.clipboard_read(generation, &mime, None);
                             return Ok(PostAction::Remove);
                         }
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(PostAction::Continue),
                     Err(_) => {
-                        state.oppas.clipboard_read(generation, &mime, None);
+                        state.irin.clipboard_read(generation, &mime, None);
                         return Ok(PostAction::Remove);
                     }
                 }
@@ -602,12 +602,12 @@ impl Oppas {
         self.clipboard_changed();
     }
 
-    /// A paste asked for the clipboard oppas holds. The data goes out on a thread (it can be
+    /// A paste asked for the clipboard irin holds. The data goes out on a thread (it can be
     /// big, and the app reads at its pace); the app is noted if a paste was just asked for.
     pub fn clipboard_send(&mut self, mime: &str, fd: OwnedFd, payload: &Arc<Payload>) {
         tracing::debug!("clipboard: copy {} read as {mime}", payload.id);
         let Some(data) = payload.get(mime).cloned() else { return };
-        let spawned = std::thread::Builder::new().name("oppas-paste".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("irin-paste".into()).spawn(move || {
             crate::priority::background();
             let _ = std::fs::File::from(fd).write_all(&data);
         });
@@ -631,7 +631,7 @@ impl Oppas {
         self.clipboard_changed();
     }
 
-    /// A paste key was pressed, or oppas pastes: the next read is that paste.
+    /// A paste key was pressed, or irin pastes: the next read is that paste.
     pub fn paste_asked(&mut self) {
         self.clipboard.paste_asked = Some(Instant::now());
     }
@@ -680,7 +680,7 @@ impl Oppas {
         if self.config.clipboard.persist && !self.clipboard.save_pending {
             self.clipboard.save_pending = true;
             let _ = self.loop_handle.insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, state| {
-                state.oppas.save_clipboard();
+                state.irin.save_clipboard();
                 TimeoutAction::Drop
             });
         }
@@ -733,7 +733,7 @@ impl Oppas {
         }
     }
 
-    /// The history for `oppas msg clipboard`: what each copy is, and where it came from and went.
+    /// The history for `irin msg clipboard`: what each copy is, and where it came from and went.
     pub fn clipboard_snapshot(&self) -> serde_json::Value {
         let list: Vec<serde_json::Value> = self
             .clipboard
@@ -841,7 +841,7 @@ impl Oppas {
             Some(name) => self.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == *name),
             None => self.popups_showing(),
         };
-        let hovered = output.as_ref().is_some_and(|o| self.oppmenu.hover.as_ref().is_some_and(|h| h.output == o.name()));
+        let hovered = output.as_ref().is_some_and(|o| self.irinmenu.hover.as_ref().is_some_and(|h| h.output == o.name()));
         if self.clipboard.hovered && !hovered && self.clipboard.visible {
             self.clipboard.shown_until = Some(now + HOVER_GRACE);
         }
@@ -904,7 +904,7 @@ impl Oppas {
                     return false;
                 }
                 self.close_launcher();
-                if self.oppmenu.panel.is_open() {
+                if self.irinmenu.panel.is_open() {
                     self.close_panel();
                 }
                 self.close_notify_pick();
@@ -968,8 +968,8 @@ impl Oppas {
         let Some(next) = next else { return };
         let after = next.saturating_duration_since(Instant::now()) + Duration::from_millis(10);
         let inserted = self.loop_handle.insert_source(Timer::from_duration(after), |_, _, state| {
-            state.oppas.clipboard.timer = None;
-            state.oppas.refresh_menu();
+            state.irin.clipboard.timer = None;
+            state.irin.refresh_menu();
             TimeoutAction::Drop
         });
         if let Ok(token) = inserted {

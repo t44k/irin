@@ -1,7 +1,7 @@
 //! Headless backend: renders offscreen on the GPU's render node. For automated testing; look
-//! at it with `grim` (ext-image-copy-capture) and drive it with `oppas msg`.
+//! at it with `grim` (ext-image-copy-capture) and drive it with `irin msg`.
 //!
-//! `OPPAS_HEADLESS_SIZE=WxH` (physical, default 2880x1800) and `OPPAS_HEADLESS_SCALE`
+//! `IRIN_HEADLESS_SIZE=WxH` (physical, default 2880x1800) and `IRIN_HEADLESS_SCALE`
 //! (default 1.666667) shape the virtual output.
 
 use std::fs::OpenOptions;
@@ -23,7 +23,7 @@ use smithay::wayland::presentation::Refresh;
 use tracing::{info, warn};
 
 use super::RenderResult;
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 const REFRESH_MHZ: i32 = 60_000;
 
@@ -40,7 +40,7 @@ pub struct HeadlessBackend {
 
 impl HeadlessBackend {
     pub fn new() -> anyhow::Result<HeadlessBackend> {
-        let path = std::env::var("OPPAS_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
+        let path = std::env::var("IRIN_RENDER_NODE").unwrap_or_else(|_| "/dev/dri/renderD128".into());
         let file = OpenOptions::new().read(true).write(true).open(&path)?;
         let node = DrmNode::from_file(&file)?;
         let fd = DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(file)));
@@ -50,14 +50,14 @@ impl HeadlessBackend {
         let context = EGLContext::new(&display)?;
         let mut renderer = unsafe { GlesRenderer::new(context)? };
 
-        let size = std::env::var("OPPAS_HEADLESS_SIZE")
+        let size = std::env::var("IRIN_HEADLESS_SIZE")
             .ok()
             .and_then(|s| {
                 let (w, h) = s.split_once('x')?;
                 Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?))
             })
             .unwrap_or((2880, 1800));
-        let scale = std::env::var("OPPAS_HEADLESS_SCALE")
+        let scale = std::env::var("IRIN_HEADLESS_SCALE")
             .ok()
             .and_then(|s| s.parse::<f64>().ok())
             .unwrap_or(1.666667);
@@ -66,7 +66,7 @@ impl HeadlessBackend {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "oppas".into(),
+                make: "irin".into(),
                 model: "headless".into(),
                 serial_number: "0".into(),
             },
@@ -89,7 +89,7 @@ impl HeadlessBackend {
         &mut self.renderer
     }
 
-    pub fn render(&mut self, lb: &mut Oppas, output: &Output, target_time: Duration) -> RenderResult {
+    pub fn render(&mut self, lb: &mut Irin, output: &Output, target_time: Duration) -> RenderResult {
         if output != &self.output {
             return RenderResult::Skipped;
         }
@@ -133,7 +133,7 @@ pub fn finish_init(state: &mut State) -> anyhow::Result<()> {
     };
     let output = backend.output.clone();
     let node = backend.node;
-    let lb = &mut state.oppas;
+    let lb = &mut state.irin;
     let _global = output.create_global::<State>(&lb.display_handle);
     let renderer = &mut backend.renderer;
     lb.shm_state.update_formats(renderer.shm_formats());

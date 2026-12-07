@@ -20,7 +20,7 @@ use super::switcher::Switcher;
 use crate::config::action::{KeysCmd, OverviewCmd, ShareCmd, SwitcherCmd};
 use crate::config::keys::Mods;
 use crate::render::thumbnail::Thumbnail;
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 /// Nothing shows for this long after opening: a quick Alt+Tab switches without a flash.
 pub const DELAY: Duration = Duration::from_millis(100);
@@ -90,7 +90,7 @@ pub enum OverlayKind {
     /// Every bind, sorted into sections: it stays until Escape, Mod+/ again or a click; any
     /// other bind closes it and runs.
     Keys { sections: Vec<crate::config::keysheet::Section> },
-    /// "Quit oppas?": Y or Enter quits, N or Escape stays; `hover` is the button under the
+    /// "Quit irin?": Y or Enter quits, N or Escape stays; `hover` is the button under the
     /// pointer (true: Quit).
     Quit { hover: Option<bool> },
 }
@@ -141,7 +141,7 @@ impl Overlay {
     }
 }
 
-impl Oppas {
+impl Irin {
     /// The open overlay (not one fading out after closing).
     pub fn overlay_active(&self) -> Option<&Overlay> {
         self.overlay.as_ref().filter(|o| o.closing.is_none())
@@ -176,7 +176,7 @@ impl Oppas {
         // It shows after a moment, if it's still open then.
         let target = output.clone();
         let _ = self.loop_handle.insert_source(Timer::from_duration(DELAY), move |_, _, state| {
-            state.oppas.queue_redraw(&target);
+            state.irin.queue_redraw(&target);
             TimeoutAction::Drop
         });
         // No app has the keyboard while it's open.
@@ -341,7 +341,7 @@ impl Oppas {
         self.open_overlay(OverlayKind::Overview { overview, col, rows });
     }
 
-    /// Opens the share picker (for `oppas share-pick`) on the active output: every screen and
+    /// Opens the share picker (for `irin share-pick`) on the active output: every screen and
     /// every window, the screen it's on picked. It shows at once and stays until a choice or
     /// Escape (no modifiers hold it).
     pub fn open_share_picker(&mut self) -> bool {
@@ -405,7 +405,7 @@ impl Oppas {
         }
     }
 
-    /// `quit`: asks first ("Quit oppas?"), quits on a yes (`now`: at once), or stays.
+    /// `quit`: asks first ("Quit irin?"), quits on a yes (`now`: at once), or stays.
     pub fn quit_cmd(&mut self, cmd: crate::config::action::QuitCmd) {
         use crate::config::action::QuitCmd;
         let asking = matches!(self.overlay_active().map(|o| &o.kind), Some(OverlayKind::Quit { .. }));
@@ -485,7 +485,7 @@ impl Oppas {
         self.queue_redraw(&output);
     }
 
-    /// Answers a waiting `oppas share-pick` with the choice made (none if it was cancelled).
+    /// Answers a waiting `irin share-pick` with the choice made (none if it was cancelled).
     pub fn finish_share_pick(&mut self) {
         use std::io::Write;
         let Some(pending) = self.share_pick.take() else { return };
@@ -531,7 +531,7 @@ impl Oppas {
         listed.then(|| overlay.output.clone())
     }
 
-    /// What `oppas msg overlay` reports: what's open, what it shows and what's picked.
+    /// What `irin msg overlay` reports: what's open, what it shows and what's picked.
     pub fn overlay_snapshot(&self) -> serde_json::Value {
         use serde_json::json;
         let Some(overlay) = self.overlay_active() else { return serde_json::Value::Null };
@@ -615,7 +615,7 @@ impl Oppas {
             self.queue_redraw(&output);
         }
         // The share picker is gone (chosen, cancelled, or another overlay took its place):
-        // its `oppas share-pick` gets the answer.
+        // its `irin share-pick` gets the answer.
         if self.share_pick.is_some() && !matches!(self.overlay.as_ref().map(|o| &o.kind), Some(OverlayKind::Share { .. })) {
             self.finish_share_pick();
         }
@@ -626,30 +626,30 @@ impl State {
     /// `switcher …` and `overview …` from a bind or IPC: an app's popup menu (and its grab on
     /// the keyboard and the pointer) goes away as the overlay opens, so the keyboard can leave
     /// the app.
-    pub fn overlay_action(&mut self, action: impl FnOnce(&mut Oppas)) {
-        let was_open = self.oppas.overlay_open();
-        action(&mut self.oppas);
-        if was_open || !self.oppas.overlay_open() {
+    pub fn overlay_action(&mut self, action: impl FnOnce(&mut Irin)) {
+        let was_open = self.irin.overlay_open();
+        action(&mut self.irin);
+        if was_open || !self.irin.overlay_open() {
             return;
         }
         if let Some(surface) =
-            self.oppas.focused_window().and_then(|id| self.oppas.window(id)).and_then(|w| w.window.wl_surface().map(|s| s.into_owned()))
+            self.irin.focused_window().and_then(|id| self.irin.window(id)).and_then(|w| w.window.wl_surface().map(|s| s.into_owned()))
         {
             let popups: Vec<_> = PopupManager::popups_for_surface(&surface).map(|(popup, _)| popup).collect();
             for popup in popups {
                 let _ = PopupManager::dismiss_popup(&surface, &popup);
             }
         }
-        if let Some(keyboard) = self.oppas.seat.get_keyboard()
+        if let Some(keyboard) = self.irin.seat.get_keyboard()
             && keyboard.is_grabbed()
         {
             keyboard.unset_grab(self);
         }
-        if let Some(pointer) = self.oppas.seat.get_pointer()
+        if let Some(pointer) = self.irin.seat.get_pointer()
             && pointer.is_grabbed()
         {
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::now());
         }
-        self.oppas.refresh_focus();
+        self.irin.refresh_focus();
     }
 }

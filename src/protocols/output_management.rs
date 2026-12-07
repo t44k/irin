@@ -1,6 +1,6 @@
 //! wlr-output-management-unstable-v1: display settings (noctalia, wlr-randr, kanshi).
 //!
-//! Heads mirror oppas's outputs. Applied configurations change the running session only; the
+//! Heads mirror irin's outputs. Applied configurations change the running session only; the
 //! TOML config is applied again on reload.
 
 use std::collections::HashMap;
@@ -140,7 +140,7 @@ impl GlobalDispatch2<ZwlrOutputManagerV1, State> for ManagerGlobal {
         data_init: &mut DataInit<'_, State>,
     ) {
         let manager = data_init.init(resource, ManagerData);
-        state.oppas.output_management_state.instances.push(ManagerInstance { manager, heads: HashMap::new() });
+        state.irin.output_management_state.instances.push(ManagerInstance { manager, heads: HashMap::new() });
         state.output_management_refresh(true);
     }
 }
@@ -164,14 +164,14 @@ impl Dispatch2<ZwlrOutputManagerV1, State> for ManagerData {
             }
             zwlr_output_manager_v1::Request::Stop => {
                 resource.finished();
-                state.oppas.output_management_state.instances.retain(|i| &i.manager != resource);
+                state.irin.output_management_state.instances.retain(|i| &i.manager != resource);
             }
             _ => (),
         }
     }
 
     fn destroyed(&self, state: &mut State, _client: ClientId, resource: &ZwlrOutputManagerV1) {
-        state.oppas.output_management_state.instances.retain(|i| &i.manager != resource);
+        state.irin.output_management_state.instances.retain(|i| &i.manager != resource);
     }
 }
 
@@ -237,7 +237,7 @@ impl Dispatch2<ZwlrOutputConfigurationV1, State> for ConfigurationData {
                     }
                     *used = true;
                 }
-                if self.serial != state.oppas.output_management_state.serial {
+                if self.serial != state.irin.output_management_state.serial {
                     resource.cancelled();
                     return;
                 }
@@ -294,7 +294,7 @@ impl Dispatch2<ZwlrOutputConfigurationHeadV1, State> for ConfigurationHeadData {
 
 impl State {
     fn head_infos(&self) -> Vec<HeadInfo> {
-        self.oppas
+        self.irin
             .outputs
             .iter()
             .map(|os| {
@@ -322,7 +322,7 @@ impl State {
     /// Sends output changes to display-settings clients (with `force`, even when nothing changed).
     /// The event loop's look for changes, at most every `POLL`: outputs change rarely.
     pub fn output_management_poll(&mut self) {
-        let state = &mut self.oppas.output_management_state;
+        let state = &mut self.irin.output_management_state;
         if state.instances.is_empty() || state.checked.is_some_and(|t| t.elapsed() < POLL) {
             return;
         }
@@ -331,16 +331,16 @@ impl State {
     }
 
     pub fn output_management_refresh(&mut self, force: bool) {
-        if self.oppas.output_management_state.instances.is_empty() {
+        if self.irin.output_management_state.instances.is_empty() {
             return;
         }
         let infos = self.head_infos();
-        let changed = infos != self.oppas.output_management_state.last;
+        let changed = infos != self.irin.output_management_state.last;
         if !changed && !force {
             return;
         }
-        let dh = self.oppas.display_handle.clone();
-        let state = &mut self.oppas.output_management_state;
+        let dh = self.irin.display_handle.clone();
+        let state = &mut self.irin.output_management_state;
         if changed {
             state.serial = state.serial.wrapping_add(1);
         }
@@ -447,7 +447,7 @@ impl State {
     fn apply_output_configuration(&mut self, heads: &[HeadConfig], apply: bool) -> anyhow::Result<()> {
         for head in heads {
             let output = self
-                .oppas
+                .irin
                 .outputs
                 .iter()
                 .find(|o| o.output.name() == head.name)
@@ -481,10 +481,10 @@ impl State {
             }
             output.change_current_state(None, head.transform, head.scale.map(Scale::Fractional), head.position);
             info!("{}: applied display settings", head.name);
-            self.oppas.output_changed(&output);
+            self.irin.output_changed(&output);
         }
         if apply {
-            self.oppas.arrange_all();
+            self.irin.arrange_all();
             self.output_management_refresh(false);
         }
         Ok(())

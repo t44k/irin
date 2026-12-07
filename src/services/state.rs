@@ -68,7 +68,7 @@ pub struct ProfilesState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LogindState {
-    /// Whether oppas may act on the machine (a real session, not a nested one).
+    /// Whether irin may act on the machine (a real session, not a nested one).
     pub allowed: bool,
     pub can_suspend: bool,
     pub can_reboot: bool,
@@ -411,7 +411,7 @@ pub enum ReadHow {
     Replaced,
     /// Too many were waiting under the bell.
     Overflow,
-    /// From the history file of an older oppas.
+    /// From the history file of an older irin.
     Migrated,
 }
 
@@ -566,12 +566,12 @@ pub struct Notification {
     /// The sound the app asks for: a file, or a name in the sound theme.
     pub sound_file: Option<String>,
     pub sound_name: Option<String>,
-    /// Silent, whatever oppas would play.
+    /// Silent, whatever irin would play.
     pub suppress_sound: bool,
     /// For an answer typed in place (the "inline-reply" action): the field's hint and button.
     pub reply_placeholder: Option<String>,
     pub reply_submit: Option<String>,
-    /// How oppas delivers it (decided when it came).
+    /// How irin delivers it (decided when it came).
     pub mode: NotifyMode,
     /// The external plugin that sent it (not over D-Bus).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -682,7 +682,7 @@ pub fn app_key_of(desktop_entry: Option<&str>, app_name: &str) -> String {
     entry.unwrap_or(app_name.trim()).to_lowercase()
 }
 
-/// Who shows notifications: oppas, or another program holding the bus name.
+/// Who shows notifications: irin, or another program holding the bus name.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NotifyOwner {

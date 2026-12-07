@@ -9,7 +9,7 @@ mod handlers;
 mod input;
 mod ipc;
 mod layout;
-mod oppmenu;
+mod irinmenu;
 mod night;
 mod paths;
 mod power;
@@ -43,18 +43,18 @@ use crate::config::keys::ModKey;
 use crate::state::State;
 
 const USAGE: &str = "\
-oppas: a Wayland compositor built around a Stage Manager-style layout
+irin: a Wayland compositor built around a Stage Manager-style layout
 
 usage:
-  oppas [--backend udev|winit|headless] [--config PATH] [--autostart|--no-autostart]
+  irin [--backend udev|winit|headless] [--config PATH] [--autostart|--no-autostart]
           [--no-export-env]
-  oppas msg [--json] <action>|version|windows|workspaces|outputs|focused|pointer|theme|panel|widgets|services
-  oppas validate [PATH]
-  oppas share-pick    pick a screen or window to share (xdg-desktop-portal-wlr's chooser_cmd)
+  irin msg [--json] <action>|version|windows|workspaces|outputs|focused|pointer|theme|panel|widgets|services
+  irin validate [PATH]
+  irin share-pick    pick a screen or window to share (xdg-desktop-portal-wlr's chooser_cmd)
 
 The backend defaults to winit (nested, Mod = Alt) inside another Wayland or X11 session and to
 udev (DRM/KMS) on a TTY. Nested sessions skip `autostart` unless --autostart is given.
---no-export-env keeps the systemd/D-Bus environment untouched (for trying oppas on another
+--no-export-env keeps the systemd/D-Bus environment untouched (for trying irin on another
 TTY while a different session keeps running).
 ";
 
@@ -69,13 +69,13 @@ fn main() {
             Ok(())
         }
         Some("-V" | "--version") => {
-            println!("oppas {}", env!("CARGO_PKG_VERSION"));
+            println!("irin {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => run(&args),
     };
     if let Err(err) = result {
-        eprintln!("oppas: {err:#}");
+        eprintln!("irin: {err:#}");
         std::process::exit(1);
     }
 }
@@ -83,7 +83,7 @@ fn main() {
 fn validate(path: Option<&String>) -> anyhow::Result<()> {
     let path = path.map(PathBuf::from).unwrap_or_else(config::default_path);
     let config = Config::load(&path, None)?;
-    // oppas runs with these left out; here they're errors.
+    // irin runs with these left out; here they're errors.
     if !config.compiled.problems.is_empty() {
         anyhow::bail!("{}:\n  {}", path.display(), config.compiled.problems.join("\n  "));
     }
@@ -123,7 +123,7 @@ fn parse_options(args: &[String]) -> anyhow::Result<Options> {
 
 fn init_logging() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_env("OPPAS_LOG")
+    let filter = EnvFilter::try_from_env("IRIN_LOG")
         .or_else(|_| EnvFilter::try_from_default_env())
         .unwrap_or_else(|_| EnvFilter::new("info"));
     use std::io::IsTerminal;
@@ -152,13 +152,13 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let config = match Config::load(&config_path, mod_override) {
         Ok(config) => {
             if !config.compiled.problems.is_empty() {
-                spawn::notify("oppas: left out of the config", &config.compiled.problems.join("\n"));
+                spawn::notify("irin: left out of the config", &config.compiled.problems.join("\n"));
             }
             config
         }
         Err(err) => {
             warn!("{err:#}; using the built-in default config");
-            spawn::notify("oppas: config error", &format!("{err:#}"));
+            spawn::notify("irin: config error", &format!("{err:#}"));
             Config::parse(config::DEFAULT_CONFIG, mod_override).expect("default config is valid")
         }
     };
@@ -176,7 +176,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
     let socket_name = socket.socket_name().to_os_string();
     event_loop
         .handle()
-        .insert_source(socket, |stream, _, state| state.oppas.insert_client(stream))
+        .insert_source(socket, |stream, _, state| state.irin.insert_client(stream))
         .map_err(|err| anyhow::anyhow!("inserting the socket source: {err}"))?;
     event_loop
         .handle()
@@ -188,7 +188,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
             Ok(PostAction::Continue)
         })
         .map_err(|err| anyhow::anyhow!("inserting the display source: {err}"))?;
-    info!(socket = %socket_name.to_string_lossy(), nested, "starting oppas {}", env!("CARGO_PKG_VERSION"));
+    info!(socket = %socket_name.to_string_lossy(), nested, "starting irin {}", env!("CARGO_PKG_VERSION"));
 
     let mut state = if headless {
         let backend = backend::headless::HeadlessBackend::new()?;
@@ -227,8 +227,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         state.on_lid(true);
     }
 
-    let animations = state.oppas.config.animations.clone();
-    state.oppas.animations.configure(&animations);
+    let animations = state.irin.config.animations.clone();
+    state.irin.animations.configure(&animations);
 
     let ipc_path = match ipc::start(&mut state) {
         Ok(path) => Some(path),
@@ -245,19 +245,19 @@ fn run(args: &[String]) -> anyhow::Result<()> {
         export_session_env(&state);
     }
     if !headless {
-        xwayland::start(&mut state.oppas);
+        xwayland::start(&mut state.irin);
     }
     let autostart = options.autostart.unwrap_or(!nested);
     if autostart {
-        for cmd in state.oppas.config.autostart.clone() {
-            spawn::spawn_shell(&state.oppas, &cmd);
+        for cmd in state.irin.config.autostart.clone() {
+            spawn::spawn_shell(&state.irin, &cmd);
         }
         // Started into a special workspace (the scratchboard), without showing it.
         let now = std::time::Instant::now();
-        for special in state.oppas.config.special.clone() {
+        for special in state.irin.config.special.clone() {
             for cmd in &special.autostart {
-                if let Some(session) = spawn::spawn_shell(&state.oppas, cmd) {
-                    state.oppas.pending_autostart.push((session, special.name.clone(), now));
+                if let Some(session) = spawn::spawn_shell(&state.irin, cmd) {
+                    state.irin.pending_autostart.push((session, special.name.clone(), now));
                 }
             }
         }
@@ -265,8 +265,8 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 
     event_loop.run(None, &mut state, |state| state.refresh_and_flush())?;
     // Whatever the reason for leaving, the notification and clipboard histories get written.
-    state.oppas.save_history();
-    state.oppas.save_clipboard();
+    state.irin.save_history();
+    state.irin.save_clipboard();
 
     if let Some(path) = ipc_path {
         let _ = std::fs::remove_file(path);
@@ -281,16 +281,16 @@ fn run(args: &[String]) -> anyhow::Result<()> {
 /// talk to its display, so screen sharing would go nowhere. Ones not running start on demand.
 fn export_session_env(state: &State) {
     let mut args = vec!["-c".to_string(), PORTAL_RESTART.to_string(), "sh".to_string(), "--systemd".to_string()];
-    for (key, value) in spawn::session_env(&state.oppas) {
+    for (key, value) in spawn::session_env(&state.irin) {
         if matches!(
             key.as_str(),
-            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_TYPE" | "XDG_SESSION_DESKTOP" | "DISPLAY" | "OPPAS_SOCKET"
+            "WAYLAND_DISPLAY" | "XDG_CURRENT_DESKTOP" | "XDG_SESSION_TYPE" | "XDG_SESSION_DESKTOP" | "DISPLAY" | "IRIN_SOCKET"
         ) {
             args.push(format!("{key}={value}"));
         }
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    spawn::spawn(&state.oppas, "sh", &args);
+    spawn::spawn(&state.irin, "sh", &args);
 }
 
 /// The environment goes to D-Bus and systemd first, then the portals that were running restart
@@ -301,7 +301,7 @@ const PORTAL_RESTART: &str = "dbus-update-activation-environment \"$@\" && \
 /// Reloads the config shortly after it changes on disk (editors save in several steps).
 fn watch_config(state: &mut State) -> anyhow::Result<()> {
     use inotify::{Inotify, WatchMask};
-    let path = state.oppas.config_path.clone();
+    let path = state.irin.config_path.clone();
     let dir = path.parent().context("config path has no directory")?.to_path_buf();
     let file_name = path.file_name().context("config path has no file name")?.to_os_string();
     let inotify = Inotify::init()?;
@@ -312,7 +312,7 @@ fn watch_config(state: &mut State) -> anyhow::Result<()> {
 
     let pending = std::rc::Rc::new(std::cell::Cell::new(false));
     state
-        .oppas
+        .irin
         .loop_handle
         .clone()
         .insert_source(Generic::new(inotify, Interest::READ, Mode::Level), move |_, inotify, state| {
@@ -333,7 +333,7 @@ fn watch_config(state: &mut State) -> anyhow::Result<()> {
             if relevant && !pending.get() {
                 pending.set(true);
                 let pending = pending.clone();
-                let _ = state.oppas.loop_handle.insert_source(
+                let _ = state.irin.loop_handle.insert_source(
                     Timer::from_duration(Duration::from_millis(150)),
                     move |_, _, state| {
                         pending.set(false);

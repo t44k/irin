@@ -1,5 +1,5 @@
 //! A small declarative UI: plugins describe a page or a card as a tree of [`Node`]s, which is
-//! laid out ([`layout`]), drawn with cairo ([`draw`]) and hit-tested ([`hit`]) by oppas.
+//! laid out ([`layout`]), drawn with cairo ([`draw`]) and hit-tested ([`hit`]) by irin.
 //!
 //! The tree is plain data (serde, tagged by `"type"`), so external plugins send the same JSON
 //! the built-in ones build in Rust. Its vocabulary follows noctalia's `ui.*` functions. Colors
@@ -19,8 +19,8 @@ use crate::secret::Secret;
 
 /// An `f32` that can be hashed (by its bits) so whole trees can be compared and keyed.
 
-/// The image source of the oppas logo (drawn in the theme's accent).
-pub const LOGO_IMAGE: &str = "oppas:logo";
+/// The image source of the irin logo (drawn in the theme's accent).
+pub const LOGO_IMAGE: &str = "irin:logo";
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Num(pub f32);
@@ -164,7 +164,7 @@ pub enum Node {
         color: Option<String>,
     },
     /// `icon:<name>` (icon theme), `file:<path>` or `url:<https…>`.
-    /// `src`: `file:<path>`, `icon:<name>`, `url:<url>`, or the oppas logo (`oppas:logo`).
+    /// `src`: `file:<path>`, `icon:<name>`, `url:<url>`, or the irin logo (`irin:logo`).
     Image {
         src: String,
         size: Num,

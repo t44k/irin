@@ -1,11 +1,11 @@
-//! The oppas logo, drawn in a theme colour: `resources/logo/oppas-mark.png` is its shape, white
-//! over transparency (`scripts/logo-assets.py` makes it from the light logo).
+//! The irin logo, drawn in a theme colour: `resources/logo/irin-mark.png` is its shape, white
+//! over transparency (`scripts/irin-logo.py` draws it).
 
 use std::cell::OnceCell;
 
 use crate::config::Color;
 
-const MARK: &[u8] = include_bytes!("../../resources/logo/oppas-mark.png");
+const MARK: &[u8] = include_bytes!("../../resources/logo/irin-mark.png");
 
 thread_local! {
     /// The shape as an alpha-only surface, decoded once (cairo surfaces stay on their thread).

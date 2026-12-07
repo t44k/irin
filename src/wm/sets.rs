@@ -6,7 +6,7 @@ use crate::config::action::{Direction, GroupCmd, PlaceCmd, SetTarget, StageCmd};
 use crate::layout::pin;
 use crate::layout::set::Tile;
 use crate::layout::tiling::{Placement, Reach, Rect, edge_tile, neighbor, new_tiling};
-use crate::state::Oppas;
+use crate::state::Irin;
 
 /// The pin order of the pinned board before (`up`) or after the one with `order`, among
 /// `orders` (in any order).
@@ -17,7 +17,7 @@ fn pinned_neighbour(orders: &[u64], order: u64, up: bool) -> Option<u64> {
     if up { i.checked_sub(1).map(|j| sorted[j]) } else { sorted.get(i + 1).copied() }
 }
 
-impl Oppas {
+impl Irin {
     /// The workspace keyboard actions apply to.
     fn action_workspace(&self) -> Option<WorkspaceId> {
         let output = self.active_output()?;

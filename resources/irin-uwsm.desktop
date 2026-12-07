@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=irin (uwsm-managed)
+Comment=A Wayland compositor built around a Stage Manager-style layout
+Exec=uwsm start -e -D irin irin
+TryExec=uwsm
+Icon=irin
+DesktopNames=irin
+Type=Application

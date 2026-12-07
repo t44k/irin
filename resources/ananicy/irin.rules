@@ -1,0 +1,3 @@
+# irin, a Wayland compositor: treated as ananicy-cpp's own rules treat niri, sway and
+# cosmic-comp (nice -12). Install into /etc/ananicy.d/ and restart ananicy-cpp.
+{ "name": "irin", "type": "LowLatency_RT" }

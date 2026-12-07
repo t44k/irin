@@ -1,5 +1,5 @@
 //! Generates palettes off the event loop (decoding a wallpaper takes a while) and caches the
-//! last one, so oppas starts with its colors instead of flashing the built-in ones.
+//! last one, so irin starts with its colors instead of flashing the built-in ones.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,7 +9,7 @@ use smithay::reexports::calloop::{LoopHandle, channel};
 
 use super::{Palette, Role, SchemeKind, ThemeMode, ThemeSource, extract, system};
 use crate::config::{Color, Config};
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 /// Bump when generation changes, so old caches aren't reused.
 const ALGORITHM: u32 = 1;
@@ -107,11 +107,11 @@ impl ThemeWorker {
         let (results, receiver) = channel::channel::<Generated>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(generated) = event {
-                state.oppas.theme_generated(generated.key, generated.palette);
+                state.irin.theme_generated(generated.key, generated.palette);
             }
         });
         let (requests, queue) = mpsc::channel::<Request>();
-        let spawned = std::thread::Builder::new().name("oppas-theme".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("irin-theme".into()).spawn(move || {
             crate::priority::background();
             while let Ok(mut request) = queue.recv() {
                 // Only the newest request matters.
@@ -144,7 +144,7 @@ impl ThemeWorker {
     }
 }
 
-impl Oppas {
+impl Irin {
     /// Asks for the palette the config wants, unless that one is already in use.
     pub fn request_theme(&mut self) {
         match Request::from_config(&self.config) {

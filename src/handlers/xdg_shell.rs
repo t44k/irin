@@ -19,17 +19,17 @@ use crate::wm::{Unmapped, output_geometry};
 
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
-        &mut self.oppas.xdg_shell_state
+        &mut self.irin.xdg_shell_state
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // The initial configure goes out on the first commit, once the app id is known.
         let window = Window::new_wayland_window(surface);
-        self.oppas.unmapped.push(Unmapped { window, target: None });
+        self.irin.unmapped.push(Unmapped { window, target: None });
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         lb.unmapped.retain(|u| u.window.toplevel() != Some(&surface));
         if let Some(id) = lb.window_for_surface(surface.wl_surface()) {
             lb.unmap_window(id);
@@ -38,7 +38,7 @@ impl XdgShellHandler for State {
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
         self.unconstrain_popup(&surface);
-        if let Err(err) = self.oppas.popups.track_popup(PopupKind::from(surface)) {
+        if let Err(err) = self.irin.popups.track_popup(PopupKind::from(surface)) {
             tracing::warn!("failed to track popup: {err}");
         }
     }
@@ -54,7 +54,7 @@ impl XdgShellHandler for State {
 
     fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
         let Some(seat) = Seat::<State>::from_resource(&seat) else { return };
-        let Some(id) = self.oppas.window_for_surface(surface.wl_surface()) else { return };
+        let Some(id) = self.irin.window_for_surface(surface.wl_surface()) else { return };
         grabs::start_move(self, &seat, id, serial);
     }
 
@@ -66,7 +66,7 @@ impl XdgShellHandler for State {
         edges: xdg_toplevel::ResizeEdge,
     ) {
         let Some(seat) = Seat::<State>::from_resource(&seat) else { return };
-        let Some(id) = self.oppas.window_for_surface(surface.wl_surface()) else { return };
+        let Some(id) = self.irin.window_for_surface(surface.wl_surface()) else { return };
         grabs::start_resize(self, &seat, id, serial, edges.into());
     }
 
@@ -74,7 +74,7 @@ impl XdgShellHandler for State {
         let Some(seat) = Seat::<State>::from_resource(&seat) else { return };
         let kind = PopupKind::Xdg(surface);
         let Ok(root) = find_popup_root_surface(&kind) else { return };
-        let Ok(mut grab) = self.oppas.popups.grab_popup(root, kind, &seat, serial) else {
+        let Ok(mut grab) = self.irin.popups.grab_popup(root, kind, &seat, serial) else {
             return;
         };
         if let Some(keyboard) = seat.get_keyboard() {
@@ -100,7 +100,7 @@ impl XdgShellHandler for State {
     }
 
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         match lb.window_for_surface(surface.wl_surface()) {
             Some(id) => lb.set_fullscreen(id, true),
             None => {
@@ -118,14 +118,14 @@ impl XdgShellHandler for State {
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         if let Some(id) = lb.window_for_surface(surface.wl_surface()) {
             lb.set_fullscreen(id, false);
         }
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         match lb.window_for_surface(surface.wl_surface()) {
             Some(id) if lb.config.general.allow_client_maximize => lb.set_maximized(id, true),
             // The request must be answered with a configure even when it changes nothing.
@@ -137,7 +137,7 @@ impl XdgShellHandler for State {
     }
 
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         match lb.window_for_surface(surface.wl_surface()) {
             Some(id) if lb.window(id).is_some_and(|w| w.maximized) => lb.set_maximized(id, false),
             _ if surface.is_initial_configure_sent() => {
@@ -158,7 +158,7 @@ impl XdgShellHandler for State {
 
 impl State {
     fn ids_changed(&mut self, surface: &ToplevelSurface) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         let Some(id) = lb.window_for_surface(surface.wl_surface()) else { return };
         let (app_id, title) = {
             let mapped = lb.window(id).unwrap();
@@ -174,7 +174,7 @@ impl State {
 
     /// Keeps popups on screen: the target area is the output their root is shown on.
     fn unconstrain_popup(&self, popup: &PopupSurface) {
-        let lb = &self.oppas;
+        let lb = &self.irin;
         let kind = PopupKind::Xdg(popup.clone());
         let Ok(root) = find_popup_root_surface(&kind) else { return };
 

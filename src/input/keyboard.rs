@@ -10,8 +10,8 @@ use super::KeyRepeat;
 use crate::config::Action;
 use crate::config::action::{ClipAction, NotifyAction, NotifyPickCmd, PickCmd, Shortcut};
 use crate::config::keys::Mods;
-use crate::oppmenu::panel::{MenuCmd, PanelKey};
-use crate::state::{Oppas, State};
+use crate::irinmenu::panel::{MenuCmd, PanelKey};
+use crate::state::{Irin, State};
 use crate::ui::launcher::{LauncherCmd, LauncherKey};
 
 pub enum KeyAction {
@@ -30,35 +30,35 @@ impl State {
     pub fn handle_key(&mut self, keycode: Keycode, key_state: KeyState, time: InputTime) {
         self.restore_physical_keymap();
 
-        if self.oppas.key_repeat.as_ref().is_some_and(|r| key_state == KeyState::Released && r.keycode == keycode)
+        if self.irin.key_repeat.as_ref().is_some_and(|r| key_state == KeyState::Released && r.keycode == keycode)
             || key_state == KeyState::Pressed
         {
             self.cancel_key_repeat();
         }
 
-        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.irin.seat.get_keyboard() else { return };
         let serial = SERIAL_COUNTER.next_serial();
         let result = keyboard.input(self, keycode, key_state, serial, time, |state, mods, handle| {
-            state.oppas.filter_key(keycode, key_state, mods, &handle)
+            state.irin.filter_key(keycode, key_state, mods, &handle)
         });
         // Holding the `place` binds' modifiers shows where the next window opens.
         let modifiers = keyboard.modifier_state();
         let mods = crate::config::keys::Mods::from_state(&modifiers);
         // xkb's own options (`grp:…`) can switch the layout too: the island follows.
-        if modifiers.serialized.layout_effective as usize != self.oppas.kb_layout.0 {
-            self.oppas.refresh_kb_layout();
+        if modifiers.serialized.layout_effective as usize != self.irin.kb_layout.0 {
+            self.irin.refresh_kb_layout();
         }
-        let allowed = !self.oppas.is_locked() && !self.oppas.shortcuts_inhibited();
-        self.oppas.placing_mods(mods, allowed);
+        let allowed = !self.irin.is_locked() && !self.irin.shortcuts_inhibited();
+        self.irin.placing_mods(mods, allowed);
         // Letting go of the modifiers that opened Alt+Tab's or Super+Tab's overlay goes to what
         // it has picked.
-        if self.oppas.overlay_mods(mods) {
+        if self.irin.overlay_mods(mods) {
             self.cancel_key_repeat();
             self.apply_pending_focus();
             self.apply_pending_warp();
         }
         // So does letting go of the ones an expansion was started with: it's applied.
-        if self.oppas.expand_mods(mods) {
+        if self.irin.expand_mods(mods) {
             self.apply_pending_focus();
         }
         match result {
@@ -69,7 +69,7 @@ impl State {
                 self.do_action(action, time);
             }
             Some(Some(KeyAction::CloseOverlayThen { action, repeat })) => {
-                self.oppas.close_overlay();
+                self.irin.close_overlay();
                 self.apply_pending_focus();
                 if repeat {
                     self.start_key_repeat(keycode, action.clone());
@@ -83,12 +83,12 @@ impl State {
 
     /// A virtual keyboard may have swapped the seat keymap; physical keys bring ours back.
     fn restore_physical_keymap(&mut self) {
-        if !self.oppas.virtual_keymap_active {
+        if !self.irin.virtual_keymap_active {
             return;
         }
-        self.oppas.virtual_keymap_active = false;
-        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
-        let kb = self.oppas.config.input.keyboard.clone();
+        self.irin.virtual_keymap_active = false;
+        let Some(keyboard) = self.irin.seat.get_keyboard() else { return };
+        let kb = self.irin.config.input.keyboard.clone();
         let config = XkbConfig {
             rules: &kb.rules,
             model: &kb.model,
@@ -103,29 +103,29 @@ impl State {
     }
 
     fn start_key_repeat(&mut self, keycode: Keycode, action: Action) {
-        let kb = &self.oppas.config.input.keyboard;
+        let kb = &self.irin.config.input.keyboard;
         let delay = Duration::from_millis(kb.repeat_delay.max(1) as u64);
         let interval = Duration::from_secs_f64(1.0 / f64::from(kb.repeat_rate.max(1)));
         let token = self
-            .oppas
+            .irin
             .loop_handle
             .insert_source(Timer::from_duration(delay), move |_, _, state| {
                 state.do_action(action.clone(), InputTime::now());
                 TimeoutAction::ToDuration(interval)
             })
             .expect("inserting a timer");
-        self.oppas.key_repeat = Some(KeyRepeat { keycode, token });
+        self.irin.key_repeat = Some(KeyRepeat { keycode, token });
     }
 
     fn cancel_key_repeat(&mut self) {
-        if let Some(repeat) = self.oppas.key_repeat.take() {
-            self.oppas.loop_handle.remove(repeat.token);
+        if let Some(repeat) = self.irin.key_repeat.take() {
+            self.irin.loop_handle.remove(repeat.token);
         }
     }
 
     /// The key that types `sym` in the current layout (unshifted).
     fn keycode_for(&mut self, sym: Keysym) -> Option<Keycode> {
-        let keyboard = self.oppas.seat.get_keyboard()?;
+        let keyboard = self.irin.seat.get_keyboard()?;
         keyboard.with_xkb_state(self, |context| {
             let xkb = context.xkb().lock().unwrap();
             let layout = xkb.active_layout();
@@ -153,7 +153,7 @@ impl State {
     /// Copy, cut or paste in the focused app, the way it takes them: Ctrl+C/X/V, or in a terminal
     /// Ctrl+Shift+C/V (a terminal can't cut, so cut copies there).
     pub fn send_clipboard_key(&mut self, shortcut: Shortcut, time: InputTime) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         let app = lb.focused_window().and_then(|id| lb.window(id)).map(|w| w.app_id.clone());
         let terminal = app.is_some_and(|app| lb.is_terminal(&app));
         let sym = match (shortcut, terminal) {
@@ -171,7 +171,7 @@ impl State {
     /// whatever modifiers are physically held. The release goes out right away with the real
     /// modifiers restored, so nothing is left looking pressed to the client.
     pub fn send_shortcut(&mut self, sym: Keysym, shift: bool, time: InputTime) {
-        let Some(keyboard) = self.oppas.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.irin.seat.get_keyboard() else { return };
         let Some(keycode) = self.keycode_for(sym) else {
             tracing::warn!("no key produces {sym:?} in the current keymap");
             return;
@@ -190,12 +190,12 @@ impl State {
         keyboard.set_modifier_state(real);
         keyboard.input_forward(self, keycode, KeyState::Released, SERIAL_COUNTER.next_serial(), time, true);
         if let Some(surface) = keyboard.current_focus() {
-            self.oppas.note_surface_interaction(&surface);
+            self.irin.note_surface_interaction(&surface);
         }
     }
 }
 
-impl Oppas {
+impl Irin {
     fn filter_key(
         &mut self,
         keycode: Keycode,
@@ -278,7 +278,7 @@ impl Oppas {
                 || self.tray_menu_open()
                 || self.clipboard.picker.is_some()
                 || self.notify_popups.pick.is_some()
-                || self.oppmenu.panel.is_open());
+                || self.irinmenu.panel.is_open());
         // Screenshot and media keys (Print, the XF86 ones) reach their binds past those, so a
         // shot can show them.
         if modal
@@ -366,11 +366,11 @@ impl Oppas {
 
         // So does an open control center. Text typed into one of its fields goes straight in,
         // never through an action (actions are logged).
-        if self.oppmenu.panel.is_open() && !self.is_locked() && !mods.logo && !grab {
+        if self.irinmenu.panel.is_open() && !self.is_locked() && !mods.logo && !grab {
             self.suppressed_keys.insert(keycode);
             let sym = handle.modified_sym();
             let ctrl = mods.ctrl || mods.alt;
-            if self.oppmenu.panel.has_focus()
+            if self.irinmenu.panel.has_focus()
                 && !ctrl
                 && let Some(ch) = sym.key_char().filter(|c| !c.is_control())
             {
@@ -451,7 +451,7 @@ enum OverlayKeys {
 
 fn overlay_key(sym: Keysym, shift: bool, kind: OverlayKeys) -> Option<(Action, bool)> {
     use crate::config::action::{KeysCmd, OverviewCmd as O, ShareCmd as P, SwitcherCmd as S};
-    // "Quit oppas?": yes or no.
+    // "Quit irin?": yes or no.
     if kind == OverlayKeys::Quit {
         use crate::config::action::QuitCmd;
         return match sym {

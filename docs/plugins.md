@@ -1,7 +1,7 @@
-# oppas plugins
+# irin plugins
 
 Every hub page and menu island widget comes from a plugin. The built-in ones (home, power,
-Wi-Fi, Bluetooth, media, weather, notifications, settings…) are part of oppas. **External
+Wi-Fi, Bluetooth, media, weather, notifications, settings…) are part of irin. **External
 plugins** are programs that add their own: widgets in the menu island, toolbar buttons, a page
 in the hub, a tile on its home page, and notifications (with buttons in colours of their own,
 progress bars, timers that count down in place).
@@ -11,13 +11,13 @@ Writing one? See [plugin-development.md](plugin-development.md), the complete gu
 ## Installing one
 
 A plugin is a folder with a `plugin.toml` in it. Put the folder (or a link to it) in the
-plugins folder, `~/.local/share/oppas/plugins` (`$XDG_DATA_HOME/oppas/plugins`):
+plugins folder, `~/.local/share/irin/plugins` (`$XDG_DATA_HOME/irin/plugins`):
 
 ```sh
-mkdir -p ~/.local/share/oppas/plugins
-cp -r ~/Downloads/some-plugin ~/.local/share/oppas/plugins/
+mkdir -p ~/.local/share/irin/plugins
+cp -r ~/Downloads/some-plugin ~/.local/share/irin/plugins/
 # or, to follow a checkout:
-ln -s ~/code/oppas/examples/plugins/fans ~/.local/share/oppas/plugins/fans
+ln -s ~/code/irin/examples/plugins/fans ~/.local/share/irin/plugins/fans
 ```
 
 The folder's name is the plugin's id.
@@ -62,7 +62,7 @@ A table with its own `exec` runs a program straight from the config, wherever it
 
 ```toml
 [plugins.fans]
-exec = "~/code/oppas/examples/plugins/fans/fan-speed"
+exec = "~/code/irin/examples/plugins/fans/fan-speed"
 ```
 
 An `exec` there also wins over an installed plugin of the same id.
@@ -71,8 +71,8 @@ An `exec` there also wins over an installed plugin of the same id.
 
 - **Settings → Plugins** says what each plugin is doing; for one that isn't running, why (how
   it exited, and the last line it wrote), or what's wrong with its `plugin.toml`.
-- `oppas msg plugins` says the same as JSON.
-- Everything a plugin writes to its stderr is in oppas's log, as `plugin <id>: …`.
+- `irin msg plugins` says the same as JSON.
+- Everything a plugin writes to its stderr is in irin's log, as `plugin <id>: …`.
 - A plugin that exits is started again after 1 s, then 2, 4… up to a minute between tries. It
   runs as its own process, so it can't freeze or crash the session.
 
@@ -90,6 +90,6 @@ An `exec` there also wins over an installed plugin of the same id.
   notification you can cancel and a Stop button while it moves.
 - [`examples/plugins/ai-usage`](../examples/plugins/ai-usage): Claude Code, Codex and
   OpenRouter limits and balances for any number of accounts, listed in
-  `~/.config/oppas/ai-usage.toml` (see its `ai-usage.example.toml`); an icon in the island,
+  `~/.config/irin/ai-usage.toml` (see its `ai-usage.example.toml`); an icon in the island,
   orange or red, only when one is about to run out, and every source on its page. Claude's
   limit windows come from its `statusline.py`, set as Claude Code's status line.

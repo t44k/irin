@@ -4,7 +4,7 @@
 
 use crate::config::ScreenshotConfig;
 use crate::config::action::ShotTarget;
-use crate::state::Oppas;
+use crate::state::Irin;
 
 /// The shell command for a shot of `target`; `output` names the focused screen, and `thaw` is
 /// the command that lets the screens move again (once grim is done, or the pick cancelled).
@@ -28,13 +28,13 @@ pub fn command(target: ShotTarget, edit: bool, output: Option<&str>, config: &Sc
     )
 }
 
-/// The command a screenshot's shell runs to let the screens move again: this oppas's
-/// `msg screenshot thaw` (children have `$OPPAS_SOCKET`), quiet.
+/// The command a screenshot's shell runs to let the screens move again: this irin's
+/// `msg screenshot thaw` (children have `$IRIN_SOCKET`), quiet.
 fn thaw_command() -> String {
     let exe = std::env::current_exe()
         .ok()
         .map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string())
-        .unwrap_or_else(|| "oppas".into());
+        .unwrap_or_else(|| "irin".into());
     format!("{} msg screenshot thaw >/dev/null 2>&1", quote(&exe))
 }
 
@@ -50,7 +50,7 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
-impl Oppas {
+impl Irin {
     pub fn screenshot(&mut self, target: ShotTarget, edit: bool) {
         let output = self.active_output().map(|o| o.name());
         let cmd = command(target, edit, output.as_deref(), &self.config.screenshot, &thaw_command());

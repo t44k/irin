@@ -58,14 +58,14 @@ impl State {
     fn input_device_changed<B: InputBackend>(&mut self, device: &B::Device, added: bool) {
         use smithay::backend::input::{Device, DeviceCapability as C};
         let id = device.id();
-        self.oppas.input_devices.retain(|d| d.id != id);
+        self.irin.input_devices.retain(|d| d.id != id);
         if added {
             let kind = device_kind(device.has_capability(C::Keyboard), device.has_capability(C::Pointer), device.has_capability(C::Gesture));
             if let Some(kind) = kind {
-                self.oppas.input_devices.push(InputDevice { id, name: device.name(), kind });
+                self.irin.input_devices.push(InputDevice { id, name: device.name(), kind });
             }
         }
-        self.oppas.refresh_panel();
+        self.irin.refresh_panel();
     }
 }
 
@@ -107,11 +107,11 @@ impl State {
             event,
             InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. } | InputEvent::SwitchToggle { .. }
         );
-        let screens_were_off = !self.oppas.monitors_active;
+        let screens_were_off = !self.irin.monitors_active;
         if is_activity {
-            self.oppas.note_activity();
+            self.irin.note_activity();
             // Someone at the keyboard (not an app saying so): its backlight comes back.
-            self.oppas.kbd_backlight_wake();
+            self.irin.kbd_backlight_wake();
             self.wake_monitors();
         }
 
@@ -125,7 +125,7 @@ impl State {
             InputEvent::GestureSwipeUpdate { event } => self.on_swipe_update::<B>(event),
             InputEvent::GestureSwipeEnd { event } => self.on_swipe_end::<B>(event),
             InputEvent::GesturePinchBegin { event } => {
-                let pointer = self.oppas.seat.get_pointer().unwrap();
+                let pointer = self.irin.seat.get_pointer().unwrap();
                 let ev = GesturePinchBeginEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -134,7 +134,7 @@ impl State {
                 pointer.gesture_pinch_begin(self, &ev);
             }
             InputEvent::GesturePinchUpdate { event } => {
-                let pointer = self.oppas.seat.get_pointer().unwrap();
+                let pointer = self.irin.seat.get_pointer().unwrap();
                 let ev = PointerPinchUpdate {
                     time: event.time(),
                     delta: event.delta(),
@@ -144,7 +144,7 @@ impl State {
                 pointer.gesture_pinch_update(self, &ev);
             }
             InputEvent::GesturePinchEnd { event } => {
-                let pointer = self.oppas.seat.get_pointer().unwrap();
+                let pointer = self.irin.seat.get_pointer().unwrap();
                 let ev = GesturePinchEndEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -153,7 +153,7 @@ impl State {
                 pointer.gesture_pinch_end(self, &ev);
             }
             InputEvent::GestureHoldBegin { event } => {
-                let pointer = self.oppas.seat.get_pointer().unwrap();
+                let pointer = self.irin.seat.get_pointer().unwrap();
                 let ev = GestureHoldBeginEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -162,7 +162,7 @@ impl State {
                 pointer.gesture_hold_begin(self, &ev);
             }
             InputEvent::GestureHoldEnd { event } => {
-                let pointer = self.oppas.seat.get_pointer().unwrap();
+                let pointer = self.irin.seat.get_pointer().unwrap();
                 let ev = GestureHoldEndEvent {
                     serial: SERIAL_COUNTER.next_serial(),
                     time: event.time(),
@@ -198,10 +198,10 @@ impl State {
 
     fn on_swipe_begin<B: InputBackend>(&mut self, event: B::GestureSwipeBeginEvent) {
         let fingers = event.fingers();
-        let captured = self.oppas.config.compiled.gestures.iter().any(|g| g.fingers == fingers);
-        self.oppas.gesture.swipe = Some(Swipe { fingers, dx: 0.0, dy: 0.0, captured, moving: None });
+        let captured = self.irin.config.compiled.gestures.iter().any(|g| g.fingers == fingers);
+        self.irin.gesture.swipe = Some(Swipe { fingers, dx: 0.0, dy: 0.0, captured, moving: None });
         if !captured {
-            let pointer = self.oppas.seat.get_pointer().unwrap();
+            let pointer = self.irin.seat.get_pointer().unwrap();
             let ev = GestureSwipeBeginEvent {
                 serial: SERIAL_COUNTER.next_serial(),
                 time: event.time(),
@@ -213,7 +213,7 @@ impl State {
 
     fn on_swipe_update<B: InputBackend>(&mut self, event: B::GestureSwipeUpdateEvent) {
         let delta = event.delta();
-        let captured = match &mut self.oppas.gesture.swipe {
+        let captured = match &mut self.irin.gesture.swipe {
             Some(swipe) => {
                 swipe.dx += delta.x;
                 swipe.dy += delta.y;
@@ -226,7 +226,7 @@ impl State {
             return;
         }
         if !captured {
-            let pointer = self.oppas.seat.get_pointer().unwrap();
+            let pointer = self.irin.seat.get_pointer().unwrap();
             let ev = PointerSwipeUpdate { time: event.time(), delta };
             pointer.gesture_swipe_update(self, &ev);
         }
@@ -235,7 +235,7 @@ impl State {
     /// A captured swipe moved: once it's clear which way, the workspaces or boards follow it
     /// (when that's what its gesture does).
     fn swipe_moved(&mut self, dx: f64, dy: f64) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         let Some(swipe) = &mut lb.gesture.swipe else { return };
         match swipe.moving {
             Some((true, sideways)) => lb.swipe_update(if sideways { dx } else { dy }),
@@ -259,13 +259,13 @@ impl State {
     }
 
     fn on_swipe_end<B: InputBackend>(&mut self, event: B::GestureSwipeEndEvent) {
-        let Some(swipe) = self.oppas.gesture.swipe.take() else { return };
+        let Some(swipe) = self.irin.gesture.swipe.take() else { return };
         if matches!(swipe.moving, Some((true, _))) {
-            self.oppas.swipe_end(event.cancelled());
+            self.irin.swipe_end(event.cancelled());
             return;
         }
         if !swipe.captured {
-            let pointer = self.oppas.seat.get_pointer().unwrap();
+            let pointer = self.irin.seat.get_pointer().unwrap();
             let ev = GestureSwipeEndEvent {
                 serial: SERIAL_COUNTER.next_serial(),
                 time: event.time(),
@@ -285,7 +285,7 @@ impl State {
             Direction::Down
         };
         let action = self
-            .oppas
+            .irin
             .config
             .compiled
             .gestures

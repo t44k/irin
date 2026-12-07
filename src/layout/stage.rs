@@ -96,7 +96,7 @@ pub struct StripLayout {
 }
 
 /// Stage and strip slots for `n` sets anchored on `current` (`stripLayout()` in main.cpp), with
-/// the top `top_reserved` px of the column kept free (for oppmenu).
+/// the top `top_reserved` px of the column kept free (for irinmenu).
 ///
 /// The anchor slot sits upright at its natural height. Slots further from it are tilted so that
 /// their projected height is `natural·cos(θ)`, with `θ = min(k·d, max_tilt)` for distance `d`.

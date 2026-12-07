@@ -26,17 +26,17 @@ pub fn config_home() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config")
 }
 
-/// `$XDG_STATE_HOME/oppas` (`~/.local/state/oppas`).
+/// `$XDG_STATE_HOME/irin` (`~/.local/state/irin`).
 pub fn state_dir() -> PathBuf {
-    xdg("XDG_STATE_HOME", ".local/state").join("oppas")
+    xdg("XDG_STATE_HOME", ".local/state").join("irin")
 }
 
-/// `$XDG_DATA_HOME/oppas` (`~/.local/share/oppas`).
+/// `$XDG_DATA_HOME/irin` (`~/.local/share/irin`).
 pub fn data_dir() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("oppas")
+    xdg("XDG_DATA_HOME", ".local/share").join("irin")
 }
 
-/// `$XDG_CACHE_HOME/oppas` (`~/.cache/oppas`).
+/// `$XDG_CACHE_HOME/irin` (`~/.cache/irin`).
 pub fn cache_dir() -> PathBuf {
-    xdg("XDG_CACHE_HOME", ".cache").join("oppas")
+    xdg("XDG_CACHE_HOME", ".cache").join("irin")
 }

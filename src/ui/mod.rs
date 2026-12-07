@@ -1,4 +1,4 @@
-//! In-compositor UI drawn with cairo and pango: titlebars, oppmenu, the launcher and the lock
+//! In-compositor UI drawn with cairo and pango: titlebars, irinmenu, the launcher and the lock
 //! screen.
 //!
 //! Each piece draws into a [`UiBuffer`] at the output's physical resolution and is shown 1:1 by

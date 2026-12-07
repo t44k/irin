@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn gtk_accent_follows_imports_and_aliases() {
-        let dir = std::env::temp_dir().join(format!("oppas-gtk-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("irin-gtk-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("gtk-4.0")).unwrap();
         std::fs::write(dir.join("gtk-4.0/gtk.css"), "@import url(\"theme.css\");\n").unwrap();
         std::fs::write(

@@ -1,4 +1,4 @@
-//! Nested backend: oppas runs in a window of another compositor. For development.
+//! Nested backend: irin runs in a window of another compositor. For development.
 
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ use smithay::wayland::presentation::Refresh;
 use tracing::{info, warn};
 
 use super::RenderResult;
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 pub const OUTPUT_NAME: &str = "winit";
 const REFRESH_MHZ: i32 = 60_000;
@@ -36,7 +36,7 @@ impl WinitBackend {
         // No vsync: a hidden or DPMS-off host window never gets frame callbacks, and a blocking
         // swap would stall the whole event loop. Frames are paced by the frame clock instead.
         let attributes = WindowAttributes::default()
-            .with_title("oppas")
+            .with_title("irin")
             .with_surface_size(LogicalSize::new(1440.0, 900.0));
         let gl = GlAttributes { version: (3, 0), profile: None, debug: false, vsync: false };
         let (backend, winit) = winit::init_from_attributes_with_gl_attr::<GlesRenderer>(attributes, gl)
@@ -46,7 +46,7 @@ impl WinitBackend {
             PhysicalProperties {
                 size: (0, 0).into(),
                 subpixel: Subpixel::Unknown,
-                make: "oppas".into(),
+                make: "irin".into(),
                 model: "nested".into(),
                 serial_number: "0".into(),
             },
@@ -62,7 +62,7 @@ impl WinitBackend {
         self.backend.renderer()
     }
 
-    pub fn render(&mut self, lb: &mut Oppas, output: &Output, target: Duration) -> RenderResult {
+    pub fn render(&mut self, lb: &mut Irin, output: &Output, target: Duration) -> RenderResult {
         if output != &self.output {
             return RenderResult::Skipped;
         }
@@ -113,7 +113,7 @@ pub fn finish_init(state: &mut State, winit: WinitEventLoop, event_loop: &EventL
         unreachable!();
     };
     let output = backend.output.clone();
-    let lb = &mut state.oppas;
+    let lb = &mut state.irin;
     let _global = output.create_global::<State>(&lb.display_handle);
 
     let renderer = backend.backend.renderer();
@@ -143,11 +143,11 @@ pub fn finish_init(state: &mut State, winit: WinitEventLoop, event_loop: &EventL
                 let mode = Mode { size, refresh: REFRESH_MHZ };
                 output.change_current_state(Some(mode), None, None, None);
                 output.set_preferred(mode);
-                state.oppas.output_changed(&output);
+                state.irin.output_changed(&output);
             }
             WinitEvent::Input(event) => state.process_input_event(event),
-            WinitEvent::Redraw => state.oppas.queue_redraw(&output),
-            WinitEvent::CloseRequested => state.oppas.loop_signal.stop(),
+            WinitEvent::Redraw => state.irin.queue_redraw(&output),
+            WinitEvent::CloseRequested => state.irin.loop_signal.stop(),
             WinitEvent::Focus(_) => (),
         })
         .map_err(|err| anyhow::anyhow!("inserting the winit source: {err}"))?;

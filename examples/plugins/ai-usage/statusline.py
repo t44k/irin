@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code status line that also feeds the ai-usage oppas plugin.
+"""Claude Code status line that also feeds the ai-usage irin plugin.
 
 Claude Code pipes a JSON object to the status line command after each message; for
 subscription accounts it includes
@@ -7,13 +7,13 @@ subscription accounts it includes
   "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": <epoch s>},
                   "seven_day": {...}}
 
-which is saved to ~/.cache/oppas/ai-usage/rate-limits/<name>.json, one file per Claude Code
+which is saved to ~/.cache/irin/ai-usage/rate-limits/<name>.json, one file per Claude Code
 config dir (CLAUDE_CONFIG_DIR, default ~/.claude), so several accounts are tracked side by
 side. Every window in it is kept, whatever its name.
 
 Set it in each config dir's settings.json:
 
-  "statusLine": {"type": "command", "command": "~/.local/share/oppas/plugins/ai-usage/statusline.py"}
+  "statusLine": {"type": "command", "command": "~/.local/share/irin/plugins/ai-usage/statusline.py"}
 
   statusline.py                      print a compact status line
   statusline.py -- '<command line>'  pass the same JSON to your own status line command and
@@ -27,7 +27,7 @@ import sys
 import time
 from pathlib import Path
 
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "oppas" / "ai-usage"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "irin" / "ai-usage"
 RATE_LIMITS = CACHE / "rate-limits"
 DEFAULT_DIR = Path.home() / ".claude"
 

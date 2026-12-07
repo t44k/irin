@@ -8,11 +8,11 @@ use crate::wm::output_geometry;
 
 impl SessionLockHandler for State {
     fn lock_state(&mut self) -> &mut SessionLockManagerState {
-        &mut self.oppas.session_lock_state
+        &mut self.irin.session_lock_state
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         tracing::info!("locking session");
         if lb.is_internally_locked() {
             // The built-in lock screen is up; dropping the locker tells the client it's finished.
@@ -37,7 +37,7 @@ impl SessionLockHandler for State {
     }
 
     fn unlock(&mut self) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         tracing::info!("unlocking session");
         lb.lock = LockState::Unlocked;
         for os in &mut lb.outputs {
@@ -49,7 +49,7 @@ impl SessionLockHandler for State {
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        let lb = &mut self.oppas;
+        let lb = &mut self.irin;
         let Some(output) = Output::from_resource(&output) else { return };
         let size = output_geometry(&output).size;
         surface.with_pending_state(|state| {

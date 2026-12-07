@@ -2,7 +2,7 @@
 //!
 //! - Apps ask: over Wayland's idle-inhibit (video), or over D-Bus as Chromium, Electron apps and
 //!   Firefox do (`org.freedesktop.ScreenSaver` for a video playing, `PowerManagement` for audio
-//!   and calls, "WebRTC has active PeerConnections"), which oppas serves.
+//!   and calls, "WebRTC has active PeerConnections"), which irin serves.
 //! - PipeWire shows the rest when a stage comes due: the camera in use, an app recording the
 //!   microphone (a call), an app playing sound.
 //!
@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::services::inhibit::Inhibition;
-use crate::state::Oppas;
+use crate::state::Irin;
 use crate::wm::WindowId;
 
 /// Why the session is kept awake, weakest first.
@@ -217,7 +217,7 @@ pub const ACTIVITY_WAIT: Duration = Duration::from_secs(3);
 /// While something keeps the session awake, it's looked at again this often.
 pub const HOLD_CHECK: Duration = Duration::from_secs(15);
 
-/// The session's media and call holds (`Oppas::awake`).
+/// The session's media and call holds (`Irin::awake`).
 #[derive(Debug, Default)]
 pub struct AwakeState {
     /// Apps' D-Bus requests, by cookie.
@@ -273,7 +273,7 @@ fn process_family(pid: u32) -> Vec<u32> {
     family
 }
 
-impl Oppas {
+impl Irin {
     /// An app asked to keep the screen on or the machine up.
     pub fn app_inhibited(&mut self, inhibition: Inhibition) {
         self.awake.requests.insert(inhibition.cookie, inhibition);
@@ -379,7 +379,7 @@ impl Oppas {
         })
     }
 
-    /// What `oppas msg idle` reports.
+    /// What `irin msg idle` reports.
     pub fn idle_snapshot(&self) -> serde_json::Value {
         use serde_json::json;
         let t = self.config.idle_timeouts();
@@ -458,7 +458,7 @@ mod tests {
             {"id": 5, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Input/Audio", "application.name": "PulseAudio Volume Control", "media.name": "Peak detect"}}},
             {"id": 6, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Input/Audio", "application.name": "obs", "stream.capture.sink": "true"}}},
             {"id": 7, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Output/Audio", "application.name": "Chromium", "application.process.id": "4243"}}},
-            {"id": 8, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Output/Audio", "application.name": "oppas", "media.role": "Notification"}}},
+            {"id": 8, "type": "PipeWire:Interface:Node", "info": {"state": "running", "props": {"media.class": "Stream/Output/Audio", "application.name": "irin", "media.role": "Notification"}}},
             {"id": 9, "type": "PipeWire:Interface:Node", "info": {"state": "paused", "props": {"media.class": "Stream/Output/Audio", "application.name": "mpv"}}},
             {"id": 10, "type": "PipeWire:Interface:Node", "info": {"state": "suspended", "props": {"media.class": "Audio/Sink", "node.name": "speaker"}}}
         ]"#;

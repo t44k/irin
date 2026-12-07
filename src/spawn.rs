@@ -9,15 +9,15 @@ use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{Interest, Mode, PostAction};
 use tracing::{debug, warn};
 
-use crate::state::Oppas;
+use crate::state::Irin;
 
 /// Runs `cmd` with `sh -c`. Returns the child's pid, which is also its session id: what it starts
 /// shares that session unless it leaves it.
-pub fn spawn_shell(lb: &Oppas, cmd: &str) -> Option<u32> {
+pub fn spawn_shell(lb: &Irin, cmd: &str) -> Option<u32> {
     spawn(lb, "/bin/sh", &["-c", cmd])
 }
 
-pub fn spawn(lb: &Oppas, program: &str, args: &[&str]) -> Option<u32> {
+pub fn spawn(lb: &Irin, program: &str, args: &[&str]) -> Option<u32> {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null());
     for (key, value) in session_env(lb) {
@@ -73,15 +73,15 @@ mod tests {
 }
 
 /// Environment every child gets.
-pub fn session_env(lb: &Oppas) -> Vec<(String, String)> {
+pub fn session_env(lb: &Irin) -> Vec<(String, String)> {
     let mut env = vec![
         ("WAYLAND_DISPLAY".to_string(), lb.socket_name.to_string_lossy().into_owned()),
-        ("XDG_CURRENT_DESKTOP".to_string(), "oppas".to_string()),
-        ("XDG_SESSION_DESKTOP".to_string(), "oppas".to_string()),
+        ("XDG_CURRENT_DESKTOP".to_string(), "irin".to_string()),
+        ("XDG_SESSION_DESKTOP".to_string(), "irin".to_string()),
         ("XDG_SESSION_TYPE".to_string(), "wayland".to_string()),
     ];
     if let Some(socket) = crate::ipc::socket_path_for(&lb.socket_name) {
-        env.push(("OPPAS_SOCKET".to_string(), socket.to_string_lossy().into_owned()));
+        env.push(("IRIN_SOCKET".to_string(), socket.to_string_lossy().into_owned()));
     }
     if let Some(display) = &lb.xwayland_display {
         env.push(("DISPLAY".to_string(), display.clone()));
@@ -90,7 +90,7 @@ pub fn session_env(lb: &Oppas) -> Vec<(String, String)> {
     env
 }
 
-fn reap_later(lb: &Oppas, mut child: Child) {
+fn reap_later(lb: &Irin, mut child: Child) {
     let pid = rustix::process::Pid::from_child(&child);
     let pidfd: OwnedFd = match rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty()) {
         Ok(fd) => fd,
@@ -122,7 +122,7 @@ fn reap_later(lb: &Oppas, mut child: Child) {
 /// Best-effort desktop notification (used for config errors).
 pub fn notify(summary: &str, body: &str) {
     let _ = Command::new("notify-send")
-        .args(["-a", "oppas", summary, body])
+        .args(["-a", "irin", summary, body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

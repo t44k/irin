@@ -25,7 +25,7 @@ use smithay::wayland::commit_timing::CommitTimerBarrierStateUserData;
 use smithay::wayland::compositor::{CompositorHandler, SurfaceData, with_states};
 use smithay::wayland::fifo::FifoBarrierCachedState;
 
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 /// How often surfaces out of sight are let on.
 const SWEEP: Duration = Duration::from_secs(1);
@@ -60,7 +60,7 @@ pub fn commit_timer_delay(deadline: Duration, now: Duration, refresh: Duration) 
     deadline.saturating_sub(now).saturating_sub(refresh)
 }
 
-impl Oppas {
+impl Irin {
     /// Every surface `output` draws: the windows on its workspaces up, its layers, its lock
     /// surface, the cursor and a dragged icon.
     fn for_each_output_surface(&self, output: &Output, mut f: impl FnMut(&WlSurface, &SurfaceData)) {
@@ -117,9 +117,9 @@ impl Oppas {
         let now: Duration = self.clock.now().into();
         let delay = commit_timer_delay(deadline, now, refresh);
         let _ = self.loop_handle.insert_source(Timer::from_duration(delay), move |_, _, state| {
-            state.oppas.commit_wakeups.remove(&name);
-            if let Some(output) = state.oppas.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == name) {
-                state.oppas.queue_redraw(&output);
+            state.irin.commit_wakeups.remove(&name);
+            if let Some(output) = state.irin.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == name) {
+                state.irin.queue_redraw(&output);
             }
             TimeoutAction::Drop
         });
@@ -140,8 +140,8 @@ impl Oppas {
         }
         self.pacing_sweep = true;
         let _ = self.loop_handle.insert_source(Timer::from_duration(SWEEP), |_, _, state| {
-            state.oppas.pacing_sweep = false;
-            state.oppas.sweep_hidden();
+            state.irin.pacing_sweep = false;
+            state.irin.sweep_hidden();
             TimeoutAction::Drop
         });
     }
@@ -166,12 +166,12 @@ impl Oppas {
 impl State {
     /// Lets smithay apply the commits that waited on blockers released meanwhile.
     pub fn flush_blocker_clients(&mut self) {
-        if self.oppas.blocker_clients.is_empty() {
+        if self.irin.blocker_clients.is_empty() {
             return;
         }
-        let clients = std::mem::take(&mut self.oppas.blocker_clients);
+        let clients = std::mem::take(&mut self.irin.blocker_clients);
         let mut seen = std::collections::HashSet::new();
-        let dh = self.oppas.display_handle.clone();
+        let dh = self.irin.display_handle.clone();
         for client in clients {
             if seen.insert(client.id()) {
                 self.client_compositor_state(&client).blocker_cleared(self, &dh);

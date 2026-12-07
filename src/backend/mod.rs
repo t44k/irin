@@ -11,7 +11,7 @@ use smithay::input::keyboard::LedState;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use crate::state::Oppas;
+use crate::state::Irin;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderResult {
@@ -57,7 +57,7 @@ impl Backend {
         }
     }
 
-    pub fn render(&mut self, lb: &mut Oppas, output: &Output, target: Duration) -> RenderResult {
+    pub fn render(&mut self, lb: &mut Irin, output: &Output, target: Duration) -> RenderResult {
         match self {
             Backend::Winit(winit) => winit.render(lb, output, target),
             Backend::Headless(headless) => headless.render(lb, output, target),
@@ -112,7 +112,7 @@ impl Backend {
         }
     }
 
-    pub fn config_changed(&mut self, lb: &mut Oppas) {
+    pub fn config_changed(&mut self, lb: &mut Irin) {
         if let Backend::Udev(udev) = self {
             udev.config_changed(lb);
         }

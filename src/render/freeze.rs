@@ -18,7 +18,7 @@ use smithay::wayland::shell::wlr_layer::Layer;
 use tracing::warn;
 
 use super::{OutputElements, layer_elements};
-use crate::state::Oppas;
+use crate::state::Irin;
 use crate::wm::output_geometry;
 
 /// However the screenshot went, the screens move again after this long.
@@ -32,7 +32,7 @@ pub struct Freeze {
     generation: u64,
 }
 
-impl Oppas {
+impl Irin {
     /// Holds every screen still from its next settled frame on.
     pub fn freeze_screens(&mut self) {
         if self.freeze.is_some() {
@@ -42,9 +42,9 @@ impl Oppas {
         let generation = self.freeze_generation;
         self.freeze = Some(Freeze { frames: HashMap::new(), generation });
         let _ = self.loop_handle.insert_source(Timer::from_duration(MAX_FREEZE), move |_, _, state| {
-            if state.oppas.freeze.as_ref().is_some_and(|f| f.generation == generation) {
+            if state.irin.freeze.as_ref().is_some_and(|f| f.generation == generation) {
                 warn!("the screenshot didn't finish; the screens move again");
-                state.oppas.thaw_screens();
+                state.irin.thaw_screens();
             }
             TimeoutAction::Drop
         });

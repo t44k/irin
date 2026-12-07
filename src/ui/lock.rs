@@ -27,7 +27,7 @@ use super::{UiBuffer, layout_size, rounded_rect, set_color, text_layout};
 use crate::config::{Color, UiConfig};
 use crate::theme::Colors;
 use crate::render::OutputElements;
-use crate::state::{Oppas, LockState, State};
+use crate::state::{Irin, LockState, State};
 use crate::wm::output_geometry;
 
 const MAX_PASSWORD: usize = 256;
@@ -68,7 +68,7 @@ impl Locker {
         let (sender, receiver) = channel::channel::<bool>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(ok) = event {
-                state.oppas.lock_checked(ok);
+                state.irin.lock_checked(ok);
             }
         });
         let ok = match inserted {
@@ -169,7 +169,7 @@ fn lock_key(sym: Keysym, ctrl: bool) -> Option<LockKey> {
     })
 }
 
-impl Oppas {
+impl Irin {
     pub fn is_internally_locked(&self) -> bool {
         matches!(self.lock, LockState::Internal)
     }
@@ -223,7 +223,7 @@ impl Oppas {
         self.locker.status = LockStatus::Checking;
         let user = self.locker.user.clone();
         let service = self.config.lock.pam_service.clone();
-        let spawned = std::thread::Builder::new().name("oppas-pam".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("irin-pam".into()).spawn(move || {
             crate::priority::background();
             let conversation = Conversation { user: user.clone(), password };
             let ok = pam_client::Context::new(&service, Some(&user), conversation)

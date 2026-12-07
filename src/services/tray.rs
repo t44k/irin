@@ -1,6 +1,6 @@
 //! The tray (StatusNotifierItem): apps such as Bitwarden or Tailscale register an icon with the
-//! watcher (`org.kde.StatusNotifierWatcher`, which oppas runs unless another program does),
-//! and oppas, the host, reads each icon, follows its changes, and passes clicks and menu
+//! watcher (`org.kde.StatusNotifierWatcher`, which irin runs unless another program does),
+//! and irin, the host, reads each icon, follows its changes, and passes clicks and menu
 //! (com.canonical.dbusmenu) choices back.
 
 use std::cell::RefCell;
@@ -119,7 +119,7 @@ pub fn menu_item(value: &Value<'_>) -> Option<TrayMenuItem> {
     })
 }
 
-/// The watcher apps register with, when oppas runs it.
+/// The watcher apps register with, when irin runs it.
 struct Watcher {
     items: Arc<Mutex<Vec<String>>>,
     found: async_channel::Sender<Change>,
@@ -217,7 +217,7 @@ async fn read_item(session: &zbus::Connection, bus: &str, path: &str) -> anyhow:
     .map(|item| if status == "Passive" { TrayItem { key: item.key, ..TrayItem::default() } } else { item })
 }
 
-/// What oppas knows of the items, and the tasks following each.
+/// What irin knows of the items, and the tasks following each.
 #[derive(Default)]
 struct Host {
     /// In the order they came; a passive one has an empty `id` and no icon.
@@ -415,7 +415,7 @@ async fn request(session: &zbus::Connection, host: &Rc<RefCell<Host>>, events: &
     Ok(())
 }
 
-/// Reads an item's menu and hands it to oppas.
+/// Reads an item's menu and hands it to irin.
 async fn open_menu(session: &zbus::Connection, events: &channel::Sender<ServiceEvent>, key: &str, bus: String, path: Option<String>) -> anyhow::Result<()> {
     let path = path.ok_or_else(|| anyhow::anyhow!("{key} has no menu"))?;
     let menu = zbus::Proxy::new(session, bus, path, MENU).await?;

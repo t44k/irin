@@ -1,7 +1,0 @@
-[Desktop Entry]
-Name=oppas
-Comment=A Wayland compositor built around a Stage Manager-style layout
-Exec=oppas
-Icon=oppas
-Type=Application
-DesktopNames=oppas

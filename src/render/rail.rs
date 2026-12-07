@@ -16,7 +16,7 @@ use super::{OutputElements, PlaneKey, SlotBlur, plane_element};
 use crate::config::{Color, RailMode};
 use crate::layout::SlotView;
 use crate::layout::tiling::Rect;
-use crate::state::Oppas;
+use crate::state::Irin;
 use crate::ui::{key_of, rounded_rect, set_color};
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -44,7 +44,7 @@ struct Mini {
 /// Inside a compact tile, around its board's map.
 const TILE_PAD: f64 = 4.0;
 
-impl Oppas {
+impl Irin {
     /// The compact rail of workspace `ws`: a square per board with a map of its windows, each
     /// with its app's icon where it is on the board, a count when tabs hide some, the current
     /// board ringed, the empty one a "+".

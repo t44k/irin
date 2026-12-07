@@ -12,7 +12,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{LoopHandle, RegistrationToken, channel};
 
 use crate::config::{WeatherConfig, WeatherUnits};
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -270,11 +270,11 @@ impl Weather {
         let (results, receiver) = channel::channel::<Done>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(done) = event {
-                state.oppas.weather_done(done);
+                state.irin.weather_done(done);
             }
         });
         let (jobs, queue) = mpsc::channel::<Job>();
-        let spawned = std::thread::Builder::new().name("oppas-weather".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("irin-weather".into()).spawn(move || {
             crate::priority::background();
             while let Ok(job) = queue.recv() {
                 let done = match job {
@@ -310,7 +310,7 @@ impl Weather {
     }
 }
 
-impl Oppas {
+impl Irin {
     /// Fetches the forecast now and every `refresh_minutes` after (or looks the place up first).
     pub fn refresh_weather(&mut self) {
         let config = self.config.weather();
@@ -342,8 +342,8 @@ impl Oppas {
         self.weather.timer = self
             .loop_handle
             .insert_source(Timer::from_duration(delay), |_, _, state| {
-                state.oppas.weather.timer = None;
-                state.oppas.refresh_weather();
+                state.irin.weather.timer = None;
+                state.irin.refresh_weather();
                 TimeoutAction::Drop
             })
             .ok();
@@ -376,7 +376,7 @@ impl Oppas {
                 let delay = retry_after(self.weather.failures, every);
                 tracing::warn!("weather: {err}; trying again in {} s", delay.as_secs());
                 self.weather_again_in(delay);
-                if self.oppmenu.panel.is_open() && self.oppmenu.panel.page == "weather" {
+                if self.irinmenu.panel.is_open() && self.irinmenu.panel.page == "weather" {
                     self.panel_error(format!("Weather: {err}"));
                 }
             }

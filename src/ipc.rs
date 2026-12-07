@@ -1,4 +1,4 @@
-//! `oppas msg`: a small JSON-lines socket for scripts and tests.
+//! `irin msg`: a small JSON-lines socket for scripts and tests.
 //!
 //! Request: `{"action": "workspace 3"}` or `{"query": "windows"}`. Response: one JSON line.
 
@@ -24,16 +24,16 @@ pub fn socket_path_for(wayland_display: &OsStr) -> Option<PathBuf> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")?;
     let name = PathBuf::from(wayland_display);
     let name = name.file_name()?.to_string_lossy().into_owned();
-    Some(PathBuf::from(runtime).join(format!("oppas.{name}.sock")))
+    Some(PathBuf::from(runtime).join(format!("irin.{name}.sock")))
 }
 
 pub fn start(state: &mut State) -> anyhow::Result<PathBuf> {
-    let path = socket_path_for(&state.oppas.socket_name).context("XDG_RUNTIME_DIR is not set")?;
+    let path = socket_path_for(&state.irin.socket_name).context("XDG_RUNTIME_DIR is not set")?;
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).with_context(|| format!("binding {}", path.display()))?;
     listener.set_nonblocking(true)?;
     state
-        .oppas
+        .irin
         .loop_handle
         .insert_source(Generic::new(listener, Interest::READ, Mode::Level), |_, listener, state| {
             loop {
@@ -67,7 +67,7 @@ impl State {
         }
         let mut pending = Vec::new();
         let source = Generic::new(stream, Interest::READ, Mode::Level);
-        let inserted = self.oppas.loop_handle.insert_source(source, move |_, stream, state| {
+        let inserted = self.irin.loop_handle.insert_source(source, move |_, stream, state| {
             let stream: &UnixStream = stream;
             let mut chunk = [0u8; 4096];
             loop {
@@ -92,8 +92,8 @@ impl State {
         });
         match inserted {
             Ok(token) => {
-                let handle = self.oppas.loop_handle.clone();
-                let _ = self.oppas.loop_handle.insert_source(Timer::from_duration(REQUEST_TIMEOUT), move |_, _, _| {
+                let handle = self.irin.loop_handle.clone();
+                let _ = self.irin.loop_handle.insert_source(Timer::from_duration(REQUEST_TIMEOUT), move |_, _, _| {
                     // Answered clients removed themselves already; their token is stale then.
                     handle.remove(token);
                     TimeoutAction::Drop
@@ -114,11 +114,11 @@ impl State {
         if request.get("query").and_then(Value::as_str) == Some("event-stream") {
             // Keep the connection: it gets a line whenever the state changes. The source owns
             // this handle, so the subscriber list keeps a duplicate.
-            let snapshot = self.oppas.ipc_snapshot();
+            let snapshot = self.irin.ipc_snapshot();
             if send_line(stream, &snapshot.to_string())
                 && let Ok(subscriber) = stream.try_clone()
             {
-                self.oppas.ipc_subscribers.push(subscriber);
+                self.irin.ipc_subscribers.push(subscriber);
             }
             return;
         }
@@ -130,14 +130,14 @@ impl State {
         send_line(stream, &response.to_string());
     }
 
-    /// `oppas share-pick`: opens the share picker and keeps the connection to answer with the
+    /// `irin share-pick`: opens the share picker and keeps the connection to answer with the
     /// choice once it's made (`{"pick": "Monitor: …" | "Window: …" | null}`). The caller going
     /// away closes the picker; a second pick answers the first with nothing.
     fn start_share_pick(&mut self, stream: &UnixStream) {
         let nothing = json!({ "ok": true, "pick": null }).to_string();
-        self.oppas.finish_share_pick();
+        self.irin.finish_share_pick();
         // A window mapped this very moment gets its identifier first.
-        self.oppas.foreign_toplevel_refresh();
+        self.irin.foreign_toplevel_refresh();
         let (Ok(answer), Ok(watch)) = (stream.try_clone(), stream.try_clone()) else {
             send_line(stream, &nothing);
             return;
@@ -145,13 +145,13 @@ impl State {
         self.overlay_action(|lb| {
             lb.open_share_picker();
         });
-        let open = matches!(self.oppas.overlay_active().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. }));
+        let open = matches!(self.irin.overlay_active().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. }));
         if !open {
             send_line(stream, &nothing);
             return;
         }
         let token = self
-            .oppas
+            .irin
             .loop_handle
             .insert_source(Generic::new(watch, Interest::READ, Mode::Level), |_, stream, state| {
                 let stream: &UnixStream = stream;
@@ -166,14 +166,14 @@ impl State {
                     }
                 }
                 // The caller went away: nobody to answer, and the picker closes.
-                state.oppas.share_pick = None;
-                if matches!(state.oppas.overlay_active().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. })) {
-                    state.oppas.close_overlay();
+                state.irin.share_pick = None;
+                if matches!(state.irin.overlay_active().map(|o| &o.kind), Some(crate::wm::overlay::OverlayKind::Share { .. })) {
+                    state.irin.close_overlay();
                 }
                 Ok(PostAction::Remove)
             })
             .ok();
-        self.oppas.share_pick = Some(crate::wm::share::PendingSharePick { stream: answer, watch: token, answer: None });
+        self.irin.share_pick = Some(crate::wm::share::PendingSharePick { stream: answer, watch: token, answer: None });
     }
 
     fn handle_ipc_request(&mut self, request: &Value) -> Value {
@@ -186,12 +186,12 @@ impl State {
                 Err(err) => json!({ "ok": false, "error": format!("{err:#}") }),
             };
         }
-        let lb = &self.oppas;
+        let lb = &self.irin;
         match request.get("query").and_then(Value::as_str) {
             Some("version") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
             Some("pointer") => {
                 let pos = lb.pointer_location();
-                // The cursor oppas shows itself (resizing, moving), and whether a drag runs.
+                // The cursor irin shows itself (resizing, moving), and whether a drag runs.
                 let cursor = lb.cursor_override.or(lb.hover_cursor).map(|c| c.name());
                 json!({ "ok": true, "pointer": [pos.x, pos.y], "cursor": cursor, "dragging": lb.dragging.is_some() })
             }
@@ -432,7 +432,7 @@ fn night_json(night: crate::night::OutputNight) -> Value {
     }
 }
 
-impl crate::state::Oppas {
+impl crate::state::Irin {
     /// Compact state for event-stream subscribers.
     pub fn ipc_snapshot(&self) -> Value {
         let workspaces: Vec<Value> = self
@@ -487,15 +487,15 @@ impl crate::state::Oppas {
     }
 }
 
-/// `oppas msg [--json] <action…|query>`
-/// `oppas share-pick`: what a screencast should show, chosen in the share picker. Prints
+/// `irin msg [--json] <action…|query>`
+/// `irin share-pick`: what a screencast should show, chosen in the share picker. Prints
 /// `Monitor: <output>` or `Window: <identifier>` (what xdg-desktop-portal-wlr's chooser
 /// prints), or nothing when cancelled. Waits as long as the picker stays open.
 pub fn share_pick_client() -> anyhow::Result<()> {
-    let path = match std::env::var_os("OPPAS_SOCKET") {
+    let path = match std::env::var_os("IRIN_SOCKET") {
         Some(path) => PathBuf::from(path),
         None => {
-            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither OPPAS_SOCKET nor WAYLAND_DISPLAY is set")?;
+            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither IRIN_SOCKET nor WAYLAND_DISPLAY is set")?;
             socket_path_for(&display).context("XDG_RUNTIME_DIR is not set")?
         }
     };
@@ -514,8 +514,8 @@ pub fn client(args: &[String]) -> anyhow::Result<()> {
     let json_out = args.first().is_some_and(|a| a == "--json" || a == "-j");
     let words: Vec<&str> = args.iter().skip(usize::from(json_out)).map(String::as_str).collect();
     if words.is_empty() || words[0] == "--help" {
-        println!("usage: oppas msg [--json] <action>|{}", QUERIES.join("|"));
-        println!("example: oppas msg workspace 2; oppas msg board next; oppas msg windows");
+        println!("usage: irin msg [--json] <action>|{}", QUERIES.join("|"));
+        println!("example: irin msg workspace 2; irin msg board next; irin msg windows");
         return Ok(());
     }
     let joined = words.join(" ");
@@ -525,10 +525,10 @@ pub fn client(args: &[String]) -> anyhow::Result<()> {
         Action::parse(&joined)?;
         json!({ "action": joined })
     };
-    let path = match std::env::var_os("OPPAS_SOCKET") {
+    let path = match std::env::var_os("IRIN_SOCKET") {
         Some(path) => PathBuf::from(path),
         None => {
-            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither OPPAS_SOCKET nor WAYLAND_DISPLAY is set")?;
+            let display = std::env::var_os("WAYLAND_DISPLAY").context("neither IRIN_SOCKET nor WAYLAND_DISPLAY is set")?;
             socket_path_for(&display).context("XDG_RUNTIME_DIR is not set")?
         }
     };

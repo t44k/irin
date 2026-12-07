@@ -12,7 +12,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{Interest, Mode, PostAction};
 use tracing::{info, warn};
 
-use crate::state::{Oppas, State};
+use crate::state::{Irin, State};
 
 pub struct Satellite {
     program: PathBuf,
@@ -40,7 +40,7 @@ fn free_display() -> Option<u32> {
     })
 }
 
-pub fn start(lb: &mut Oppas) {
+pub fn start(lb: &mut Irin) {
     if !lb.config.xwayland.enabled {
         return;
     }
@@ -57,7 +57,7 @@ pub fn start(lb: &mut Oppas) {
     run(lb, satellite);
 }
 
-fn run(lb: &mut Oppas, mut satellite: Satellite) {
+fn run(lb: &mut Irin, mut satellite: Satellite) {
     satellite.started = Instant::now();
     let mut command = Command::new(&satellite.program);
     command
@@ -103,15 +103,15 @@ fn run(lb: &mut Oppas, mut satellite: Satellite) {
         }
         if sat.crashes >= 3 {
             warn!("xwayland-satellite keeps exiting ({status}); giving up");
-            state.oppas.xwayland_display = None;
+            state.irin.xwayland_display = None;
             return Ok(PostAction::Remove);
         }
         warn!("xwayland-satellite exited ({status}); restarting");
         let delay = Duration::from_secs(u64::from(sat.crashes));
         let mut sat = Some(sat);
-        let _ = state.oppas.loop_handle.insert_source(Timer::from_duration(delay), move |_, _, state: &mut State| {
+        let _ = state.irin.loop_handle.insert_source(Timer::from_duration(delay), move |_, _, state: &mut State| {
             if let Some(sat) = sat.take() {
-                run(&mut state.oppas, sat);
+                run(&mut state.irin, sat);
             }
             TimeoutAction::Drop
         });
