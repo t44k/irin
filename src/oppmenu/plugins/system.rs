@@ -15,6 +15,7 @@ const REFRESH: Duration = Duration::from_secs(2);
 const CPU: &str = "\u{f4bc}";
 const MEMORY: &str = "\u{f035b}";
 const TEMPERATURE: &str = "\u{f050f}";
+const FAN: &str = "\u{f0210}";
 
 pub struct System {
     info: PluginInfo,
@@ -33,6 +34,7 @@ impl System {
                     WidgetSpec::new("cpu", "CPU load"),
                     WidgetSpec::new("memory", "Memory"),
                     WidgetSpec::new("temperature", "CPU temperature"),
+                    WidgetSpec::new("fans", "Fan speed"),
                 ],
             },
             visible: false,
@@ -53,6 +55,36 @@ fn memory_segments((used, total): (u64, u64), (swap_used, _): (u64, u64)) -> Vec
         // it stands out from the RAM even where the accent is reddish too.
         (mib(swap_used), Ink::Strong(Role::Error)),
     ]
+}
+
+/// The fans' card: the fastest one's rpm over its graph (scaled to the fastest seen, 3000 rpm
+/// at least, so an idle fan's few turns don't look like a storm), then each fan.
+fn fans_card(fans: &[crate::ui::sysinfo::Fan], history: &std::collections::VecDeque<f32>) -> Node {
+    let fastest = fans.iter().map(|f| f.rpm).max().unwrap_or(0);
+    let top = history.iter().copied().fold(3000.0f32, f32::max);
+    let scaled: std::collections::VecDeque<f32> = history.iter().map(|rpm| rpm / top).collect();
+    let figures = if fastest == 0 { "Stopped".to_string() } else { format!("{fastest} rpm") };
+    let Node::Card { child, .. } = load_card("Fans", figures, &scaled, "secondary", None) else { unreachable!() };
+    let Node::Column { gap, align, mut children } = *child else { unreachable!() };
+    // Each fan on its own line: its name, and how fast it turns at the end.
+    for fan in fans {
+        let speed = if fan.rpm == 0 { "Stopped".to_string() } else { format!("{} rpm", fan.rpm) };
+        children.push(Node::row(vec![Node::styled(fan.label.clone(), TextStyle::Small), Node::spacer(), Node::styled(speed, TextStyle::Small)]));
+    }
+    Node::card(Node::Column { gap, align, children })
+}
+
+/// Each fan in a line, for the widget's hint.
+fn fans_hint(fans: &[crate::ui::sysinfo::Fan]) -> String {
+    if fans.iter().all(|f| f.rpm == 0) {
+        return "The fans are stopped".into();
+    }
+    fans.iter().map(|f| if f.rpm == 0 { format!("{}: off", f.label) } else { format!("{}: {} rpm", f.label, f.rpm) }).collect::<Vec<_>>().join(" · ")
+}
+
+/// A fan speed as the menu island shows it: "2.1k", or "850" below a thousand.
+fn rpm_label(rpm: u32) -> String {
+    if rpm >= 1000 { format!("{:.1}k", f64::from(rpm) / 1000.0) } else { rpm.to_string() }
 }
 
 fn gib(bytes: u64) -> f64 {
@@ -99,6 +131,9 @@ impl Plugin for System {
             let swap = info.swap.filter(|(_, total)| *total > 0).map(|(used, total)| format!("Swap {:.1} of {:.1} GB", gib(used), gib(total)));
             children.push(load_card("Memory", format!("{:.1} of {:.1} GB", gib(used), gib(total)), &h.memory, "secondary", swap));
         }
+        if !info.fans.is_empty() {
+            children.push(fans_card(&info.fans, &h.fans));
+        }
         children.push(Node::styled("The last three minutes, every two seconds.", TextStyle::Small));
         Some(Node::Column { gap: Some(Num(12.0)), align: Align::Default, children })
     }
@@ -142,6 +177,12 @@ impl Plugin for System {
                 let celsius = info.temperature?;
                 let view = WidgetView { reserve: Some("100°".into()), ..WidgetView::glyph(TEMPERATURE).with_text(format!("{celsius:.0}°")) };
                 Some(if celsius >= 90.0 { view.with_color(Role::Error) } else { view })
+            }
+            // The fastest fan (the glyph alone while they're all stopped); nothing without fans.
+            "fans" => {
+                let fastest = info.fans.iter().map(|f| f.rpm).max()?;
+                let view = WidgetView { hint: Some(fans_hint(&info.fans)), ..WidgetView::glyph(FAN) };
+                Some(if fastest == 0 { view } else { view.with_text(rpm_label(fastest)) })
             }
             _ => None,
         }

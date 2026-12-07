@@ -118,6 +118,13 @@ impl Backend {
         }
     }
 
+    /// The input settings changed: libinput's devices get them (nested sessions have none).
+    pub fn input_changed(&mut self, config: &crate::config::Config) {
+        if let Backend::Udev(udev) = self {
+            udev.input_changed(config);
+        }
+    }
+
     pub fn gamma_size(&self, output: &Output) -> Option<u32> {
         match self {
             Backend::Udev(udev) => udev.gamma_size(output),

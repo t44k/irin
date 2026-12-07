@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use super::KeepAwake;
+use super::awake::{ACTIVITY_WAIT, HOLD_CHECK};
 use super::idle::{IdleInput, idle_step};
 use crate::services::state::ChargeState;
 use crate::services::{LogindCmd, ServiceCmd};
@@ -166,6 +167,20 @@ impl Oppas {
         }
     }
 
+    /// The user is there (input, an app saying so): the idle stages start over.
+    pub fn note_activity(&mut self) {
+        self.idle_notifier_state.notify_activity(&self.seat);
+        self.last_activity = Instant::now();
+    }
+
+    /// The session was unlocked (a password, a fingerprint, an outside locker): that's the user
+    /// there, though no key may have been pressed, so screen-off and sleep start over too.
+    pub fn unlocked_by_user(&mut self) {
+        self.note_activity();
+        self.sleep_requested = false;
+        self.rearm_idle_timer();
+    }
+
     /// Ignores input wake-ups for a moment after the screens were turned off on purpose.
     pub fn start_wake_grace(&mut self) {
         self.wake_grace_until = Some(Instant::now() + WAKE_GRACE);
@@ -192,18 +207,49 @@ impl State {
     pub fn idle_check(&mut self) -> Duration {
         let lb = &mut self.oppas;
         let can_sleep = lb.can_act() && lb.services_state.logind.is_some_and(|l| l.can_suspend);
+        lb.refresh_awake();
+        let idle = lb.last_activity.elapsed();
+        // A hold that ended counts like activity: the stages count from its end.
+        let since = |held: Option<Instant>| held.map_or(idle, |at| idle.min(at.elapsed()));
+        let hold = lb.awake.hold.clone();
         let step = idle_step(
             lb.config.idle_timeouts(),
             IdleInput {
-                idle_for: lb.last_activity.elapsed(),
+                idle_for: since(lb.awake.display_held),
+                sleep_idle_for: since(lb.awake.sleep_held),
                 keep_awake: lb.keep_awake,
-                client_inhibit: !lb.idle_inhibitors.is_empty(),
+                hold_display: !lb.idle_inhibitors.is_empty() || hold.as_ref().is_some_and(|h| h.kind.holds_display()),
+                hold_sleep: hold.is_some(),
                 locked: lb.is_locked(),
                 screens_on: lb.monitors_active,
                 sleep_requested: lb.sleep_requested,
                 can_sleep,
             },
         );
+        // Before a stage, a look at PipeWire for what apps do without asking (a camera, a
+        // call, sound playing): the stage waits a moment for the answer.
+        if (step.lock || step.screen_off || step.sleep) && lb.awake.fresh_activity().is_none() {
+            let waiting = lb.awake.asked.is_some_and(|at| at.elapsed() < ACTIVITY_WAIT);
+            if lb.awake.asked.is_none() || waiting {
+                lb.ask_activity();
+                return Duration::from_millis(500);
+            }
+            // No answer in time: on without it.
+            lb.awake.asked = None;
+        }
+        // While something holds, it's looked at again regularly: its end restarts the clocks,
+        // and a call can turn into a video call.
+        let mut next = step.next;
+        // The keyboard's backlight goes off after a while without input.
+        if let Some(wait) = lb.kbd_backlight_idle() {
+            next = next.min(wait.max(Duration::from_millis(250)));
+        }
+        if hold.is_some() {
+            next = next.min(HOLD_CHECK);
+            if lb.awake.wants_activity() && lb.awake.activity.as_ref().is_none_or(|(at, _)| at.elapsed() >= HOLD_CHECK) {
+                lb.ask_activity();
+            }
+        }
         if step.lock {
             tracing::info!("idle: locking");
             lb.lock_now();
@@ -219,7 +265,7 @@ impl State {
             lb.sleep_requested = true;
             lb.services.send(ServiceCmd::Logind(LogindCmd::Suspend));
         }
-        step.next
+        next
     }
 
     /// Input happened: turn the screens back on unless they were just turned off on purpose.

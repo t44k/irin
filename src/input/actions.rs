@@ -17,7 +17,7 @@ impl State {
                 | Action::ScreenshotThaw
                 | Action::Dpms(_)
                 | Action::Media(_)
-                | Action::Quit
+                | Action::Quit(_)
                 | Action::Lid(_)
                 | Action::Player(_)
                 | Action::Session(SessionAction::Suspend | SessionAction::Reboot | SessionAction::PowerOff)
@@ -27,6 +27,10 @@ impl State {
         }
         match action {
             Action::Keys(cmd) => self.overlay_action(|lb| lb.keys_cmd(cmd)),
+            Action::KeyboardLayout(cmd) => self.keyboard_layout(cmd),
+            Action::Opacity(cmd) => self.oppas.opacity_cmd(cmd),
+            Action::WindowSettings => self.oppas.toggle_window_settings(),
+            Action::KbdBacklight(cmd) => self.oppas.kbd_backlight_cmd(cmd),
             Action::Spawn(cmd) => {
                 crate::spawn::spawn_shell(lb, &cmd);
             }
@@ -37,10 +41,7 @@ impl State {
                     lb.close_window(id);
                 }
             }
-            Action::Quit => {
-                tracing::info!("quitting");
-                lb.loop_signal.stop();
-            }
+            Action::Quit(cmd) => self.overlay_action(|lb| lb.quit_cmd(cmd)),
             Action::Reload => self.reload_config(),
             Action::Focus(dir) => {
                 // Past the edge of the set, focus moves to the next output that way.
@@ -161,13 +162,24 @@ impl State {
             Action::Notifications(action) => lb.notify_action(action),
             Action::PointerMove(x, y) => {
                 let pos = smithay::utils::Point::from((x, y));
-                let under = self.oppas.pointer_focus(pos);
+                let under = if self.oppas.dragging.is_some() { None } else { self.oppas.pointer_focus_hover(pos) };
                 self.pointer_moved_to(pos, under, smithay::utils::SERIAL_COUNTER.next_serial(), time);
             }
             Action::PointerClick(button) => {
                 use smithay::backend::input::ButtonState;
                 self.pointer_button(button, ButtonState::Pressed, time);
                 self.pointer_button(button, ButtonState::Released, time);
+            }
+            Action::PointerScroll(dx, dy) => {
+                let pos = lb.pointer_location();
+                if lb.panel_hit(pos) {
+                    lb.panel_axis(pos, dx, dy, true);
+                    self.run_effects();
+                }
+            }
+            Action::PointerButton(button, pressed) => {
+                use smithay::backend::input::ButtonState;
+                self.pointer_button(button, if pressed { ButtonState::Pressed } else { ButtonState::Released }, time);
             }
             Action::Touch(cmd) => self.touch_test(cmd),
             Action::Key(cmd, sym) => self.key_test(cmd, sym, time),

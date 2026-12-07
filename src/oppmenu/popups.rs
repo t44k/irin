@@ -9,8 +9,8 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 
-use super::menubar::{PopupAction, PopupView};
-use crate::config::action::NotifyAction;
+use super::menubar::{NotifyRowView, PopupAction, PopupView};
+use crate::config::action::{NotifyAction, NotifyPickCmd};
 use crate::services::state::{Notification, NotifyImage, NotifyMode, NotifyRecord, ReadHow, Urgency, age_label};
 use crate::services::{NotifyCmd, ServiceCmd};
 use crate::state::Oppas;
@@ -280,6 +280,95 @@ pub struct Popups {
     pub plugin_notes: HashMap<u32, super::plugin_notify::PluginNote>,
     /// The last id given to a plugin's notification (they count up from `PLUGIN_IDS`).
     pub last_plugin_id: u32,
+    /// The first pop-up's height on the card (the rail makes room for it).
+    pub(crate) first: f64,
+    /// The waiting notifications chosen from with the keys (Mod+N), its card and its height.
+    pub pick: Option<NotifyPick>,
+    pick_output: Option<String>,
+    pick_height: Height,
+}
+
+/// The waiting notifications under the island, chosen from with the keys (Mod+N).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifyPick {
+    pub output: String,
+    /// The chosen notification, and where it was in the list (where the choice goes when it
+    /// does: new ones come in at the top).
+    pub id: u32,
+    pub at: usize,
+    /// Which of its choices (`pick_choices`) is chosen.
+    pub choice: usize,
+    /// The answer being typed, while replying.
+    pub reply: Option<String>,
+}
+
+/// What can be done to the chosen notification, in the order ←/→ walk them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PickChoice {
+    /// Its default action (brings its app up).
+    Open,
+    /// One of its buttons: the action's key and label.
+    Action(String, String),
+    /// An answer typed in place.
+    Reply,
+    Dismiss,
+}
+
+impl PickChoice {
+    pub fn label(&self) -> String {
+        match self {
+            PickChoice::Open => "Open".into(),
+            PickChoice::Action(_, label) => label.clone(),
+            PickChoice::Reply => "Reply".into(),
+            PickChoice::Dismiss => "Dismiss".into(),
+        }
+    }
+}
+
+/// The chosen notification's choices: open, its buttons (not the reply one), reply if it takes
+/// one, dismiss.
+pub fn pick_choices(n: &Notification) -> Vec<PickChoice> {
+    let mut choices = vec![PickChoice::Open];
+    choices.extend(n.buttons().filter(|(key, _)| key != "inline-reply").map(|(key, label)| PickChoice::Action(key.clone(), label.clone())));
+    if n.can_reply() {
+        choices.push(PickChoice::Reply);
+    }
+    choices.push(PickChoice::Dismiss);
+    choices
+}
+
+/// Where the choice is in `ids` (newest first): the notification `id` wherever it went, else
+/// (gone) the one now where it was. None with none left.
+pub fn resolve_pick(ids: &[u32], id: u32, at: usize) -> Option<(usize, u32)> {
+    if let Some(i) = ids.iter().position(|x| *x == id) {
+        return Some((i, id));
+    }
+    let i = at.min(ids.len().checked_sub(1)?);
+    Some((i, ids[i]))
+}
+
+/// The choice before or after `choice` among `len`, stopping at the ends.
+pub fn step_choice(choice: usize, len: usize, right: bool) -> usize {
+    if right { (choice + 1).min(len.saturating_sub(1)) } else { choice.saturating_sub(1) }
+}
+
+/// The notification list's rows in view at once.
+const NOTIFY_ROWS: usize = 6;
+/// Its heading, a row, the chosen row's body and choices, between rows, and under the last.
+pub(crate) const LIST_HEADER: f64 = 24.0;
+pub(crate) const LIST_ROW: f64 = 44.0;
+pub(crate) const LIST_BODY: f64 = 32.0;
+pub(crate) const LIST_CHOICES: f64 = 36.0;
+pub(crate) const LIST_GAP: f64 = 4.0;
+const LIST_BOTTOM: f64 = 8.0;
+
+/// The notification list's height for `rows`.
+fn notify_area(rows: &[NotifyRowView]) -> f64 {
+    if rows.is_empty() {
+        return 0.0;
+    }
+    let heights: f64 = rows.iter().map(|r| f64::from(r.height)).sum();
+    LIST_HEADER + heights + LIST_GAP * (rows.len() - 1) as f64 + LIST_BOTTOM
 }
 
 /// How many read ones a page of the history brings back.
@@ -717,6 +806,7 @@ impl Oppas {
     /// `notifications …`, the page's buttons and the pop-ups' clicks.
     pub fn notify_action(&mut self, action: NotifyAction) {
         match action {
+            NotifyAction::Pick(cmd) => self.notify_pick_cmd(cmd),
             NotifyAction::Dnd(on) => {
                 let state = &mut self.services_state.notifications;
                 state.dnd = on.unwrap_or(!state.dnd);
@@ -801,7 +891,14 @@ impl Oppas {
         let popup = |id: u32| {
             self.notify_popups.list.iter().find(|p| p.id == id).map(|p| if p.shown { "shown" } else { "waiting" })
         };
+        // The list chosen from with the keys (never the reply being typed).
+        let pick = self.notify_popups.pick.as_ref().map(|pick| {
+            let choices: Vec<String> =
+                state.list.iter().find(|n| n.id == pick.id).map(|n| pick_choices(n).iter().map(PickChoice::label).collect()).unwrap_or_default();
+            json!({ "id": pick.id, "at": pick.at, "choice": pick.choice, "choices": choices, "replying": pick.reply.is_some() })
+        });
         json!({
+            "pick": pick,
             "unread": state.unread(),
             "dnd": state.dnd,
             "keep_history": self.config.notifications.keep_history,
@@ -851,7 +948,9 @@ impl Oppas {
     /// Where pop-ups show now: nowhere while locked or under the control center or the
     /// launcher (they wait), else the focused output's card when it's drawn.
     pub(crate) fn popups_showing(&self) -> Option<Output> {
-        if self.is_locked() || self.oppmenu.panel.is_open() || self.launcher.output.is_some() {
+        // The notification list (Mod+N) shows them all instead.
+        let picking = self.notify_popups.pick.is_some();
+        if self.is_locked() || self.oppmenu.panel.is_open() || self.launcher.output.is_some() || picking {
             return None;
         }
         self.popup_output().filter(|o| self.menu_visible(o))
@@ -953,6 +1052,228 @@ impl Oppas {
         EDGE + popups + GAP * (views.len() - 1) as f64 + more + EDGE
     }
 
+    /// The waiting notifications, newest first.
+    fn pick_ids(&self) -> Vec<u32> {
+        self.services_state.notifications.list.iter().map(|n| n.id).collect()
+    }
+
+    /// `notifications pick …`: the waiting notifications under the island, with the keys.
+    pub fn notify_pick_cmd(&mut self, cmd: NotifyPickCmd) {
+        use NotifyPickCmd as C;
+        if cmd == C::Toggle {
+            if self.notify_popups.pick.is_some() {
+                return self.close_notify_pick();
+            }
+            let ids = self.pick_ids();
+            let Some(output) = self.active_output() else { return };
+            if self.is_locked() || ids.is_empty() || !self.menu_visible(&output) {
+                return;
+            }
+            self.close_launcher();
+            self.close_panel();
+            self.close_picker();
+            self.notify_popups.pick = Some(NotifyPick { output: output.name(), id: ids[0], at: 0, choice: 0, reply: None });
+            return self.refresh_menu();
+        }
+        let Some(mut pick) = self.notify_popups.pick.clone() else { return };
+        let ids = self.pick_ids();
+        let Some((at, id)) = resolve_pick(&ids, pick.id, pick.at) else { return self.close_notify_pick() };
+        let choices = self.services_state.notifications.list.iter().find(|n| n.id == id).map(pick_choices).unwrap_or_default();
+        pick.id = id;
+        pick.at = at;
+        match cmd {
+            C::Up | C::Down => {
+                let next = if cmd == C::Down { (at + 1).min(ids.len() - 1) } else { at.saturating_sub(1) };
+                pick = NotifyPick { id: ids[next], at: next, choice: 0, reply: None, ..pick };
+            }
+            C::Left | C::Right if pick.reply.is_none() => pick.choice = step_choice(pick.choice, choices.len(), cmd == C::Right),
+            C::Left | C::Right => {}
+            C::Select if pick.reply.is_some() => {
+                self.notify_popups.pick = Some(pick);
+                return self.notify_pick_send();
+            }
+            C::Select => match choices.get(pick.choice) {
+                Some(PickChoice::Open) => {
+                    self.close_notify_pick();
+                    return self.notify_action(NotifyAction::Invoke(id, "default".into()));
+                }
+                Some(PickChoice::Action(key, _)) => {
+                    let key = key.clone();
+                    self.close_notify_pick();
+                    return self.notify_action(NotifyAction::Invoke(id, key));
+                }
+                Some(PickChoice::Reply) => pick.reply = Some(String::new()),
+                Some(PickChoice::Dismiss) => {
+                    self.notify_popups.pick = Some(pick);
+                    return self.notify_action(NotifyAction::Dismiss(Some(id)));
+                }
+                None => {}
+            },
+            C::Dismiss => {
+                self.notify_popups.pick = Some(pick);
+                return self.notify_action(NotifyAction::Dismiss(Some(id)));
+            }
+            C::Close if pick.reply.is_some() => pick.reply = None,
+            C::Close => return self.close_notify_pick(),
+            C::Toggle => {}
+        }
+        self.notify_popups.pick = Some(pick);
+        self.refresh_menu();
+    }
+
+    /// A click in the notification list: a row chooses it, a choice does it.
+    pub fn notify_pick_click(&mut self, target: super::menubar::NotifyTarget) {
+        use super::menubar::NotifyTarget;
+        let Some(pick) = self.notify_popups.pick.as_mut() else { return };
+        let (id, choice) = match target {
+            NotifyTarget::Row(id) => (id, None),
+            NotifyTarget::Choice(id, i) => (id, Some(i)),
+        };
+        let Some(at) = self.services_state.notifications.list.iter().position(|n| n.id == id) else { return };
+        if pick.id != id {
+            *pick = NotifyPick { id, at, choice: 0, reply: None, ..pick.clone() };
+        }
+        match choice {
+            Some(i) => {
+                pick.choice = i;
+                pick.reply = None;
+                self.notify_pick_cmd(NotifyPickCmd::Select);
+            }
+            None => self.refresh_menu(),
+        }
+    }
+
+    /// Text typed into the reply being written (straight from the keyboard: never an action,
+    /// so it stays out of the logs).
+    pub fn notify_pick_type(&mut self, text: &str) {
+        if let Some(reply) = self.notify_popups.pick.as_mut().and_then(|p| p.reply.as_mut()) {
+            reply.push_str(text);
+            self.refresh_menu();
+        }
+    }
+
+    pub fn notify_pick_backspace(&mut self) {
+        if let Some(reply) = self.notify_popups.pick.as_mut().and_then(|p| p.reply.as_mut()) {
+            reply.pop();
+            self.refresh_menu();
+        }
+    }
+
+    /// Sends the reply being written (an empty one isn't), and closes the list.
+    pub fn notify_pick_send(&mut self) {
+        let Some(pick) = self.notify_popups.pick.as_ref() else { return };
+        let Some(text) = pick.reply.clone().filter(|t| !t.trim().is_empty()) else { return };
+        let id = pick.id;
+        self.close_notify_pick();
+        self.notify_action(NotifyAction::Reply(id, crate::secret::Secret::new(text)));
+    }
+
+    pub(crate) fn close_notify_pick(&mut self) {
+        if self.notify_popups.pick.take().is_some() {
+            self.refresh_menu();
+        }
+    }
+
+    /// Keeps the list's choice on a notification that's still there (closing it when none is
+    /// left, when locked, or where the island doesn't show), and sizes the card.
+    pub(crate) fn plan_notify_pick(&mut self) {
+        let now = Instant::now();
+        if let Some(pick) = self.notify_popups.pick.clone() {
+            let visible = self.outputs.iter().any(|o| o.output.name() == pick.output && self.menu_visible(&o.output));
+            match resolve_pick(&self.pick_ids(), pick.id, pick.at) {
+                Some((at, id)) if visible && !self.is_locked() => {
+                    let moved = id != pick.id;
+                    self.notify_popups.pick = Some(NotifyPick {
+                        id,
+                        at,
+                        choice: if moved { 0 } else { pick.choice },
+                        reply: if moved { None } else { pick.reply },
+                        ..pick
+                    });
+                }
+                _ => self.notify_popups.pick = None,
+            }
+        }
+        let target = match self.notify_popups.pick.clone() {
+            Some(pick) => {
+                if self.notify_popups.pick_output.as_deref() != Some(&pick.output) {
+                    self.notify_popups.pick_height = Height::default();
+                }
+                self.notify_popups.pick_output = Some(pick.output.clone());
+                notify_area(&self.notify_rows(&pick))
+            }
+            None => 0.0,
+        };
+        let before = self.notify_popups.pick_height.to;
+        self.notify_popups.pick_height.set(target, now, self.config.animations.enabled);
+        if (before - target).abs() >= 0.5
+            && let Some(output) = self.outputs.iter().map(|o| o.output.clone()).find(|o| Some(o.name()) == self.notify_popups.pick_output)
+        {
+            self.queue_redraw(&output);
+        }
+    }
+
+    /// The list's rows in view while `pick` is chosen.
+    fn notify_rows(&self, pick: &NotifyPick) -> Vec<NotifyRowView> {
+        let now = chrono::Local::now();
+        let list = &self.services_state.notifications.list;
+        let start = crate::clipboard::window_start(pick.at, NOTIFY_ROWS);
+        list.iter()
+            .enumerate()
+            .skip(start)
+            .take(NOTIFY_ROWS)
+            .map(|(i, n)| {
+                let selected = i == pick.at;
+                let choices: Vec<String> = if selected { pick_choices(n).iter().map(PickChoice::label).collect() } else { Vec::new() };
+                let body = n.body.trim().to_string();
+                let height = if selected {
+                    LIST_ROW + if body.is_empty() { 0.0 } else { LIST_BODY } + LIST_CHOICES
+                } else {
+                    LIST_ROW
+                };
+                NotifyRowView {
+                    id: n.id,
+                    app: n.app_title().to_string(),
+                    age: age_label(n.received, now),
+                    summary: n.summary.clone(),
+                    body,
+                    image: n.image_src(self.notify_popups.images.contains_key(&n.id)),
+                    glyph: n.plugin.as_deref().and_then(|p| self.oppmenu.plugin_glyph(p)),
+                    critical: n.urgency == Urgency::Critical,
+                    selected,
+                    choices,
+                    choice: if selected { pick.choice } else { 0 },
+                    reply: if selected { pick.reply.clone() } else { None },
+                    reply_hint: n.reply_placeholder.clone().unwrap_or_else(|| "Reply…".into()),
+                    height: height as u32,
+                }
+            })
+            .collect()
+    }
+
+    /// The notification list for `output`'s card, while it's open there, and which of how many
+    /// is chosen.
+    pub fn card_notifs(&self, output: &Output) -> (Vec<NotifyRowView>, Option<(usize, usize)>) {
+        match &self.notify_popups.pick {
+            Some(pick) if pick.output == output.name() => {
+                (self.notify_rows(pick), Some((pick.at + 1, self.services_state.notifications.list.len())))
+            }
+            _ => (Vec::new(), None),
+        }
+    }
+
+    /// How far the notification list reaches below `output`'s menubar.
+    pub fn notify_pick_extension(&self, output: &Output) -> f64 {
+        match &self.notify_popups.pick_output {
+            Some(name) if *name == output.name() => self.notify_popups.pick_height.at(Instant::now()),
+            _ => 0.0,
+        }
+    }
+
+    pub fn notify_pick_animating(&self, output: &Output) -> bool {
+        self.notify_popups.pick_output.as_deref() == Some(&output.name()) && self.notify_popups.pick_height.running(Instant::now())
+    }
+
     /// How far the pop-ups reach below `output`'s menubar.
     pub fn popup_extension(&self, output: &Output) -> f64 {
         match &self.notify_popups.output {
@@ -1020,6 +1341,15 @@ impl Oppas {
             }
             self.notify_popups.output = Some(output.name());
         }
+        // The first card alone, which the rail makes room for.
+        self.notify_popups.first = match &showing {
+            Some(output) => {
+                let width = self.menu_rect_full(output).map_or(0.0, |r| r.size.w);
+                let (views, _) = self.popup_views(width, fold);
+                views.first().map_or(0.0, |v| EDGE + f64::from(v.height) + EDGE)
+            }
+            None => 0.0,
+        };
         let animate = self.config.animations.enabled;
         let before = self.notify_popups.height.to;
         self.notify_popups.height.set(target, now, animate);
@@ -1076,6 +1406,38 @@ impl Oppas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chosen_notification_offers_open_its_buttons_reply_and_dismiss() {
+        let n = Notification {
+            actions: vec![
+                ("default".into(), "Open".into()),
+                ("archive".into(), "Archive".into()),
+                ("inline-reply".into(), "Reply".into()),
+            ],
+            ..Default::default()
+        };
+        let choices = pick_choices(&n);
+        assert_eq!(
+            choices,
+            vec![PickChoice::Open, PickChoice::Action("archive".into(), "Archive".into()), PickChoice::Reply, PickChoice::Dismiss]
+        );
+        // Nothing to answer: no reply.
+        assert_eq!(pick_choices(&Notification::default()), vec![PickChoice::Open, PickChoice::Dismiss]);
+        assert_eq!(step_choice(0, 4, false), 0, "stops at the first");
+        assert_eq!(step_choice(3, 4, true), 3, "and at the last");
+        assert_eq!(step_choice(1, 4, true), 2);
+    }
+
+    #[test]
+    fn the_choice_stays_on_its_notification() {
+        // A new one came in at the top: the choice goes with its notification.
+        assert_eq!(resolve_pick(&[9, 5, 4], 5, 0), Some((1, 5)));
+        // It went: the one now where it was (the last, past the end).
+        assert_eq!(resolve_pick(&[9, 4], 5, 1), Some((1, 4)));
+        assert_eq!(resolve_pick(&[9], 5, 3), Some((0, 9)));
+        assert_eq!(resolve_pick(&[], 5, 0), None);
+    }
 
     #[test]
     fn action_buttons_wrap() {

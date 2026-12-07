@@ -18,6 +18,22 @@ pub struct RailEntry {
     pub pinned: bool,
 }
 
+/// The rail position one on from `current` among `len` boards, round at the ends (as the
+/// rail shows them: pinned boards first); None with fewer than two.
+pub fn rail_step(len: usize, current: usize, forward: bool) -> Option<usize> {
+    if len < 2 {
+        return None;
+    }
+    let current = current.min(len - 1);
+    Some(if forward { (current + 1) % len } else { (current + len - 1) % len })
+}
+
+/// Where `set` is in a rail, wherever it lives.
+pub fn rail_position_of(entries: &[RailEntry], set: Option<SetId>) -> Option<usize> {
+    let set = set?;
+    entries.iter().position(|e| e.set == set)
+}
+
 /// What a ghost board looks like in a rail: its windows' parts of the canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhostView {
@@ -106,18 +122,33 @@ impl Oppas {
         index
     }
 
-    /// Brings up the board at `position` in `ws`'s rail (past the end: the empty one), bringing a
-    /// pinned board over from where it lives. Returns whether anything changed.
-    pub fn select_rail_entry(&mut self, ws: WorkspaceId, position: usize) -> bool {
+    /// Makes the board at `position` in `ws`'s rail (past the end: the empty one) the current
+    /// one, bringing a pinned board over from where it lives; nothing re-arranged or focused yet.
+    /// Returns whether anything changed.
+    pub(crate) fn raise_rail_entry(&mut self, ws: WorkspaceId, position: usize) -> bool {
         let entries = self.rail_entries(ws);
         let Some(entry) = entries.get(position).or(entries.last()).copied() else { return false };
         let Some(index) = self.bring_board(entry.set, entry.owner, ws) else { return false };
         let changed = entry.owner != ws;
         let selected = self.workspace_mut(ws).is_some_and(|w| w.strip.select(index));
-        if changed || selected {
+        changed || selected
+    }
+
+    /// Brings up the board at `position` in `ws`'s rail (past the end: the empty one), bringing a
+    /// pinned board over from where it lives. Returns whether anything changed.
+    pub fn select_rail_entry(&mut self, ws: WorkspaceId, position: usize) -> bool {
+        let changed = self.raise_rail_entry(ws, position);
+        if changed {
             self.after_set_change(ws);
         }
-        changed || selected
+        changed
+    }
+
+    /// The board one on from the current one in `ws`'s rail (pinned boards included), round at
+    /// the ends: `board cycle-next|prev`, `focus-or-board` past the edge, swipes.
+    pub fn rail_neighbour(&self, ws: WorkspaceId, forward: bool) -> Option<usize> {
+        let entries = self.rail_entries(ws);
+        rail_step(entries.len(), self.rail_current(ws, &entries), forward)
     }
 
     /// Whether the board at `position` in `ws`'s rail is the one up on its canvas.
@@ -195,5 +226,28 @@ impl Oppas {
     /// The board with id `set`, wherever it lives, and its workspace.
     pub fn find_set(&self, set: SetId) -> Option<(WorkspaceId, &Set)> {
         self.workspaces.iter().find_map(|w| w.strip.sets.iter().find(|s| s.id == set).map(|s| (w.id, s)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(set: u64, owner: u64, pinned: bool) -> RailEntry {
+        RailEntry { set: SetId(set), owner: WorkspaceId(owner), index: 0, pinned }
+    }
+
+    #[test]
+    fn the_rail_steps_round_with_pinned_boards_on_the_way() {
+        assert_eq!(rail_step(3, 0, true), Some(1));
+        assert_eq!(rail_step(3, 2, true), Some(0), "round at the end");
+        assert_eq!(rail_step(3, 0, false), Some(2), "and at the start");
+        assert_eq!(rail_step(1, 0, true), None, "nowhere to go");
+        assert_eq!(rail_step(3, 9, true), Some(0), "a stale position counts as the last");
+        // A pinned board living in workspace 2 leads workspace 1's rail.
+        let entries = [entry(7, 2, true), entry(1, 1, false), entry(2, 1, false)];
+        assert_eq!(rail_position_of(&entries, Some(SetId(7))), Some(0));
+        assert_eq!(rail_position_of(&entries, Some(SetId(9))), None);
+        assert_eq!(rail_position_of(&entries, None), None);
     }
 }

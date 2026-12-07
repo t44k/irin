@@ -152,7 +152,7 @@ impl Default for General {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Input {
     pub keyboard: Keyboard,
@@ -171,7 +171,11 @@ pub struct Keyboard {
     pub rules: String,
     pub repeat_rate: i32,
     pub repeat_delay: i32,
+    /// Num Lock on as the keymap is made (at the start, after a change).
     pub numlock: bool,
+    /// The keyboard's backlight goes off after this many seconds without input, and comes back
+    /// with the next (0: it stays).
+    pub backlight_off_after: u64,
 }
 
 impl Default for Keyboard {
@@ -185,6 +189,7 @@ impl Default for Keyboard {
             repeat_rate: 25,
             repeat_delay: 600,
             numlock: false,
+            backlight_off_after: 0,
         }
     }
 }
@@ -196,26 +201,35 @@ pub enum AccelProfile {
     Adaptive,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PointerSettings {
     pub accel_profile: Option<AccelProfile>,
     pub accel_speed: Option<f64>,
+    /// Natural (content follows the fingers) scrolling: up and down, and sideways too unless
+    /// `natural_scroll_horizontal` says otherwise.
     pub natural_scroll: Option<bool>,
+    pub natural_scroll_horizontal: Option<bool>,
     pub left_handed: Option<bool>,
     pub middle_emulation: Option<bool>,
+    /// How far a scroll goes: up and down, and sideways unless `scroll_factor_horizontal` is set.
     pub scroll_factor: Option<f64>,
+    pub scroll_factor_horizontal: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TouchpadSettings {
     pub accel_profile: Option<AccelProfile>,
     pub accel_speed: Option<f64>,
     pub natural_scroll: Option<bool>,
+    pub natural_scroll_horizontal: Option<bool>,
     pub left_handed: Option<bool>,
     pub middle_emulation: Option<bool>,
     pub scroll_factor: Option<f64>,
+    pub scroll_factor_horizontal: Option<f64>,
+    /// Off while a mouse is plugged in.
+    pub disable_with_mouse: Option<bool>,
     pub tap: Option<bool>,
     pub tap_and_drag: Option<bool>,
     pub drag_lock: Option<bool>,
@@ -227,7 +241,7 @@ pub struct TouchpadSettings {
     pub disabled_while_typing: Option<bool>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DeviceConfig {
     /// libinput device name, compared case-insensitively with spaces and dashes treated alike.
@@ -301,6 +315,9 @@ pub struct OutputConfig {
     /// The menu island and rail on this output at start: full, compact or hidden
     /// (`[layout.rail] mode` by default).
     pub rail: Option<RailMode>,
+    /// Which side of this output the menu island and rail are on (`[layout.rail] side` by
+    /// default).
+    pub rail_side: Option<RailSide>,
     /// Night light on this monitor (on by default).
     pub night: Option<bool>,
     /// Touch input on this monitor (on by default).
@@ -344,6 +361,15 @@ pub struct LayoutConfig {
     pub gaps_out: f64,
     /// Between tiles of a board.
     pub gaps_in: f64,
+    /// A board with a single window on the canvas shows it to the screen's edges, without a
+    /// border (the rail's side keeps its margin).
+    pub smart_gaps: bool,
+    /// How wide the grab area across the line between two tiles is (logical px): dragging
+    /// there resizes both, even where there is no gap between them.
+    pub resize_grab: f64,
+    /// Tiles never get smaller than their apps say they can be (an app's minimum size): the
+    /// lines between tiles move to make room, where there is room.
+    pub respect_min_size: bool,
     /// The board rail (`[layout.stage]` before).
     #[serde(rename = "rail", alias = "stage")]
     pub stage: StageConfig,
@@ -356,6 +382,9 @@ impl Default for LayoutConfig {
             default: "dwindle".into(),
             gaps_out: 8.0,
             gaps_in: 8.0,
+            smart_gaps: true,
+            resize_grab: 10.0,
+            respect_min_size: false,
             stage: StageConfig::default(),
             groups: GroupsConfig::default(),
         }
@@ -394,9 +423,30 @@ pub struct StageConfig {
     /// Upper bound for live thumbnail refreshes per second.
     pub thumbnail_fps: u32,
     /// How the menu island and the rail show: full, compact (an icon column, the clock as hour
-    /// over minute; hovering it shows it full) or hidden (hovering the screen's left edge shows
-    /// it). `rail cycle` (Mod+M) steps through them on an output.
+    /// over minute; hovering it shows it full) or hidden (hovering the screen's edge on its side
+    /// shows it). `rail cycle` (Mod+M) steps through them on an output.
     pub mode: RailMode,
+    /// Which side of the screen the menu island and the rail are on (`[[output]] rail_side`
+    /// for one monitor).
+    pub side: RailSide,
+}
+
+/// The side of the screen the menu island and the board rail are on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RailSide {
+    #[default]
+    Left,
+    Right,
+}
+
+impl RailSide {
+    pub fn name(self) -> &'static str {
+        match self {
+            RailSide::Left => "left",
+            RailSide::Right => "right",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -447,6 +497,7 @@ impl Default for StageConfig {
             perspective: 4.0,
             thumbnail_fps: 30,
             mode: RailMode::Full,
+            side: RailSide::Left,
         }
     }
 }
@@ -1075,7 +1126,7 @@ impl Default for Clipboard {
             terminals: strings(&["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]),
             history: true,
             keep: 50,
-            show_seconds: 60.0,
+            show_seconds: 5.0,
             persist: true,
             max_size: 16,
             ignore: strings(&["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]),
@@ -1133,7 +1184,12 @@ pub struct WindowRuleConfig {
     /// Show it in every set and workspace of its output: floating above them if it floats
     /// (picture-in-picture windows do by default), else tiled in a band the sets leave free.
     pub pin: Option<bool>,
+    /// How opaque it is while it floats and isn't focused (0.2–1.0).
+    pub opacity: Option<f64>,
 }
+
+/// The least opaque a window gets (a rule's `opacity`, the `opacity` action).
+pub const MIN_OPACITY: f64 = 0.2;
 
 /// A window rule's width or height: logical pixels (`900`) or a share of the output (`"65%"`).
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -1194,6 +1250,7 @@ pub struct WindowRule {
     pub fullscreen: Option<bool>,
     pub new_set: bool,
     pub pin: Option<bool>,
+    pub opacity: Option<f64>,
 }
 
 impl WindowRule {
@@ -1319,6 +1376,10 @@ impl Config {
                 fullscreen: rule.fullscreen,
                 new_set: rule.new_set,
                 pin: rule.pin,
+                opacity: match rule.opacity {
+                    Some(o) if !(0.0..=1.0).contains(&o) => anyhow::bail!("window rule opacity {o}: from 0.2 to 1.0"),
+                    o => o.map(|o| o.clamp(MIN_OPACITY, 1.0)),
+                },
             });
         }
 
@@ -1549,6 +1610,19 @@ mod tests {
     #[test]
     fn unknown_keys_are_rejected() {
         assert!(Config::parse("[general]\nfocus_follows_mice = true\n", None).is_err());
+    }
+
+    #[test]
+    fn the_rail_goes_on_either_side() {
+        assert_eq!(Config::parse("", None).unwrap().layout.stage.side, RailSide::Left, "on the left by default");
+        let config = Config::parse(
+            "[layout.rail]\nside = \"right\"\n\n[[output]]\nmatch = \"HDMI-A-1\"\nrail_side = \"left\"\n",
+            None,
+        )
+        .unwrap();
+        assert_eq!(config.layout.stage.side, RailSide::Right);
+        assert_eq!(config.output_config("HDMI-A-1", "").and_then(|o| o.rail_side), Some(RailSide::Left), "one monitor's own side");
+        assert!(Config::parse("[layout.rail]\nside = \"top\"\n", None).is_err());
     }
 
     #[test]

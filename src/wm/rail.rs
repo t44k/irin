@@ -12,8 +12,11 @@ use smithay::utils::{Logical, Point, Rectangle};
 use super::WorkspaceId;
 use super::output_geometry;
 use crate::config::RailMode;
-use crate::layout::stage::{StageParams, StripLayout, strip_layout};
+use crate::layout::SlotView;
+use crate::layout::stage::{BandParams, Slot, StageParams, StripLayout, pinned_band, strip_layout};
 use crate::layout::tiling::Rect;
+use crate::oppmenu::popups::Height;
+use crate::render::anim::VisualFrame;
 use crate::state::Oppas;
 
 /// The icons-only island's width (its board icons are as wide), the space between it and the
@@ -21,7 +24,7 @@ use crate::state::Oppas;
 pub const COMPACT_ISLAND: f64 = 48.0;
 pub const COMPACT_MARGIN: f64 = 8.0;
 const COMPACT_SPACING: f64 = 8.0;
-/// A hidden rail peeks out when the pointer touches the screen's left edge, this wide.
+/// A hidden rail peeks out when the pointer touches the screen's edge on its side, this wide.
 const EDGE: f64 = 2.0;
 /// How long the peek takes to open or close, and how long it stays after the pointer left.
 const PEEK: Duration = Duration::from_millis(170);
@@ -53,6 +56,63 @@ pub struct RailState {
     peeks: HashMap<String, Peek>,
     /// The output whose rail the pointer is over.
     hover: Option<String>,
+    /// How far each output's island reaches, as last drawn (sampled once a frame).
+    motions: HashMap<String, IslandMotion>,
+    /// The room each output's rail leaves under the island for one item (a pop-up, the latest
+    /// copy), growing and shrinking with it.
+    rooms: HashMap<String, Height>,
+}
+
+/// How far the parts of an island under its menubar reach (logical px), sampled once a frame
+/// so the card, its pinned boards, the rail and hit-testing all go by the same numbers.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IslandMotion {
+    /// The notification list (Mod+N).
+    pub notifs: f64,
+    pub popups: f64,
+    /// The latest copies, or the clipboard list (Mod+B).
+    pub clips: f64,
+    /// The toolbar and tray folding out.
+    pub fold: f64,
+    /// What of all that the rail makes room for: one item at most.
+    pub room: f64,
+}
+
+impl IslandMotion {
+    /// The lists, pop-ups and copies together.
+    pub fn expansion(&self) -> f64 {
+        self.notifs + self.popups + self.clips
+    }
+
+    fn close_to(&self, other: &IslandMotion) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 0.25;
+        near(self.notifs, other.notifs)
+            && near(self.popups, other.popups)
+            && near(self.clips, other.clips)
+            && near(self.fold, other.fold)
+            && near(self.room, other.room)
+    }
+}
+
+/// Where an island ends for the rail, and where its pinned boards are.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct IslandExtent {
+    /// What the rail keeps clear from the island's top: the menubar, the room for one item, the
+    /// fold-out and the pinned boards.
+    pub push: f64,
+    /// The pinned boards' band, the island's last part (global logical).
+    pub band: Rect,
+}
+
+/// The room the rail leaves under the island: the first pop-up, else the latest copy; never the
+/// lists (Mod+B, Mod+N) nor further pop-ups, which show over the rail.
+pub fn room_target(first_popup: f64, copy_strip: f64) -> f64 {
+    if first_popup > 0.0 { first_popup } else { copy_strip }
+}
+
+/// The pinned boards' band in the island.
+fn band_params(area: Rect) -> BandParams {
+    BandParams { pad: 8.0, gap: 8.0, max_h: area.size.h * 0.35 }
 }
 
 /// The rail's margin on the screen's side, from the work area's edge (negative: into the outer
@@ -105,16 +165,24 @@ impl Oppas {
         (self.rail_edge(COMPACT_MARGIN) + COMPACT_ISLAND + COMPACT_MARGIN).max(1.0)
     }
 
-    /// The full rail's layout parameters: on the screen's side only as much margin as keeps the
-    /// island and the boards as far from the edge as from the windows' borders.
-    pub fn full_rail_params(&self) -> StageParams {
+    /// The full rail's layout parameters on `output`: its side, and on the screen's side only as
+    /// much margin as keeps the island and the boards as far from the edge as from the windows'
+    /// borders.
+    pub fn full_rail_params(&self, output: &Output) -> StageParams {
         let stage = &self.config.layout.stage;
-        StageParams { edge_margin: Some(self.rail_edge(stage.strip_margin)), ..StageParams::from(stage) }
+        StageParams { edge_margin: Some(self.rail_edge(stage.strip_margin)), side: self.rail_side(output), ..StageParams::from(stage) }
+    }
+
+    /// Which side of `output` the island and the rail are on: its `[[output]] rail_side`, else
+    /// `[layout.rail] side`.
+    pub fn rail_side(&self, output: &Output) -> crate::config::RailSide {
+        let description = crate::backend::udev::output_description(output);
+        self.config.output_config(&output.name(), &description).and_then(|o| o.rail_side).unwrap_or(self.config.layout.stage.side)
     }
 
     /// The rail's layout parameters on `output` now (`None`: hidden).
     pub fn rail_params(&self, output: &Output) -> Option<StageParams> {
-        let full = self.full_rail_params();
+        let full = self.full_rail_params(output);
         match self.rail_mode(output) {
             RailMode::Full => Some(full),
             RailMode::Compact => Some(StageParams {
@@ -146,14 +214,226 @@ impl Oppas {
     }
 
     /// The rail laid out full-size on `output`'s workspace `ws`, whatever its mode: what the peek
-    /// shows (and where previews of a hidden rail's boards would be).
+    /// shows (and where previews of a hidden rail's boards would be). With the island there, the
+    /// pinned boards are in its band.
     pub fn full_strip_layout(&self, ws: WorkspaceId, output: &Output) -> StripLayout {
         let area = self.workspace_area(ws, output);
         let entries = self.rail_entries(ws);
         let current = self.rail_current(ws, &entries);
         let pinned = entries.iter().filter(|e| e.pinned).count();
         let tail = self.rail_tail_empty(ws, &entries);
-        strip_layout(area, entries.len(), current, &self.full_rail_params(), self.full_top_reserved(), pinned, tail)
+        let params = self.full_rail_params(output);
+        if self.config.menu.enabled {
+            let extent = self.island_extent(ws, output, &self.island_motion(output));
+            return self.island_rail(area, entries.len(), current, &params, pinned, tail, &extent);
+        }
+        strip_layout(area, entries.len(), current, &params, 0.0, pinned, tail)
+    }
+
+    /// The rail with the pinned boards in the island's band: the others below `extent.push`.
+    /// In rail order (pinned first), as every slot user expects.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn island_rail(
+        &self,
+        area: Rect,
+        boards: usize,
+        current: usize,
+        params: &StageParams,
+        pinned: usize,
+        tail: bool,
+        extent: &IslandExtent,
+    ) -> StripLayout {
+        let rest = boards.saturating_sub(pinned).max(1);
+        let mut layout = strip_layout(area, rest, current.saturating_sub(pinned), params, extent.push, 0, tail);
+        if boards <= pinned {
+            layout.slots.clear();
+        }
+        let aspect = layout.stage.size.w / layout.stage.size.h.max(1.0);
+        let (_, rects) = pinned_band(extent.band.loc, extent.band.size.w, pinned, aspect, &band_params(area));
+        let mut slots: Vec<Slot> = rects.into_iter().map(|rect| Slot { rect, tilt: 0.0, bar: false }).collect();
+        slots.append(&mut layout.slots);
+        layout.slots = slots;
+        layout
+    }
+
+    /// How far the parts of `output`'s island reach now.
+    fn island_motion_now(&self, output: &Output) -> IslandMotion {
+        let mut motion = IslandMotion {
+            notifs: self.notify_pick_extension(output),
+            popups: self.popup_extension(output),
+            clips: self.clip_extension(output),
+            fold: self.fold_extension(output),
+            room: 0.0,
+        };
+        let room = self.rail.rooms.get(&output.name()).map_or(0.0, |r| r.at(Instant::now()));
+        // Never room for what isn't showing (yet).
+        motion.room = room.min(motion.expansion());
+        motion
+    }
+
+    /// How far the parts of `output`'s island reach, as last drawn (now, before the first frame).
+    pub fn island_motion(&self, output: &Output) -> IslandMotion {
+        self.rail.motions.get(&output.name()).copied().unwrap_or_else(|| self.island_motion_now(output))
+    }
+
+    /// The pinned boards' band of the island on `output` for workspace `ws`'s rail, at its top
+    /// `origin`: its height and the boards' rects. None in it without the menu, on a special
+    /// workspace's own rail, or while a fullscreen or maximized window covers the island.
+    pub fn island_band_layout(&self, ws: WorkspaceId, output: &Output, origin: Point<f64, Logical>) -> (f64, Vec<Rect>) {
+        let Some(card) = self.menu_rect_full(output) else { return (0.0, Vec::new()) };
+        let Some(workspace) = self.workspace(ws) else { return (0.0, Vec::new()) };
+        let set = workspace.set();
+        if set.fullscreen.or(set.maximized).is_some() {
+            return (0.0, Vec::new());
+        }
+        let pinned = self.rail_entries(ws).iter().filter(|e| e.pinned).count();
+        let area = self.workspace_area(ws, output);
+        let column = (area.size.w * self.config.layout.stage.strip_width).round();
+        let aspect = (area.size.w - column).max(1.0) / area.size.h.max(1.0);
+        pinned_band(origin, card.size.w, pinned, aspect, &band_params(area))
+    }
+
+    /// Where `output`'s island ends for workspace `ws`'s rail and where its pinned boards are,
+    /// for `motion`. The band comes last: under the lists, pop-ups, copies and the fold-out.
+    pub fn island_extent(&self, ws: WorkspaceId, output: &Output, motion: &IslandMotion) -> IslandExtent {
+        let Some(card) = self.menu_rect_full(output) else { return IslandExtent::default() };
+        let top = card.loc.y + card.size.h + motion.expansion() + motion.fold;
+        let (band_h, _) = self.island_band_layout(ws, output, (card.loc.x, top).into());
+        IslandExtent {
+            push: card.size.h + motion.room + motion.fold + band_h,
+            band: Rectangle::new((card.loc.x, top).into(), (card.size.w, band_h).into()),
+        }
+    }
+
+    /// The pinned band's height in `output`'s island as it shows now: full in a full rail, as
+    /// far as the peek is out in a compact or hidden one.
+    pub fn island_band_now(&self, output: &Output) -> f64 {
+        let scale = match self.rail_mode(output) {
+            RailMode::Full => 1.0,
+            _ => self.peek_progress(output),
+        };
+        if scale <= 0.0 {
+            return 0.0;
+        }
+        let Some(ws) = self.rail_workspace(output) else { return 0.0 };
+        self.island_band_layout(ws, output, Point::default()).0 * scale
+    }
+
+    /// The pinned boards in `output`'s island and where they show now: the rail's own pinned
+    /// slots in a full rail (gliding as they move), laid out in the card's band while a compact or
+    /// hidden rail peeks out. Drawn with the island, in front of it, and hit there.
+    pub fn island_pinned_frames(&self, output: &Output) -> Vec<(SlotView, VisualFrame)> {
+        let Some(ws) = self.rail_workspace(output) else { return Vec::new() };
+        let Some(workspace) = self.workspace(ws) else { return Vec::new() };
+        if !self.config.menu.enabled || !workspace.has_strip {
+            return Vec::new();
+        }
+        if self.rail_mode(output) == RailMode::Full {
+            return workspace
+                .slots
+                .iter()
+                .filter(|s| s.pinned)
+                .map(|slot| {
+                    let target = VisualFrame { rect: slot.slot, tilt: slot.tilt, thumbnail: true };
+                    (*slot, self.animations.slot_frame(slot.set, target))
+                })
+                .collect();
+        }
+        let band = self.island_band_now(output);
+        let Some(card) = self.menu_card_rect(output) else { return Vec::new() };
+        if band <= 0.0 {
+            return Vec::new();
+        }
+        let origin = Point::from((card.loc.x, card.loc.y + card.size.h - band));
+        let (_, rects) = self.island_band_layout(ws, output, origin);
+        let current = workspace.strip.current;
+        self.rail_entries(ws)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, e)| e.pinned)
+            .zip(rects)
+            .filter_map(|((position, entry), rect)| {
+                let ghost = (entry.owner != ws).then_some(entry.owner);
+                let set = self.workspace(entry.owner)?.strip.sets.get(entry.index)?;
+                let view = SlotView {
+                    set: entry.set,
+                    index: position,
+                    slot: rect,
+                    tilt: 0.0,
+                    current: ghost.is_none() && entry.index == current,
+                    empty: set.is_empty(),
+                    pinned: true,
+                    ghost,
+                    bar: false,
+                };
+                Some((view, VisualFrame { rect, tilt: 0.0, thumbnail: true }))
+            })
+            .collect()
+    }
+
+    /// Once a frame, before drawing `output`: samples its island, and when that moved the
+    /// pinned boards or the rail's room, lays the rail out again (following it frame by frame,
+    /// without starting slot animations of its own).
+    pub fn follow_island(&mut self, output: &Output) {
+        let motion = self.island_motion_now(output);
+        let before = self.rail.motions.insert(output.name(), motion);
+        if before.is_some_and(|b| b.close_to(&motion)) {
+            return;
+        }
+        if !self.config.menu.enabled || self.rail_mode(output) != RailMode::Full {
+            return;
+        }
+        let Some(ws) = self.rail_workspace(output) else { return };
+        let new = self.island_extent(ws, output, &motion);
+        if let Some(before) = before {
+            let old = self.island_extent(ws, output, &before);
+            let near = |a: f64, b: f64| (a - b).abs() < 0.25;
+            if near(old.push, new.push) && near(old.band.loc.y, new.band.loc.y) {
+                return;
+            }
+        }
+        tracing::trace!(output = %output.name(), push = new.push, band = new.band.loc.y, "the rail follows the island");
+        self.arrange_output_as(output, super::ops::SlotMotion::Follow);
+    }
+
+    /// Sizes each output's room under its island: the first pop-up, else the latest copy.
+    pub fn plan_room(&mut self) {
+        let now = Instant::now();
+        let animate = self.config.animations.enabled;
+        let showing = self.popups_showing();
+        let outputs: Vec<Output> = self.outputs.iter().map(|o| o.output.clone()).collect();
+        for output in outputs {
+            let first = if showing.as_ref() == Some(&output) { self.notify_popups.first } else { 0.0 };
+            let target = room_target(first, self.copy_strip(&output));
+            let room = self.rail.rooms.entry(output.name()).or_default();
+            let before = room.to;
+            room.set(target, now, animate);
+            if (before - target).abs() >= 0.5 {
+                self.queue_redraw(&output);
+            }
+        }
+    }
+
+    /// What `oppas msg outputs` says of the island: the card, what the rail keeps clear, the
+    /// pinned band and the room for one item.
+    pub fn island_snapshot(&self, output: &Output) -> serde_json::Value {
+        let card = self.menu_card_rect(output);
+        let motion = self.island_motion(output);
+        let extent = self.rail_workspace(output).map(|ws| self.island_extent(ws, output, &motion));
+        let rect = |r: Rect| [r.loc.x, r.loc.y, r.size.w, r.size.h];
+        serde_json::json!({
+            "card": card.map(rect),
+            "push": extent.map(|e| e.push),
+            "band": extent.map(|e| rect(e.band)),
+            "room": motion.room,
+            "expansion": motion.expansion(),
+            "fold": motion.fold,
+        })
+    }
+
+    /// The room under `output`'s island is growing or shrinking (keep drawing frames).
+    pub fn room_animating(&self, output: &Output) -> bool {
+        self.rail.rooms.get(&output.name()).is_some_and(|r| r.running(Instant::now()))
     }
 
     /// How far the rail has expanded over the canvas on `output`: 0 compact (or hidden), 1 full.
@@ -172,7 +452,9 @@ impl Oppas {
         }
         let busy = self.popup_extension(output) > 0.0
             || self.clip_extension(output) > 0.0
-            || self.clipboard.picker.as_ref().is_some_and(|p| p.output == output.name());
+            || self.notify_pick_extension(output) > 0.0
+            || self.clipboard.picker.as_ref().is_some_and(|p| p.output == output.name())
+            || self.notify_popups.pick.as_ref().is_some_and(|p| p.output == output.name());
         if busy { 1.0 } else { self.peek_progress(output) }
     }
 
@@ -187,12 +469,18 @@ impl Oppas {
         let column = (area.size.w * stage.strip_width).round();
         let m = stage.strip_margin;
         let edge = self.rail_edge(m);
-        // As far from the top as the windows are, and from the screen's edge as from them.
-        Some(Rectangle::new((area.loc.x + edge, area.loc.y).into(), ((column - edge - m).max(1.0), self.config.menu.height).into()))
+        let w = (column - edge - m).max(1.0);
+        // As far from the top as the windows are, and from the screen's edge as from them (the
+        // left edge, or the right).
+        let x = match self.rail_side(output) {
+            crate::config::RailSide::Left => area.loc.x + edge,
+            crate::config::RailSide::Right => area.loc.x + area.size.w - edge - w,
+        };
+        Some(Rectangle::new((x, area.loc.y).into(), (w, self.config.menu.height).into()))
     }
 
     /// The island as it shows now: full, compact (growing to full while expanded), or, hidden,
-    /// sliding in from the left edge while expanded.
+    /// sliding in from the screen's edge on its side while expanded.
     pub fn menu_rect(&self, output: &Output) -> Option<Rect> {
         let full = self.menu_rect_full(output)?;
         let e = self.island_expansion(output);
@@ -201,14 +489,33 @@ impl Oppas {
             RailMode::Compact => {
                 let ws = self.output_state(output)?.workspace;
                 let area = self.workspace_area(ws, output);
-                let (x, w, h) = (area.loc.x + self.rail_edge(COMPACT_MARGIN), COMPACT_ISLAND, self.compact_island_height(output));
-                Some(Rectangle::new((lerp(x, full.loc.x, e), full.loc.y).into(), (lerp(w, full.size.w, e), lerp(h, full.size.h, e)).into()))
+                let (w, h) = (COMPACT_ISLAND, self.compact_island_height(output));
+                let x = match self.rail_side(output) {
+                    crate::config::RailSide::Left => area.loc.x + self.rail_edge(COMPACT_MARGIN),
+                    crate::config::RailSide::Right => area.loc.x + area.size.w - self.rail_edge(COMPACT_MARGIN) - w,
+                };
+                // Growing toward the canvas as it expands (its outer edge stays).
+                let (wide, high) = (lerp(w, full.size.w, e), lerp(h, full.size.h, e));
+                let x = match self.rail_side(output) {
+                    crate::config::RailSide::Left => lerp(x, full.loc.x, e),
+                    crate::config::RailSide::Right => lerp(x + w, full.loc.x + full.size.w, e) - wide,
+                };
+                Some(Rectangle::new((x, full.loc.y).into(), (wide, high).into()))
             }
             RailMode::Hidden if e <= 0.0 => None,
             RailMode::Hidden => {
-                let left = output_geometry(output).loc.x as f64;
-                let away = full.loc.x - left + full.size.w;
-                Some(Rectangle::new((full.loc.x - away * (1.0 - e), full.loc.y).into(), full.size))
+                let geo = output_geometry(output).to_f64();
+                let x = match self.rail_side(output) {
+                    crate::config::RailSide::Left => {
+                        let away = full.loc.x - geo.loc.x + full.size.w;
+                        full.loc.x - away * (1.0 - e)
+                    }
+                    crate::config::RailSide::Right => {
+                        let away = geo.loc.x + geo.size.w - full.loc.x;
+                        full.loc.x + away * (1.0 - e)
+                    }
+                };
+                Some(Rectangle::new((x, full.loc.y).into(), full.size))
             }
         }
     }
@@ -228,14 +535,25 @@ impl Oppas {
         let geo = output_geometry(output).to_f64();
         let ws = self.output_state(output)?.workspace;
         let area = self.workspace_area(ws, output);
-        let right = if open {
-            area.loc.x + (area.size.w * self.config.layout.stage.strip_width).round()
+        // How far in from the screen's edge on the rail's side the region reaches.
+        let reach = if open {
+            (area.size.w * self.config.layout.stage.strip_width).round()
         } else if mode == RailMode::Compact {
-            area.loc.x + self.compact_width()
+            self.compact_width()
         } else {
-            geo.loc.x + EDGE
+            EDGE
         };
-        Some(Rectangle::new(geo.loc, (right - geo.loc.x, geo.size.h).into()))
+        Some(match self.rail_side(output) {
+            crate::config::RailSide::Left => {
+                let right = if open || mode == RailMode::Compact { area.loc.x + reach } else { geo.loc.x + reach };
+                Rectangle::new(geo.loc, (right - geo.loc.x, geo.size.h).into())
+            }
+            crate::config::RailSide::Right => {
+                let geo_right = geo.loc.x + geo.size.w;
+                let left = if open || mode == RailMode::Compact { area.loc.x + area.size.w - reach } else { geo_right - reach };
+                Rectangle::new((left, geo.loc.y).into(), (geo_right - left, geo.size.h).into())
+            }
+        })
     }
 
     /// The pointer moved to `pos`: over a compact rail (or a hidden one's edge) the rail
@@ -293,7 +611,7 @@ impl Oppas {
         let state = &self.services_state.notifications;
         let bell = state.dnd || state.unread() > 0;
         let stationary = state.list.iter().filter(|n| n.mode == crate::services::state::NotifyMode::Stationary).count();
-        self.config.menu.height + crate::oppmenu::menubar::compact_extra(bell, stationary)
+        crate::oppmenu::menubar::compact_base(self.config.menu.height) + crate::oppmenu::menubar::compact_extra(bell, stationary)
     }
 
     /// The peek is opening or closing on `output` (keep drawing frames).
@@ -305,6 +623,19 @@ impl Oppas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rail_makes_room_for_one_item() {
+        // The first pop-up, else the latest copy; the lists never (they come in as 0 here).
+        assert_eq!(room_target(120.0, 70.0), 120.0);
+        assert_eq!(room_target(0.0, 70.0), 70.0);
+        assert_eq!(room_target(0.0, 0.0), 0.0);
+        let motion = IslandMotion { popups: 300.0, room: 120.0, ..IslandMotion::default() };
+        // Three pop-ups showing: the rail moves for the first only.
+        assert!(motion.room < motion.expansion());
+        assert!(motion.close_to(&IslandMotion { popups: 300.1, ..motion }));
+        assert!(!motion.close_to(&IslandMotion { fold: 2.0, ..motion }));
+    }
     use crate::config::StageConfig;
 
     fn work() -> Rect {

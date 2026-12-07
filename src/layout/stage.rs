@@ -5,9 +5,43 @@
 //! its natural height, and the others tilt further the farther they are from it (cover flow), so
 //! that every slot always fits. The rest of the work area is the stage.
 
-use smithay::utils::{Logical, Rectangle, Size};
+use smithay::utils::{Logical, Point, Rectangle, Size};
 
 use crate::config::StageConfig;
+
+/// The most of the column's height the band above it may keep (the island with its pinned
+/// boards, its fold-out and a pop-up can be tall): the rail keeps the rest.
+pub const MAX_RESERVED: f64 = 0.8;
+
+/// How the pinned boards sit in the island's band.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandParams {
+    /// From the band's sides (and its top and bottom).
+    pub pad: f64,
+    /// Between two boards.
+    pub gap: f64,
+    /// The band's tallest; the boards shrink together beyond it.
+    pub max_h: f64,
+}
+
+/// `n` pinned boards under each other in a band `width` wide at `origin`, each of the canvas's
+/// shape (`aspect` = width / height), as wide as the band less `pad` on both sides; shrunk
+/// together (and centred) to keep the band within `max_h`. Returns the band's height and the
+/// boards' rects.
+pub fn pinned_band(origin: Point<f64, Logical>, width: f64, n: usize, aspect: f64, p: &BandParams) -> (f64, Vec<Rectangle<f64, Logical>>) {
+    if n == 0 {
+        return (0.0, Vec::new());
+    }
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 16.0 / 9.0 };
+    let full_w = (width - 2.0 * p.pad).max(1.0);
+    let gaps = p.gap * (n - 1) as f64;
+    let room = (p.max_h - 2.0 * p.pad - gaps).max(10.0 * n as f64);
+    let h = (full_w / aspect).min(room / n as f64).max(1.0);
+    let w = h * aspect;
+    let x = origin.x + p.pad + (full_w - w) / 2.0;
+    let rects = (0..n).map(|i| Rectangle::new((x, origin.y + p.pad + i as f64 * (h + p.gap)).into(), (w, h).into())).collect();
+    (2.0 * p.pad + n as f64 * h + gaps, rects)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StageParams {
@@ -24,6 +58,8 @@ pub struct StageParams {
     /// The margin on the column's screen-edge side, instead of `strip_margin` (the compact rail
     /// leaves that side to the outer gap).
     pub edge_margin: Option<f64>,
+    /// Which side of the work area the column is on.
+    pub side: crate::config::RailSide,
 }
 
 impl From<&StageConfig> for StageParams {
@@ -36,6 +72,7 @@ impl From<&StageConfig> for StageParams {
             column: None,
             square: false,
             edge_margin: None,
+            side: config.side,
         }
     }
 }
@@ -52,7 +89,7 @@ pub struct Slot {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripLayout {
     pub stage: Rectangle<f64, Logical>,
-    /// The left column, below the reserved band.
+    /// The rail's column (on the left, or the right), below the reserved band.
     pub column: Rectangle<f64, Logical>,
     /// In strip order.
     pub slots: Vec<Slot>,
@@ -81,20 +118,21 @@ pub fn strip_layout(
 ) -> StripLayout {
     let n = n.max(1);
     let strip_w = p.column.unwrap_or_else(|| (work.size.w * p.strip_width).round()).min(work.size.w);
-    let stage = Rectangle::new(
-        (work.loc.x + strip_w, work.loc.y).into(),
-        ((work.size.w - strip_w).max(1.0), work.size.h).into(),
-    );
-    let reserved = top_reserved.clamp(0.0, work.size.h * 0.5);
+    let right = p.side == crate::config::RailSide::Right;
+    // The column on its side of the work area, the canvas (stage) beside it.
+    let (column_x, stage_x) = if right { (work.loc.x + work.size.w - strip_w, work.loc.x) } else { (work.loc.x, work.loc.x + strip_w) };
+    let stage = Rectangle::new((stage_x, work.loc.y).into(), ((work.size.w - strip_w).max(1.0), work.size.h).into());
+    let reserved = top_reserved.clamp(0.0, work.size.h * MAX_RESERVED);
     let column = Rectangle::new(
-        (work.loc.x, work.loc.y + reserved).into(),
+        (column_x, work.loc.y + reserved).into(),
         (strip_w, (work.size.h - reserved).max(1.0)).into(),
     );
 
+    // The screen-edge margin goes on the screen's side, the strip margin on the canvas's.
     let edge = p.edge_margin.unwrap_or(p.strip_margin);
     let slot_w = (strip_w - edge - p.strip_margin).max(1.0);
     let natural_ideal = if p.square { slot_w } else { slot_w * stage.size.h / stage.size.w };
-    let x = column.loc.x + edge;
+    let x = column.loc.x + if right { p.strip_margin } else { edge };
     let pinned = pinned.min(n);
     let mut slots = Vec::with_capacity(n);
     let mut rest = column;
@@ -243,6 +281,34 @@ pub fn thumbnail_box(
 mod tests {
     use super::*;
 
+    #[test]
+    fn pinned_boards_stack_in_the_band() {
+        let p = BandParams { pad: 8.0, gap: 8.0, max_h: 1000.0 };
+        assert_eq!(pinned_band((0.0, 0.0).into(), 316.0, 0, 1.6, &p), (0.0, Vec::new()), "no band without them");
+        // One board: the band's width less the padding, the canvas's shape.
+        let (h, rects) = pinned_band((10.0, 100.0).into(), 316.0, 1, 1.5, &p);
+        assert_eq!(rects[0], Rectangle::new((18.0, 108.0).into(), (300.0, 200.0).into()));
+        assert_eq!(h, 216.0);
+        // Two under each other, a gap apart.
+        let (h, rects) = pinned_band((0.0, 0.0).into(), 316.0, 2, 1.5, &p);
+        assert_eq!(rects[1].loc.y, 8.0 + 200.0 + 8.0);
+        assert_eq!(h, 8.0 + 200.0 + 8.0 + 200.0 + 8.0);
+        // Too tall: they shrink together, centred, the shape kept.
+        let small = BandParams { max_h: 216.0, ..p };
+        let (h, rects) = pinned_band((0.0, 0.0).into(), 316.0, 2, 1.5, &small);
+        assert_eq!(h, 216.0);
+        assert_eq!(rects[0].size, Size::from((144.0, 96.0)));
+        assert_eq!(rects[0].loc.x, 8.0 + (300.0 - 144.0) / 2.0);
+    }
+
+    #[test]
+    fn a_tall_island_keeps_the_rail_clear() {
+        let work = Rectangle::new((0.0, 0.0).into(), (1728.0, 1080.0).into());
+        let p = StageParams::from(&StageConfig::default());
+        let layout = strip_layout(work, 3, 0, &p, 700.0, 0, true);
+        assert!(layout.slots.iter().all(|s| s.rect.loc.y >= 700.0), "{:?}", layout.slots);
+    }
+
     fn params() -> StageParams {
         (&StageConfig::default()).into()
     }
@@ -294,6 +360,24 @@ mod tests {
         assert_eq!(layout.slots.len(), 1);
         assert_eq!(layout.stage.loc.x, (1728.0f64 * 0.18).round());
         assert_eq!(layout.slots[0].tilt, 0.0);
+    }
+
+    #[test]
+    fn the_rail_mirrors_onto_the_right() {
+        let left = params();
+        let right = StageParams { side: crate::config::RailSide::Right, edge_margin: Some(4.0), ..params() };
+        let left_layout = strip_layout(work(), 5, 2, &StageParams { edge_margin: Some(4.0), ..left }, 72.0, 0, false);
+        let layout = strip_layout(work(), 5, 2, &right, 72.0, 0, false);
+        let strip_w = (1728.0f64 * 0.18).round();
+        assert_eq!(layout.stage.loc.x, 0.0, "the canvas on the left");
+        assert_eq!(layout.stage.size.w, 1728.0 - strip_w);
+        assert_eq!(layout.column.loc.x, 1728.0 - strip_w, "the column on the right");
+        for (l, r) in left_layout.slots.iter().zip(&layout.slots) {
+            // The same slots, mirrored: the screen-edge margin now on the right.
+            assert!((r.rect.loc.x - (1728.0 - (l.rect.loc.x + l.rect.size.w))).abs() < 1e-6, "{l:?} {r:?}");
+            assert_eq!((r.rect.loc.y, r.rect.size, r.tilt), (l.rect.loc.y, l.rect.size, l.tilt));
+            assert!(r.rect.loc.x + r.rect.size.w <= 1728.0 - 4.0 + 1e-6);
+        }
     }
 
     #[test]

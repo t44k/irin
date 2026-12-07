@@ -444,7 +444,17 @@ pub enum OverlayLayout {
     Keys {
         area: Rect,
     },
+    /// "Quit oppas?": a card in the middle with its two buttons.
+    Quit {
+        card: Rect,
+        stay: Rect,
+        quit: Rect,
+    },
 }
+
+/// The quit question's card and its buttons.
+const QUIT_CARD: (f64, f64) = (440.0, 200.0);
+const QUIT_BUTTON: (f64, f64) = (168.0, 44.0);
 
 /// What the pointer is over.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -452,6 +462,8 @@ enum OverlayHit {
     Window(usize),
     Board(usize, usize),
     Share(usize),
+    /// The quit question's buttons: true for Quit.
+    Quit(bool),
 }
 
 impl Oppas {
@@ -465,6 +477,15 @@ impl Oppas {
         let avail = (geo.size.w - 2.0 * MARGIN).max(1.0);
         match &overlay.kind {
             OverlayKind::Keys { .. } => OverlayLayout::Keys { area: geo },
+            OverlayKind::Quit { .. } => {
+                let (cw, ch) = QUIT_CARD;
+                let card = Rectangle::new((geo.loc.x + (geo.size.w - cw) / 2.0, geo.loc.y + (geo.size.h - ch) / 2.0).into(), (cw, ch).into());
+                let (bw, bh) = QUIT_BUTTON;
+                let y = card.loc.y + ch - 24.0 - bh;
+                let stay = Rectangle::new((card.loc.x + cw / 2.0 - 8.0 - bw, y).into(), (bw, bh).into());
+                let quit = Rectangle::new((card.loc.x + cw / 2.0 + 8.0, y).into(), (bw, bh).into());
+                OverlayLayout::Quit { card, stay, quit }
+            }
             OverlayKind::Switcher { switcher, ring } => {
                 let n = switcher.entries.len();
                 let h0 = (geo.size.h * 0.2).clamp(90.0, 300.0);
@@ -647,6 +668,15 @@ impl Oppas {
             OverlayLayout::Share { cells, .. } => cells.iter().find(|c| c.card.contains(pos)).map(|c| OverlayHit::Share(c.index)),
             // A click anywhere closes it.
             OverlayLayout::Keys { .. } => None,
+            OverlayLayout::Quit { stay, quit, .. } => {
+                if quit.contains(pos) {
+                    Some(OverlayHit::Quit(true))
+                } else if stay.contains(pos) {
+                    Some(OverlayHit::Quit(false))
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -654,6 +684,19 @@ impl Oppas {
     pub fn overlay_hover(&mut self, pos: Point<f64, Logical>) {
         if let Some(OverlayHit::Share(index)) = self.overlay_hit(pos) {
             return self.share_select(index);
+        }
+        // The quit question's buttons light up under the pointer.
+        let quit_hover = match self.overlay_hit(pos) {
+            Some(OverlayHit::Quit(yes)) => Some(yes),
+            _ => None,
+        };
+        if let Some(Overlay { kind: OverlayKind::Quit { hover }, output, .. }) = self.overlay.as_mut() {
+            if *hover != quit_hover {
+                *hover = quit_hover;
+                let output = output.clone();
+                self.queue_redraw(&output);
+            }
+            return;
         }
         let Some(OverlayHit::Window(index)) = self.overlay_hit(pos) else { return };
         if let Some(Overlay { kind: OverlayKind::Switcher { switcher, ring }, output, .. }) = self.overlay.as_mut()
@@ -670,6 +713,9 @@ impl Oppas {
     /// closes it.
     pub fn overlay_click(&mut self, pos: Point<f64, Logical>) {
         let hit = self.overlay_hit(pos);
+        if hit == Some(OverlayHit::Quit(true)) {
+            return self.quit_now();
+        }
         let Some(overlay) = self.overlay.as_mut() else { return };
         match (hit, &mut overlay.kind) {
             (Some(OverlayHit::Window(index)), OverlayKind::Switcher { switcher, .. }) => switcher.selected = index,
@@ -708,6 +754,7 @@ impl Oppas {
                 self.share_elements(renderer, shaders, output, scale, shown, &cells, ring, title, &headings, out)
             }
             OverlayLayout::Keys { area } => self.keys_elements(renderer, output, scale, shown, area, out),
+            OverlayLayout::Quit { card, stay, quit } => self.quit_elements(renderer, output, scale, shown, (card, stay, quit), out),
         }
     }
 
@@ -727,6 +774,66 @@ impl Oppas {
         buffer.update(renderer, key, size, |cr| {
             cr.scale(scale, scale);
             draw_key_sheet(cr, &fonts, &colors, radius, (w, h), &sections);
+        });
+        out.extend(buffer.element(loc, shown as f32).map(OutputElements::Ui));
+    }
+
+    /// The quit question: its card, what it asks, and its buttons (the keys that answer on
+    /// them), the one under the pointer lit.
+    fn quit_elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        scale: f64,
+        shown: f64,
+        (card, stay, quit): (Rect, Rect, Rect),
+        out: &mut Vec<OutputElements>,
+    ) {
+        let Some(OverlayKind::Quit { hover }) = self.overlay.as_ref().map(|o| &o.kind) else { return };
+        let hover = *hover;
+        let fonts = crate::ui::node::text::Fonts::new(&self.config.ui);
+        let (colors, palette) = (self.theme.colors, self.theme.palette.clone());
+        let radius = self.config.ui.radius;
+        let size: Size<i32, Physical> = card.size.to_physical_precise_round(scale);
+        let loc: Point<i32, Physical> = (card.loc - output_geometry(output).loc.to_f64()).to_physical_precise_round(scale);
+        let key = key_of((hover, (size.w, size.h, scale.to_bits()), self.theme.generation, style_key(&self.config.ui)));
+        let (w, h) = (card.size.w, card.size.h);
+        let local = |r: Rect| (r.loc.x - card.loc.x, r.loc.y - card.loc.y, r.size.w, r.size.h);
+        let (stay, quit) = (local(stay), local(quit));
+        let buffer = self.renderables.overlay_labels.entry((1 << 59) + 1).or_default();
+        buffer.update(renderer, key, size, |cr| {
+            cr.scale(scale, scale);
+            rounded_rect(cr, 0.0, 0.0, w, h, [radius; 4]);
+            set_color(cr, colors.bg.with_alpha(0.98));
+            let _ = cr.fill_preserve();
+            set_color(cr, colors.highlight);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            let title = layout_on(cr, &fonts.scaled(1.4, true), "Quit oppas?", Some(w - 48.0), false);
+            let (tw, _) = layout_size(&title);
+            cr.move_to((w - tw) / 2.0, 30.0);
+            set_color(cr, colors.fg);
+            pangocairo::functions::show_layout(cr, &title);
+            let body = layout_on(cr, &fonts.small, "Every app in this session closes with it.", Some(w - 48.0), false);
+            let (bw, _) = layout_size(&body);
+            cr.move_to((w - bw) / 2.0, 74.0);
+            set_color(cr, colors.dim);
+            pangocairo::functions::show_layout(cr, &body);
+            let button = |(x, y, bw, bh): (f64, f64, f64, f64), label: &str, fill: crate::config::Color, ink: crate::config::Color| {
+                rounded_rect(cr, x, y, bw, bh, [bh / 2.0; 4]);
+                set_color(cr, fill);
+                let _ = cr.fill();
+                let text = layout_on(cr, &fonts.scaled(1.0, true), label, Some(bw - 16.0), false);
+                let (lw, lh) = layout_size(&text);
+                cr.move_to(x + (bw - lw) / 2.0, y + (bh - lh) / 2.0);
+                set_color(cr, ink);
+                pangocairo::functions::show_layout(cr, &text);
+            };
+            let stay_fill = colors.fg.with_alpha(if hover == Some(false) { 0.16 } else { 0.08 });
+            button(stay, "Stay  (N)", stay_fill, colors.fg);
+            let error = palette.get(crate::theme::Role::Error);
+            let quit_fill = if hover == Some(true) { error } else { error.with_alpha(0.85) };
+            button(quit, "Quit  (Y)", quit_fill, palette.get(crate::theme::Role::OnError));
         });
         out.extend(buffer.element(loc, shown as f32).map(OutputElements::Ui));
     }
@@ -766,7 +873,7 @@ impl Oppas {
                     Some((id, scale * (c.picture.size.w / f64::from(w.max(1))).min(1.0)))
                 })
                 .collect(),
-            OverlayLayout::Keys { .. } => return,
+            OverlayLayout::Keys { .. } | OverlayLayout::Quit { .. } => return,
         };
         let fps = self.config.layout.stage.thumbnail_fps.max(1);
         let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
@@ -797,6 +904,85 @@ impl Oppas {
             }
         }
         self.schedule_thumbnail_retry(output, retry_in);
+    }
+
+    /// The window settings view's live pictures of the windows its rule picks, where the panel
+    /// laid them out (over their cards).
+    pub(super) fn inspect_elements(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shaders: Option<&Shaders>,
+        output: &Output,
+        scale: f64,
+        out: &mut Vec<OutputElements>,
+    ) {
+        let Some(shaders) = shaders else { return };
+        if self.oppmenu.panel.output.as_ref() != Some(output) {
+            return;
+        }
+        let (Some(panel), Some(inspect)) = (self.oppmenu.panel_rect_drawn(), self.oppmenu.panel.inspect.as_ref()) else { return };
+        let previews: Vec<(WindowId, Rect)> =
+            inspect.previews.iter().map(|(id, r)| (*id, Rectangle::new(r.loc + panel.loc, r.size))).collect();
+        // Fresh copies, as the switcher keeps them.
+        let fps = self.config.layout.stage.thumbnail_fps.max(1);
+        let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+        let now: Duration = self.clock.now().into();
+        let mut retry_in: Option<Duration> = None;
+        let mut made = 0;
+        {
+            let Oppas { oppmenu, windows, .. } = &mut *self;
+            let Some(inspect) = oppmenu.panel.inspect.as_mut() else { return };
+            for (id, r) in &previews {
+                let Some(mapped) = windows.iter().find(|w| w.id == *id) else { continue };
+                let detail = scale * (r.size.w / f64::from(mapped.window.geometry().size.w.max(1))).min(1.0);
+                match thumbnail::due(inspect.thumbs.get(id), mapped.commits, detail, interval, now) {
+                    Due::Fresh => continue,
+                    Due::Later(wait) => {
+                        retry_in = Some(retry_in.map_or(wait, |r| r.min(wait)));
+                        continue;
+                    }
+                    Due::Now if made >= COPIES_PER_FRAME => {
+                        retry_in = Some(Duration::ZERO);
+                        continue;
+                    }
+                    Due::Now => {}
+                }
+                made += 1;
+                let mut slot = inspect.thumbs.remove(id);
+                thumbnail::refresh(renderer, &mut slot, &mapped.window, mapped.commits, detail, now);
+                if let Some(copy) = slot {
+                    inspect.thumbs.insert(*id, copy);
+                }
+            }
+        }
+        self.schedule_thumbnail_retry(output, retry_in);
+        let output_loc = output_geometry(output).loc.to_f64();
+        let focal = self.config.layout.stage.perspective;
+        let Oppas { oppmenu, windows, renderables, .. } = self;
+        let Some(inspect) = oppmenu.panel.inspect.as_ref() else { return };
+        for (id, r) in previews {
+            let Some(mapped) = windows.iter().find(|w| w.id == id) else { continue };
+            let Some(copy) = inspect.thumbs.get(&id).or(mapped.thumbnail.as_ref()) else { continue };
+            let params = PlaneParams {
+                plane: r,
+                tilt: 0.0,
+                focal,
+                sub: Rectangle::from_size((1.0, 1.0).into()),
+                radius: 8.0,
+                border_width: 0.0,
+                border_color: [0.0; 4],
+                alpha: 1.0,
+            };
+            out.push(OutputElements::Thumbnail(plane_element(
+                renderables,
+                shaders,
+                PlaneKey::InspectWindow(id),
+                Fill::Texture(copy),
+                &params,
+                output_loc,
+                scale,
+            )));
+        }
     }
 
     /// What a window's label under its picture says its workspace is.

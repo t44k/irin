@@ -369,9 +369,6 @@ pub struct Clipboard {
     height: Height,
     /// The history has the keyboard (Mod+B): which copy is chosen, and on which card.
     pub picker: Option<Picker>,
-    /// How far below its menubar part the strip on the card's output keeps clear for the latest
-    /// copy (not for the list chosen from with the keys, which shows over it like the launcher).
-    pub band: f64,
     timer: Option<(Instant, RegistrationToken)>,
     save_pending: bool,
     thumbs_tx: Option<channel::Sender<Thumb>>,
@@ -766,7 +763,7 @@ impl Oppas {
     pub fn clip_views(&self) -> Vec<ClipView> {
         let now = chrono::Local::now();
         let (start, count, selected) = match &self.clipboard.picker {
-            Some(picker) => (pick_start(picker.selected), PICK_ROWS, Some(picker.selected)),
+            Some(picker) => (window_start(picker.selected, PICK_ROWS), PICK_ROWS, Some(picker.selected)),
             None => (0, SHOWN, None),
         };
         self.clipboard
@@ -832,6 +829,13 @@ impl Oppas {
         if self.clipboard.picker.is_some() && (self.clipboard.history.is_empty() || self.is_locked()) {
             self.clipboard.picker = None;
         }
+        // The list can't be chosen from where the island doesn't show (a fullscreen window).
+        let hidden = self.clipboard.picker.as_ref().is_some_and(|p| {
+            !self.outputs.iter().any(|o| o.output.name() == p.output && self.menu_visible(&o.output))
+        });
+        if hidden {
+            self.clipboard.picker = None;
+        }
         let picking = self.clipboard.picker.as_ref().map(|p| p.output.clone());
         let output = match &picking {
             Some(name) => self.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == *name),
@@ -862,14 +866,6 @@ impl Oppas {
         {
             self.queue_redraw(output);
         }
-        // The strip makes room for the latest copy (the list chosen from is shown over it).
-        let band = if picking.is_none() { target } else { 0.0 };
-        if (band - self.clipboard.band).abs() >= 0.5 {
-            self.clipboard.band = band;
-            if let Some(output) = &card {
-                self.arrange_output(output);
-            }
-        }
         self.schedule_clip_timer();
     }
 
@@ -885,12 +881,12 @@ impl Oppas {
         Some(PeekView { lines: shown.peek.clone(), mono: shown.mono, image: None })
     }
 
-    /// How far below the menubar part of `output`'s card the strip keeps clear.
-    pub fn clip_band(&self, output: &Output) -> f64 {
-        match &self.clipboard.output {
-            Some(name) if *name == output.name() => self.clipboard.band,
-            _ => 0.0,
-        }
+    /// The latest copy's strip on `output`'s card (its full height), while it shows there on
+    /// its own: the rail makes room for it. Not the list chosen from (Mod+B), which shows over
+    /// the rail.
+    pub fn copy_strip(&self, output: &Output) -> f64 {
+        let here = self.clipboard.output.as_deref() == Some(&output.name());
+        if here && self.clipboard.visible && self.clipboard.picker.is_none() { self.clipboard.height.to } else { 0.0 }
     }
 
     /// `clipboard pick …` (Mod+B): the history under the menubar takes the keyboard; Up and Down
@@ -911,6 +907,7 @@ impl Oppas {
                 if self.oppmenu.panel.is_open() {
                     self.close_panel();
                 }
+                self.close_notify_pick();
                 self.clipboard.picker = Some(Picker { selected: 0, output: output.name() });
             }
             PickCmd::Close => self.close_picker(),
@@ -943,6 +940,13 @@ impl Oppas {
         }
         self.refresh_menu();
         paste
+    }
+
+    /// Closes both lists under the island (the clipboard's and the notifications'), as the
+    /// launcher, the hub or an overlay opens.
+    pub(crate) fn close_pickers(&mut self) {
+        self.close_picker();
+        self.close_notify_pick();
     }
 
     pub(crate) fn close_picker(&mut self) {
@@ -983,10 +987,10 @@ pub fn peek_height(peek: Option<&PeekView>) -> f64 {
     }
 }
 
-/// The first copy in view while the one at `selected` is chosen: the list scrolls only once the
-/// choice goes past its last row.
-fn pick_start(selected: usize) -> usize {
-    (selected + 1).saturating_sub(PICK_ROWS)
+/// The first row in view of a list showing `rows` while the one at `selected` is chosen: it
+/// scrolls only once the choice goes past its last row (the clipboard and notification lists).
+pub fn window_start(selected: usize, rows: usize) -> usize {
+    (selected + 1).saturating_sub(rows)
 }
 
 #[cfg(test)]
@@ -995,10 +999,10 @@ mod tests {
 
     #[test]
     fn the_chosen_copy_stays_in_view() {
-        assert_eq!(pick_start(0), 0);
-        assert_eq!(pick_start(PICK_ROWS - 1), 0);
-        assert_eq!(pick_start(PICK_ROWS), 1);
-        assert_eq!(pick_start(20), 21 - PICK_ROWS);
+        assert_eq!(window_start(0, PICK_ROWS), 0);
+        assert_eq!(window_start(PICK_ROWS - 1, PICK_ROWS), 0);
+        assert_eq!(window_start(PICK_ROWS, PICK_ROWS), 1);
+        assert_eq!(window_start(20, PICK_ROWS), 21 - PICK_ROWS);
     }
 
     fn items(list: &[(&str, &str)]) -> Vec<(String, Arc<[u8]>)> {

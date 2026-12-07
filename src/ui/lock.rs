@@ -257,6 +257,7 @@ impl Oppas {
         self.locker.failures = 0;
         self.locker.clear();
         self.update_fingerprint();
+        self.unlocked_by_user();
         self.refresh_focus();
         self.queue_redraw_all();
     }

@@ -238,8 +238,11 @@ impl Plugin for Home {
             return;
         };
         match self.armed {
-            // Pressed again during its countdown: now.
-            Some((armed, _)) if armed == session => self.run(session, out),
+            // Pressed again during its countdown: it stops.
+            Some((armed, _)) if armed == session => {
+                self.armed = None;
+                out.push(Effect::Changed);
+            }
             _ if session.confirms() => {
                 self.armed = Some((session, Instant::now()));
                 out.push(Effect::WakeIn(FRAME));
@@ -277,5 +280,42 @@ mod tests {
             assert_eq!(Session::from_id(session.id()), Some(session));
         }
         assert!(Session::Reboot.confirms() && !Session::Lock.confirms());
+    }
+
+    #[test]
+    fn a_second_press_stops_the_countdown() {
+        use crate::oppmenu::plugin::Plugin;
+        let mut home = Home::new();
+        let config = crate::config::Config::default();
+        let sysinfo = Default::default();
+        let levels = Default::default();
+        let mut services = crate::services::state::ServicesState::default();
+        services.logind = Some(crate::services::state::LogindState { allowed: true, can_suspend: true, can_reboot: true, can_poweroff: true });
+        let cx = crate::oppmenu::plugin::Cx {
+            now: chrono::Local::now(),
+            config: &config,
+            sysinfo: &sysinfo,
+            levels: &levels,
+            services: &services,
+            keep_awake: Default::default(),
+            awake_hold: None,
+            output: None,
+            widgets: &[],
+            tools: &[],
+            notification_images: &Default::default(),
+            clipboard: &Default::default(),
+            monitors: &Default::default(),
+            night: &Default::default(),
+            plugins: &[],
+            kb_layout: &(0, Vec::new()),
+            input_devices: &[],
+        };
+        let mut out = Vec::new();
+        home.event(UiEvent::Click { id: "session:reboot".into() }, &cx, &mut out);
+        assert!(home.armed.is_some(), "the first press starts the countdown");
+        out.clear();
+        home.event(UiEvent::Click { id: "session:reboot".into() }, &cx, &mut out);
+        assert!(home.armed.is_none(), "the second stops it");
+        assert!(!out.iter().any(|e| matches!(e, Effect::Action(_) | Effect::ClosePanel)), "and nothing runs");
     }
 }

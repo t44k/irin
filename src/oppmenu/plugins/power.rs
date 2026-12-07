@@ -152,10 +152,16 @@ impl Plugin for Power {
                 let view = WidgetView::glyph(profile_glyph(&profiles.active));
                 Some(if profiles.active == "performance" { view.with_color(Role::Tertiary) } else { view })
             }
-            // Only while something is held: it's a reminder.
-            "keep-awake" if cx.keep_awake != KeepAwake::Off => {
-                Some(WidgetView::glyph(keep_awake_glyph(cx.keep_awake)).with_color(Role::Warning))
-            }
+            // Only while something is held: it's a reminder. Keep awake by hand, else media or a
+            // call keeping the session awake (audio, a call, a video, a video call).
+            "keep-awake" if cx.keep_awake != KeepAwake::Off => Some(WidgetView {
+                hint: Some(format!("Kept awake by hand: {}", cx.keep_awake.label().to_lowercase())),
+                ..WidgetView::glyph(keep_awake_glyph(cx.keep_awake)).with_color(Role::Warning)
+            }),
+            "keep-awake" => cx.awake_hold.as_ref().map(|hold| WidgetView {
+                hint: Some(hold.describe()),
+                ..WidgetView::glyph(hold.kind.glyph()).with_color(Role::Warning)
+            }),
             _ => None,
         }
     }

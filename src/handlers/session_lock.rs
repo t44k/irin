@@ -43,6 +43,7 @@ impl SessionLockHandler for State {
         for os in &mut lb.outputs {
             os.lock_surface = None;
         }
+        lb.unlocked_by_user();
         lb.queue_redraw_all();
         lb.refresh_focus();
     }

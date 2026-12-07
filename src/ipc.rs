@@ -191,7 +191,9 @@ impl State {
             Some("version") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
             Some("pointer") => {
                 let pos = lb.pointer_location();
-                json!({ "ok": true, "pointer": [pos.x, pos.y] })
+                // The cursor oppas shows itself (resizing, moving), and whether a drag runs.
+                let cursor = lb.cursor_override.or(lb.hover_cursor).map(|c| c.name());
+                json!({ "ok": true, "pointer": [pos.x, pos.y], "cursor": cursor, "dragging": lb.dragging.is_some() })
             }
             Some("windows") => {
                 let captured = lb.captured_windows();
@@ -237,6 +239,13 @@ impl State {
                             "group": tabs,
                             "visual": visual,
                             "rect": placement.map(|p| [p.rect.loc.x, p.rect.loc.y, p.rect.size.w, p.rect.size.h]),
+                            // What the app itself drew (a tile it won't fit shows it bigger),
+                            // and how small it says it can get.
+                            "size": [w.window.geometry().size.w, w.window.geometry().size.h],
+                            "min_size": [lb.window_min_size(w.id).0, lb.window_min_size(w.id).1],
+                            "opacity": w.opacity,
+                            "drawn_opacity": lb.see_through(w.id),
+                            "moving": lb.animations.is_moving(w.id),
                         })
                     })
                     .collect();
@@ -257,6 +266,14 @@ impl State {
                                 "layout": s.tiling.name(),
                             })).collect::<Vec<_>>(),
                             "current_set": ws.strip.current + 1,
+                            // The rail as laid out: pinned boards first (in the island's band
+                            // with the menu on), ghosts living in other workspaces.
+                            "slots": ws.slots.iter().map(|s| json!({
+                                "rect": [s.slot.loc.x, s.slot.loc.y, s.slot.size.w, s.slot.size.h],
+                                "pinned": s.pinned,
+                                "ghost": s.ghost.and_then(|g| lb.workspace(g)).map(|w| w.name()),
+                                "current": s.current,
+                            })).collect::<Vec<_>>(),
                         })
                     })
                     .collect();
@@ -278,6 +295,7 @@ impl State {
                             "work_area": [os.work_area.loc.x, os.work_area.loc.y, os.work_area.size.w, os.work_area.size.h],
                             "focused": lb.focused_output.as_ref() == Some(&os.output),
                             "rail": lb.rail_mode(&os.output).name(),
+                            "rail_side": lb.rail_side(&os.output).name(),
                             "rail_peek": lb.peek_progress(&os.output),
                             "night": lb.night.outputs.get(&os.output.name()).map(|n| night_json(*n)),
                             "touchscreens": lb.monitors_cx.monitors.iter()
@@ -287,6 +305,7 @@ impl State {
                             "touch": lb.touch_enabled(&os.output),
                             "vrr": backend.vrr_info(&os.output),
                             "vrr_wanted": lb.vrr_wanted(&os.output),
+                            "island": lb.island_snapshot(&os.output),
                         })
                     })
                     .collect();
@@ -357,6 +376,8 @@ impl State {
             }
             Some("overlay") => json!({ "ok": true, "overlay": lb.overlay_snapshot() }),
             Some("captures") => json!({ "ok": true, "captures": lb.capture_snapshot() }),
+            Some("idle") => json!({ "ok": true, "idle": lb.idle_snapshot() }),
+            Some("input") => json!({ "ok": true, "input": lb.input_snapshot() }),
             Some("plugins") => {
                 let mut snapshot = lb.plugins_snapshot();
                 snapshot["ok"] = json!(true);
@@ -397,7 +418,7 @@ fn send_line(stream: &UnixStream, line: &str) -> bool {
 
 const QUERIES: &[&str] = &[
     "version", "windows", "workspaces", "outputs", "focused", "pointer", "theme", "panel", "widgets", "services", "clipboard", "night",
-    "notifications", "interactions", "overlay", "plugins", "captures", "event-stream",
+    "notifications", "interactions", "overlay", "plugins", "captures", "idle", "input", "event-stream",
 ];
 
 /// What night light does on a monitor.

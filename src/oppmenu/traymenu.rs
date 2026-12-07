@@ -159,7 +159,12 @@ impl Oppas {
         let menu = item.has_menu && (button == 0x111 || item.item_is_menu);
         let cmd = match button {
             _ if menu => {
-                let left = self.menu_rect(output).map_or(pos.x, |r| r.loc.x);
+                // Lined up with the island's outer edge (its right one on the right).
+                let left = match self.menu_rect(output) {
+                    Some(r) if self.rail_side(output) == crate::config::RailSide::Right => r.loc.x + r.size.w - WIDTH,
+                    Some(r) => r.loc.x,
+                    None => pos.x,
+                };
                 self.oppmenu.tray_pending = Some((key.clone(), output.name(), left));
                 TrayCmd::OpenMenu { key }
             }

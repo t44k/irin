@@ -1,6 +1,6 @@
 # An oppas plugin: what Settings shows, and what to run (in this folder).
 name = "Fans"
-description = "The fastest fan's speed from hwmon in the menu island, every fan on its page"
+description = "The fastest fan's speed from hwmon in the menu island, every fan on its page (an example: the System page shows fans built in)"
 glyph = "󰈐"
 exec = "./fan-speed"
 api = 1

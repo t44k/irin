@@ -61,6 +61,8 @@ pub struct Mapped {
     pub opened: std::time::Instant,
     /// Floated, tiled, pinned, moved or resized by hand: the rules leave it alone from then on.
     pub by_hand: bool,
+    /// How opaque it is while it floats and isn't focused (`opacity` action, a rule).
+    pub opacity: f32,
 }
 
 impl Mapped {
@@ -122,6 +124,9 @@ pub struct Workspace {
     pub stage: Rect,
     /// The part of the stage the sets tile: all of it but the pinned tiles' bands.
     pub tiling_area: Rect,
+    /// The window alone on the canvas, filling it to the screen's edges without a border
+    /// (`[layout] smart_gaps`).
+    pub solo: Option<WindowId>,
 }
 
 impl Workspace {

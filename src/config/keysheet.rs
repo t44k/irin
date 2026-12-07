@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use smithay::input::keyboard::{Keysym, xkb};
 
-use super::action::{
+use super::action::{BacklightCmd, LayoutCmd, OpacityCmd, 
     Action, ClipAction, ClipRef, DEFAULT_SPECIAL, Direction, ExpandCmd, GroupCmd, KeysCmd, MediaAction, NightCmd, NotifyAction,
     OutputTarget, OverviewCmd, PickCmd, PlaceCmd, SetTarget, Shortcut, ShotTarget, StageCmd, SwitcherCmd, Toggle,
     WorkspaceTarget,
@@ -311,6 +311,9 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
         Action::Weather(None) => one(Apps, 50, "Refresh the weather".into()),
         Action::Weather(Some(place)) => one(Apps, 50, format!("The weather in {place}")),
         Action::Plugin(id, args) => one(Apps, 60, format!("{id}: {}", args.join(" "))),
+        Action::Notifications(NotifyAction::Pick(crate::config::action::NotifyPickCmd::Toggle)) => {
+            one(Apps, 22, "Waiting notifications".into())
+        }
         Action::Notifications(NotifyAction::Clear(_)) => one(Apps, 70, "Clear the notifications".into()),
         Action::Notifications(NotifyAction::MarkRead(_)) => one(Apps, 70, "Mark the notifications read".into()),
         Action::Notifications(NotifyAction::Dismiss(None)) => one(Apps, 71, "Dismiss the newest notification".into()),
@@ -374,7 +377,7 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
             };
             one(Session, 11, text.into())
         }
-        Action::Quit => one(Session, 20, "Quit oppas".into()),
+        Action::Quit(_) => one(Session, 20, "Quit oppas".into()),
         Action::Reload => one(Session, 21, "Reload the config".into()),
         Action::Dpms(toggle) => one(
             Session,
@@ -411,6 +414,36 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
         Action::Night(NightCmd::Auto) => one(Session, 33, "Night light on its schedule".into()),
         Action::PowerProfile(None) => one(Session, 34, "The next power profile".into()),
         Action::PowerProfile(Some(name)) => one(Session, 34, format!("Power profile: {name}")),
+        Action::WindowSettings => one(Windows, 61, "The window's settings (its rule)".into()),
+        Action::Opacity(cmd) => one(
+            Windows,
+            60,
+            match cmd {
+                OpacityCmd::Down => "A floating window more see-through".into(),
+                OpacityCmd::Up => "A floating window less see-through".into(),
+                OpacityCmd::Set(o) => format!("A floating window at {:.0}% opacity", o * 100.0),
+                OpacityCmd::Reset => "A floating window opaque again".into(),
+            },
+        ),
+        Action::KeyboardLayout(cmd) => one(
+            Session,
+            40,
+            match cmd {
+                LayoutCmd::Next => "The next keyboard layout".into(),
+                LayoutCmd::Prev => "The previous keyboard layout".into(),
+                LayoutCmd::Index(n) => format!("Keyboard layout {}", n + 1),
+            },
+        ),
+        Action::KbdBacklight(cmd) => one(
+            Session,
+            41,
+            match cmd {
+                BacklightCmd::Up => "Keyboard backlight brighter".into(),
+                BacklightCmd::Down => "Keyboard backlight dimmer".into(),
+                BacklightCmd::Toggle => "Keyboard backlight on or off".into(),
+                BacklightCmd::Set(n) => format!("Keyboard backlight at level {n}"),
+            },
+        ),
 
         // Mouse binds.
         Action::MoveWindow => one(Pointer, 10, "Drag a window".into()),
@@ -418,6 +451,14 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
 
         _ => None,
     }
+}
+
+/// The keys of the first bind that does `action` ("Super+Shift+Space"), if one does.
+pub fn bind_keys(config: &Config, action: &Action) -> Option<String> {
+    let bind = config.compiled.binds.iter().find(|b| &b.action == action)?;
+    let mut caps = mod_caps(bind.combo.mods);
+    caps.push(key_label(bind.combo.key));
+    Some(caps.join("+"))
 }
 
 /// A key as its cap shows it.

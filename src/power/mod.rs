@@ -1,5 +1,6 @@
 //! Power behaviour: idle stages, keep-awake levels and the lid.
 
+pub mod awake;
 pub mod idle;
 pub mod lid;
 pub mod session;

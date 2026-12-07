@@ -35,6 +35,7 @@ struct Readback {
     values: Vec<Osd>,
     flash: Option<OsdKind>,
     devices: Option<Vec<AudioDevice>>,
+    activity: Option<crate::power::awake::Activity>,
 }
 
 /// A sound output (sink) or input (source), as PipeWire has it.
@@ -118,6 +119,9 @@ impl Media {
                 if !readback.values.is_empty() {
                     state.oppas.levels_read(readback.values, readback.flash);
                 }
+                if let Some(activity) = readback.activity {
+                    state.oppas.activity_read(activity);
+                }
             }
         });
         let (commands, queue) = mpsc::channel::<MediaAction>();
@@ -127,7 +131,8 @@ impl Media {
                 let mut batch = vec![first];
                 batch.extend(queue.try_iter());
                 let readback = run(&merge(&batch));
-                if (!readback.values.is_empty() || readback.devices.is_some()) && results.send(readback).is_err() {
+                let any = !readback.values.is_empty() || readback.devices.is_some() || readback.activity.is_some();
+                if any && results.send(readback).is_err() {
                     break;
                 }
             }
@@ -158,6 +163,8 @@ struct Plan {
     device: Vec<MediaAction>,
     /// Read the devices afterwards.
     devices: bool,
+    /// Look at what apps do (for idle).
+    activity: bool,
 }
 
 impl Plan {
@@ -204,6 +211,7 @@ fn merge(batch: &[MediaAction]) -> Plan {
                 plan.read(OsdKind::Brightness);
             }
             MediaAction::Devices => plan.devices = true,
+            MediaAction::Activity => plan.activity = true,
             MediaAction::DefaultDevice(_) | MediaAction::DeviceVolume(..) | MediaAction::DeviceMute(_) => {
                 if let MediaAction::DeviceVolume(id, _) = *action {
                     plan.device.retain(|a| !matches!(a, MediaAction::DeviceVolume(other, _) if *other == id));
@@ -286,8 +294,12 @@ fn run(plan: &Plan) -> Readback {
         };
         Some(Osd { kind, percent, muted })
     };
-    let devices = plan.devices.then(|| command("pw-dump", &[]).map(|json| parse_pw_dump(&json)).unwrap_or_default());
-    Readback { values: plan.read.iter().filter_map(|&kind| read(kind)).collect(), flash: plan.show, devices }
+    // One pw-dump for both.
+    let dump = (plan.devices || plan.activity).then(|| command("pw-dump", &[])).flatten();
+    let devices = plan.devices.then(|| dump.as_deref().map(parse_pw_dump).unwrap_or_default());
+    // No answer counts as nothing going on, so idle doesn't wait for it.
+    let activity = plan.activity.then(|| dump.as_deref().map(crate::power::awake::parse_activity).unwrap_or_default());
+    Readback { values: plan.read.iter().filter_map(|&kind| read(kind)).collect(), flash: plan.show, devices, activity }
 }
 
 /// `Volume: 0.45 [MUTED]` → (45, true).

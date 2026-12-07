@@ -159,6 +159,13 @@ impl UdevBackend {
         }
     }
 
+    /// The input settings changed (from the hub, say): every device gets them again.
+    pub fn input_changed(&mut self, config: &Config) {
+        for device in &mut self.devices {
+            configure_device(device, config);
+        }
+    }
+
     pub fn config_changed(&mut self, lb: &mut Oppas) {
         for device in &mut self.devices {
             configure_device(device, &lb.config);
@@ -787,59 +794,58 @@ fn configure_device(device: &mut libinput::Device, config: &Config) {
     let natural = over.and_then(|o| o.natural_scroll).or(natural);
     let left_handed = over.and_then(|o| o.left_handed).or(left_handed);
 
-    if let Some(p) = accel_profile {
-        let _ = device.config_accel_set_profile(profile(p));
+    // What isn't set goes back to libinput's default: the hub can take a setting out, and the
+    // device mustn't keep the old one until the next login.
+    if let Some(p) = accel_profile.map(profile).or_else(|| device.config_accel_default_profile()) {
+        let _ = device.config_accel_set_profile(p);
     }
-    if let Some(speed) = accel_speed {
+    if device.config_accel_is_available() {
+        let speed = accel_speed.unwrap_or_else(|| device.config_accel_default_speed());
         let _ = device.config_accel_set_speed(speed.clamp(-1.0, 1.0));
     }
-    if let Some(natural) = natural
-        && device.config_scroll_has_natural_scroll()
-    {
+    if device.config_scroll_has_natural_scroll() {
+        let natural = natural.unwrap_or_else(|| device.config_scroll_default_natural_scroll_enabled());
         let _ = device.config_scroll_set_natural_scroll_enabled(natural);
     }
-    if let Some(left) = left_handed {
-        let _ = device.config_left_handed_set(left);
-    }
-    if let Some(middle) = middle {
-        let _ = device.config_middle_emulation_set_enabled(middle);
-    }
+    let _ = device.config_left_handed_set(left_handed.unwrap_or_else(|| device.config_left_handed_default()));
+    let _ = device.config_middle_emulation_set_enabled(middle.unwrap_or_else(|| device.config_middle_emulation_default_enabled()));
     if touchpad {
         let t = &input.touchpad;
-        if let Some(tap) = t.tap {
-            let _ = device.config_tap_set_enabled(tap);
+        let _ = device.config_tap_set_enabled(t.tap.unwrap_or_else(|| device.config_tap_default_enabled()));
+        let _ = device.config_tap_set_drag_enabled(t.tap_and_drag.unwrap_or_else(|| device.config_tap_default_drag_enabled()));
+        let lock = match t.drag_lock {
+            Some(true) => libinput::DragLockState::EnabledTimeout,
+            Some(false) => libinput::DragLockState::Disabled,
+            None => device.config_tap_default_drag_lock_enabled(),
+        };
+        let _ = device.config_tap_set_drag_lock_enabled(lock);
+        let dwt = t.dwt.or(t.disabled_while_typing).unwrap_or_else(|| device.config_dwt_default_enabled());
+        let _ = device.config_dwt_set_enabled(dwt);
+        let method = match t.click_method.as_deref() {
+            Some("clickfinger") => Some(ClickMethod::Clickfinger),
+            Some("button-areas") => Some(ClickMethod::ButtonAreas),
+            _ => device.config_click_default_method(),
+        };
+        if let Some(method) = method {
+            let _ = device.config_click_set_method(method);
         }
-        if let Some(drag) = t.tap_and_drag {
-            let _ = device.config_tap_set_drag_enabled(drag);
-        }
-        if let Some(lock) = t.drag_lock {
-            let state = if lock { libinput::DragLockState::EnabledTimeout } else { libinput::DragLockState::Disabled };
-            let _ = device.config_tap_set_drag_lock_enabled(state);
-        }
-        if let Some(dwt) = t.dwt.or(t.disabled_while_typing) {
-            let _ = device.config_dwt_set_enabled(dwt);
-        }
-        match t.click_method.as_deref() {
-            Some("clickfinger") => {
-                let _ = device.config_click_set_method(ClickMethod::Clickfinger);
-            }
-            Some("button-areas") => {
-                let _ = device.config_click_set_method(ClickMethod::ButtonAreas);
-            }
-            _ => (),
-        }
-        match t.tap_button_map.as_deref() {
-            Some("lmr") => {
-                let _ = device.config_tap_set_button_map(TapButtonMap::LeftMiddleRight);
-            }
-            Some("lrm") => {
-                let _ = device.config_tap_set_button_map(TapButtonMap::LeftRightMiddle);
-            }
-            _ => (),
+        let map = match t.tap_button_map.as_deref() {
+            Some("lmr") => Some(TapButtonMap::LeftMiddleRight),
+            Some("lrm") => Some(TapButtonMap::LeftRightMiddle),
+            _ => device.config_tap_default_button_map(),
+        };
+        if let Some(map) = map {
+            let _ = device.config_tap_set_button_map(map);
         }
     }
     let enabled = over.and_then(|o| o.enabled).unwrap_or(true);
-    let mode = if enabled { SendEventsMode::ENABLED } else { SendEventsMode::DISABLED };
+    // A touchpad can go quiet while a mouse is plugged in (libinput tells them apart).
+    let with_mouse = touchpad && input.touchpad.disable_with_mouse == Some(true);
+    let mode = match (enabled, with_mouse) {
+        (false, _) => SendEventsMode::DISABLED,
+        (true, true) => SendEventsMode::DISABLED_ON_EXTERNAL_MOUSE,
+        (true, false) => SendEventsMode::ENABLED,
+    };
     let _ = device.config_send_events_set_mode(mode);
 }
 

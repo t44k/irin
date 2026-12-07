@@ -78,6 +78,8 @@ pub struct Renderables {
     thumbnail_timers: HashSet<String>,
     /// The blur behind the strip's empty slot, per set.
     slot_blurs: HashMap<SetId, SlotBlur>,
+    /// The blur behind each output's island.
+    menu_blurs: HashMap<String, SlotBlur>,
     /// The blur behind the placement indicator.
     placing_blur: Option<SlotBlur>,
     /// The compact rail, per output, and the blur behind the peek.
@@ -137,6 +139,8 @@ enum PlaneKey {
     SwitcherCard(WindowId),
     SwitcherRing,
     SwitcherHighlight,
+    /// The window settings view's picture of a window its rule picks.
+    InspectWindow(WindowId),
     /// Super+Tab's overview: a window in a board, a board, in a workspace's column (a pinned
     /// board shows in every column), and the selection.
     OverviewWindow(WindowId, WorkspaceId),
@@ -289,6 +293,8 @@ impl Oppas {
             elements.push(OutputElements::Ui(launcher));
         }
         if let Some(panel) = self.panel_element(renderer, output, scale) {
+            // The window settings view's live pictures go over it.
+            self.inspect_elements(renderer, shaders, output, scale, elements);
             elements.push(OutputElements::Ui(panel));
         }
         if let Some(menu) = self.tray_menu_element(renderer, output, scale) {
@@ -323,7 +329,7 @@ impl Oppas {
             && workspace_slide.is_none()
         {
             if self.menu_visible(output) {
-                self.menu_elements(renderer, output, scale, elements);
+                self.menu_elements(renderer, shaders, output, scale, elements);
             }
             self.window_elements_at(renderer, shaders, id, output, Point::default(), scale, elements);
             return;
@@ -333,7 +339,7 @@ impl Oppas {
 
         // The menubar stays above special workspaces: those keep clear of the strip column.
         if self.menu_visible(output) {
-            self.menu_elements(renderer, output, scale, elements);
+            self.menu_elements(renderer, shaders, output, scale, elements);
         }
 
         if let Some(shaders) = shaders {
@@ -459,14 +465,26 @@ impl Oppas {
         Some(blur.element(&shaders, shown as f32))
     }
 
-    fn menu_elements(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
+    /// The island on `output`, front to back: its pinned boards (live previews in its band),
+    /// the card, and the blur of what's behind it.
+    fn menu_elements(&mut self, renderer: &mut GlesRenderer, shaders: Option<&Shaders>, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
         let Some(rect) = self.menu_card_rect(output) else { return };
         let base = self.config.menu.height;
         let output_loc = output_geometry(output).loc.to_f64();
         let local = Rectangle::new(rect.loc - output_loc, rect.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
-        let popups = self.popup_extension(output);
-        let clips = self.clip_extension(output);
+        // The parts under the menubar as sampled for this frame (the rail goes by the same).
+        let motion = self.island_motion(output);
+        let (notifs, popups, clips, fold) = (motion.notifs, motion.popups, motion.clips, motion.fold);
+        let pinned = self.island_band_now(output);
+        if let Some(shaders) = shaders
+            && let Some(ws) = self.rail_workspace(output)
+        {
+            let frames = self.island_pinned_frames(output);
+            if !frames.is_empty() {
+                self.rail_elements(shaders, ws, output, scale, &frames, out);
+            }
+        }
         let content = self.bar_content(output);
         // Pop-up pictures: sent along, or icons (which load in the background).
         let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
@@ -503,13 +521,25 @@ impl Oppas {
                 images.insert(src.to_string(), image);
             }
         }
+        // The media row's album cover: a file, or a download from the web once it's in the cache.
+        if let Some(src) = content.media.as_ref().and_then(|m| m.art.clone()) {
+            let art_px = (crate::oppmenu::menubar::MEDIA_ART * scale).round() as u32;
+            let path = src
+                .strip_prefix("file:")
+                .map(str::to_string)
+                .or_else(|| src.strip_prefix("url:").and_then(|url| self.art.get(url)).map(|p| p.display().to_string()));
+            if let Some(image) = path.and_then(|path| self.icons.get(&path, art_px.max(1), &self.config.ui.icon_theme).cloned()) {
+                images.insert(src, image);
+            }
+        }
         let mut ready: Vec<&String> = images.keys().collect();
         ready.sort();
         let ui = &self.config.ui;
         let (colors, palette) = (&self.theme.colors, &self.theme.palette);
         let compact = self.island_compact(output);
         let key = crate::ui::key_of((
-            (geometry.size.w, geometry.size.h, scale.to_bits(), popups.to_bits(), clips.to_bits(), compact),
+            (geometry.size.w, geometry.size.h, scale.to_bits(), compact),
+            [notifs, popups, clips, fold, pinned].map(f64::to_bits),
             &content,
             ready,
             self.theme.generation,
@@ -518,16 +548,52 @@ impl Oppas {
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         let mut drawn = None;
         let lookup = |src: &str| images.get(src).cloned();
-        let card = crate::oppmenu::menubar::Card { width: rect.size.w, height: rect.size.h, base, popups, clips, images: &lookup };
+        let card = crate::oppmenu::menubar::Card {
+            width: rect.size.w,
+            height: rect.size.h,
+            base,
+            notifs,
+            popups,
+            clips,
+            fold,
+            pinned,
+            images: &lookup,
+        };
         buffer.update(renderer, key, geometry.size, |cr| {
             drawn = Some(if compact {
-                crate::oppmenu::menubar::draw_compact(cr, scale, (rect.size.w, rect.size.h, self.config.menu.height), &content, &lookup, ui, colors, palette)
+                crate::oppmenu::menubar::draw_compact(
+                    cr,
+                    scale,
+                    (rect.size.w, rect.size.h, crate::oppmenu::menubar::compact_base(self.config.menu.height)),
+                    &content,
+                    &lookup,
+                    ui,
+                    colors,
+                    palette,
+                )
             } else {
                 crate::oppmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
             });
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));
+        }
+        // What's behind the card shows through it blurred.
+        if let Some(blurring) = self.renderables.blurring.clone() {
+            let radius = if compact { self.config.ui.radius.min(rect.size.w / 3.0) } else { self.config.ui.radius };
+            let radii = [(radius * scale) as f32; 4];
+            let entry = self
+                .renderables
+                .menu_blurs
+                .entry(output.name())
+                .or_insert_with(|| SlotBlur { id: Id::new(), commit: CommitCounter::default(), shape: Default::default() });
+            let shape = (geometry, vec![Rectangle::from_size(geometry.size)], radii);
+            if entry.shape != shape {
+                entry.shape = shape;
+                entry.commit.increment();
+            }
+            let element = blurring.area_element(entry.id.clone(), entry.commit, geometry, entry.shape.1.clone(), radii, 1.0);
+            out.push(OutputElements::Backdrop(element));
         }
         // Clicks go by the widget boxes of what's on screen.
         if let Some(layout) = drawn {
@@ -583,7 +649,12 @@ impl Oppas {
         if self.touch.hide_cursor {
             return;
         }
-        match &self.cursor_status {
+        // A resize or move cursor oppas picked goes over the client's.
+        let status = match self.cursor_override.or(self.hover_cursor) {
+            Some(icon) => CursorImageStatus::Named(icon),
+            None => self.cursor_status.clone(),
+        };
+        match &status {
             CursorImageStatus::Hidden => (),
             CursorImageStatus::Surface(surface) => {
                 let hotspot = with_states(surface, |states| {
@@ -725,14 +796,21 @@ impl Oppas {
         out: &mut Vec<OutputElements>,
     ) {
         let Some(workspace) = self.workspace(ws) else { return };
-        let Some(set) = workspace.strip.sets.iter().find(|s| s.id == board) else { return };
         let area = workspace.tiling_area;
-        let mut windows: Vec<(WindowId, Rect)> = set
-            .floating
-            .iter()
-            .rev()
-            .filter_map(|id| Some((*id, self.window(*id)?.float_rect?.to_f64())))
-            .collect();
+        // A pinned board swiped to may live in another workspace still: laid out here, its
+        // floating windows left out (they're placed for where it lives).
+        let (set, own) = match workspace.strip.sets.iter().find(|s| s.id == board) {
+            Some(set) => (set, true),
+            None => match self.find_set(board) {
+                Some((_, set)) => (set, false),
+                None => return,
+            },
+        };
+        let mut windows: Vec<(WindowId, Rect)> = if own {
+            set.floating.iter().rev().filter_map(|id| Some((*id, self.window(*id)?.float_rect?.to_f64()))).collect()
+        } else {
+            Vec::new()
+        };
         match (set.fullscreen, set.maximized) {
             (Some(id), _) => windows.push((id, output_geometry(output).to_f64())),
             (None, Some(id)) => windows.push((id, area)),
@@ -764,8 +842,11 @@ impl Oppas {
         let Some(shaders) = shaders else { return };
         match self.rail_mode(output) {
             crate::config::RailMode::Full => {
+                // With the island there, the pinned boards are drawn in it.
+                let island = self.config.menu.enabled;
                 let frames: Vec<(SlotView, VisualFrame)> = slots
                     .iter()
+                    .filter(|slot| !(island && slot.pinned))
                     .map(|slot| {
                         let target = VisualFrame { rect: slot.slot, tilt: slot.tilt, thumbnail: true };
                         let frame = self.animations.slot_frame(slot.set, target);
@@ -1100,7 +1181,9 @@ impl Oppas {
         let Some(mapped) = self.window(id) else { return };
         let fullscreen = mapped.fullscreen;
         let open = self.animations.open_progress(id);
-        let alpha = open as f32;
+        // A floating window not focused may be see-through (its border and blur too).
+        let see = self.see_through(id);
+        let alpha = open as f32 * see;
         let window_geo = mapped.window.geometry();
         let geo_loc = window_geo.loc.to_f64();
         let loc: Point<i32, Physical> = (rect.loc - output_loc - geo_loc).to_physical_precise_round(scale);
@@ -1109,8 +1192,10 @@ impl Oppas {
         let under_bar = self
             .workspace(mapped.workspace)
             .is_some_and(|w| w.titlebars.iter().any(|t| t.tabs.get(t.active) == Some(&id)));
-        // Rounded with a border or without (a borderless console still has round corners).
-        let rounded = radius > 0.0;
+        // Rounded with a border or without (a borderless console still has round corners); a
+        // window alone on the canvas, out to the screen's edges, is neither.
+        let solo = self.workspace(mapped.workspace).is_some_and(|w| w.solo == Some(id));
+        let rounded = radius > 0.0 && !solo;
         let radii = match (rounded, under_bar) {
             (false, _) => [0.0; 4],
             (true, true) => [0.0, 0.0, radius, radius],
@@ -1156,7 +1241,7 @@ impl Oppas {
             self.push_window_surfaces(surfaces, open, rect, output_loc, scale, out);
         }
         let mapped = self.window(id).unwrap();
-        let border = mapped.border && !fullscreen && self.config.decoration.border_width > 0.0;
+        let border = mapped.border && !fullscreen && !solo && self.config.decoration.border_width > 0.0;
         if border && let Some(shaders) = shaders {
             let active = self.focused_window() == Some(id);
             let colors = &self.theme.colors;
@@ -1177,7 +1262,8 @@ impl Oppas {
             let area = Rectangle::new(framed.loc - output_loc, framed.size).to_i32_round::<i32>();
             let w = width.ceil() as i32;
             let area = Rectangle::new(area.loc - Point::from((w, w)), area.size + Size::from((2 * w, 2 * w)));
-            let element = self.border_element(shaders, id, area, color.premultiplied(), radius + width, width, scale);
+            let color = color.premultiplied().map(|c| c * see);
+            let element = self.border_element(shaders, id, area, color, radius + width, width, scale);
             out.push(OutputElements::Shader(element));
         }
         // A translucent window that asked for it gets what's behind it blurred, right behind it
@@ -1402,12 +1488,14 @@ impl Oppas {
             .flat_map(|w| w.strip.sets.iter().flat_map(|s| s.tiles.iter().map(|t| t.id)))
             .collect();
         self.renderables.borders.retain(|id, _| alive.contains(id));
+        let inspecting = self.oppmenu.panel.inspect.is_some();
         self.renderables.planes.retain(|key, _| match key {
             PlaneKey::Morph(id) | PlaneKey::Preview(id) | PlaneKey::Ghost(id) => alive.contains(id),
             PlaneKey::PinnedPreview(id, set) => alive.contains(id) && sets.contains(set),
             PlaneKey::Plate(set) | PlaneKey::Outline(set) => sets.contains(set),
             PlaneKey::Bar(tile) => tiles.contains(tile),
             PlaneKey::Placement | PlaneKey::RailPeek => true,
+            PlaneKey::InspectWindow(id) => alive.contains(id) && inspecting,
             PlaneKey::SwitcherWindow(_)
             | PlaneKey::SwitcherCard(_)
             | PlaneKey::SwitcherRing
@@ -1426,6 +1514,8 @@ impl Oppas {
         }
         self.renderables.titlebars.retain(|tile, _| tiles.contains(tile));
         self.renderables.slot_blurs.retain(|set, _| sets.contains(set));
+        let outputs: Vec<String> = self.outputs.iter().map(|o| o.output.name()).collect();
+        self.renderables.menu_blurs.retain(|name, _| outputs.contains(name));
     }
 }
 

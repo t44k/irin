@@ -46,20 +46,21 @@ impl Oppas {
         match cmd {
             StageCmd::Select(n) => {
                 self.select_rail_entry(ws, n - 1);
-                return;
             }
-            StageCmd::Pin(pin) => return self.pin_board(pin),
-            _ => {}
-        }
-        let Some(workspace) = self.workspace_mut(ws) else { return };
-        let changed = match cmd {
-            StageCmd::CycleNext => workspace.strip.cycle(true),
-            StageCmd::CyclePrev => workspace.strip.cycle(false),
-            StageCmd::ToggleLast => workspace.strip.toggle_last(),
-            StageCmd::Select(_) | StageCmd::Pin(_) => false,
-        };
-        if changed {
-            self.after_set_change(ws);
+            StageCmd::Pin(pin) => self.pin_board(pin),
+            // Through the rail as it shows: the pinned boards (which belong to every workspace)
+            // are on the way, coming over when picked.
+            StageCmd::CycleNext | StageCmd::CyclePrev => {
+                if let Some(to) = self.rail_neighbour(ws, cmd == StageCmd::CycleNext) {
+                    self.select_rail_entry(ws, to);
+                }
+            }
+            StageCmd::ToggleLast => {
+                let last = self.workspace(ws).and_then(|w| w.strip.last);
+                if let Some(to) = super::boards::rail_position_of(&self.rail_entries(ws), last) {
+                    self.select_rail_entry(ws, to);
+                }
+            }
         }
     }
 
@@ -101,6 +102,44 @@ impl Oppas {
                 workspace.placements.iter().filter(|p| p.is_live() && shown(p.id)).map(|p| (p.id, p.rect)).collect();
             target = neighbor(&rects, focused, dir);
         }
+        // Floating windows are that way too: by their centres, as they overlap. From a floating
+        // window every shown window counts; from a tile, the floats compete with its neighbour.
+        if let Some(focused) = self.focused_window()
+            && let Some(from) = workspace.placements.iter().find(|p| p.id == focused).map(|p| p.rect)
+        {
+            let floats: Vec<(WindowId, Rect)> = workspace
+                .placements
+                .iter()
+                .filter(|p| p.is_live() && (set.floating.contains(&p.id) || workspace.pinned_floating.contains(&p.id)))
+                .map(|p| (p.id, p.rect))
+                .collect();
+            let focused_floats = floats.iter().any(|(id, _)| *id == focused);
+            if focused_floats {
+                let shown = |id: WindowId| {
+                    workspace.pinned_tiles.iter().any(|p| p.id == id)
+                        || set.tile_of(id).and_then(|t| set.tile(t)).is_some_and(|t| t.active_window() == Some(id))
+                        || floats.iter().any(|(f, _)| *f == id)
+                };
+                let rects: Vec<(WindowId, Rect)> =
+                    workspace.placements.iter().filter(|p| p.is_live() && shown(p.id)).map(|p| (p.id, p.rect)).collect();
+                target = crate::layout::tiling::toward(&rects, focused, dir);
+            } else if !floats.is_empty() {
+                let score = |id: WindowId, cone: bool| {
+                    workspace
+                        .placements
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| crate::layout::tiling::toward_score(from, p.rect, dir, cone))
+                };
+                let float = floats.iter().filter_map(|(id, _)| score(*id, true).map(|s| (*id, s))).min_by(|a, b| a.1.total_cmp(&b.1));
+                let tile = target.map(|id| (id, score(id, false).unwrap_or(f64::MAX)));
+                target = match (tile, float) {
+                    (Some(t), Some(f)) if f.1 < t.1 => Some(f.0),
+                    (Some(t), _) => Some(t.0),
+                    (None, f) => f.map(|f| f.0),
+                };
+            }
+        }
         match target {
             Some(id) => {
                 self.focus_window(id);
@@ -121,10 +160,12 @@ impl Oppas {
         let near_x = self.focused_window().and_then(|id| self.placement(id)).map(|p| p.rect.loc.x + p.rect.size.w / 2.0);
         let down = dir == Direction::Down;
         let gap = self.config.layout.gaps_in;
-        let Some(workspace) = self.workspace_mut(ws) else { return };
-        if !workspace.strip.cycle(down) {
+        // The rail's next board, a pinned one included (it comes over).
+        let Some(to) = self.rail_neighbour(ws, down) else { return };
+        if !self.raise_rail_entry(ws, to) {
             return;
         }
+        let Some(workspace) = self.workspace_mut(ws) else { return };
         let area = workspace.tiling_area;
         let set = workspace.set_mut();
         let remembers = set.focus.is_some_and(|id| set.contains(id));

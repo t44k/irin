@@ -45,7 +45,7 @@ pub struct Swipe {
     samples: VecDeque<(Instant, f64)>,
     /// Where it started: the workspace, and for boards the board up then.
     workspace: WorkspaceId,
-    board: usize,
+    board: SetId,
 }
 
 impl Swipe {
@@ -107,7 +107,7 @@ impl Oppas {
             SwipeAxis::Workspaces => os.workspace,
             SwipeAxis::Boards => os.special.unwrap_or(os.workspace),
         };
-        let board = self.workspace(workspace).map_or(0, |w| w.strip.current);
+        let board = self.workspace(workspace).map_or(SetId(0), |w| w.set().id);
         self.swipe = Some(Swipe { output, axis, sign, distance, offset: 0.0, samples: VecDeque::new(), workspace, board });
         true
     }
@@ -172,17 +172,19 @@ impl Oppas {
                     self.queue_redraw(&output);
                     return;
                 };
-                if on && let Some(index) = self.workspace(ws).and_then(|w| w.strip.index_of(to)) {
-                    let changed = self.workspace_mut(ws).is_some_and(|w| w.strip.select(index));
-                    if changed {
+                let position = super::boards::rail_position_of(&self.rail_entries(ws), Some(to));
+                if on && let Some(position) = position {
+                    // A pinned board comes over from where it lives.
+                    if self.raise_rail_entry(ws, position) {
                         self.after_set_change(ws);
                     }
                     // The swipe already shows the boards' windows where they go, not morphing
                     // between the canvas and the rail.
-                    let windows: Vec<_> = self
-                        .workspace(ws)
-                        .map(|w| w.strip.sets.iter().filter(|s| s.id == from || s.id == to).flat_map(|s| s.windows()).collect())
-                        .unwrap_or_default();
+                    let windows: Vec<_> = [from, to]
+                        .into_iter()
+                        .filter_map(|id| self.find_set(id))
+                        .flat_map(|(_, s)| s.windows().collect::<Vec<_>>())
+                        .collect();
                     self.animations.forget_moves(windows);
                     self.animations.board_settle(&output, ws, from, Some(to), direction, travel.abs().min(1.0), 1.0);
                 } else {
@@ -216,16 +218,16 @@ impl Oppas {
     }
 
     /// The board a swipe started on, and the one `direction` from it (as `board next|prev`,
-    /// around the rail), if there's another.
-    fn swipe_boards(&self, ws: WorkspaceId, board: usize, direction: i32) -> Option<(SetId, Option<SetId>)> {
-        let sets = &self.workspace(ws)?.strip.sets;
-        let n = sets.len();
-        let from = sets.get(board.min(n.saturating_sub(1)))?.id;
-        if n < 2 {
-            return Some((from, None));
-        }
-        let to = if direction > 0 { (board + 1) % n } else { (board + n - 1) % n };
-        Some((from, Some(sets[to].id)))
+    /// around the rail, pinned boards included), if there's another.
+    fn swipe_boards(&self, ws: WorkspaceId, board: SetId, direction: i32) -> Option<(SetId, Option<SetId>)> {
+        let entries = self.rail_entries(ws);
+        let at = match super::boards::rail_position_of(&entries, Some(board)) {
+            Some(at) => at,
+            None => self.rail_current(ws, &entries),
+        };
+        let from = entries.get(at)?.set;
+        let to = super::boards::rail_step(entries.len(), at, direction > 0).map(|i| entries[i].set);
+        Some((from, to))
     }
 }
 
@@ -280,7 +282,7 @@ mod tests {
             offset: -60.0,
             samples: VecDeque::new(),
             workspace: WorkspaceId(1),
-            board: 0,
+            board: SetId(0),
         };
         swipe.samples.extend([(now - Duration::from_millis(50), -20.0), (now, -60.0)]);
         // 40 units in 50 ms, left: towards the next one.

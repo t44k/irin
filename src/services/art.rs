@@ -31,6 +31,8 @@ impl ArtCache {
             if let channel::Event::Msg((url, path)) = event {
                 state.oppas.art.ready.insert(url, path);
                 state.oppas.refresh_panel();
+                // The menu island's media row shows it too.
+                state.oppas.queue_redraw_all();
             }
         });
         let (requests, queue) = mpsc::channel::<(String, PathBuf)>();

@@ -79,7 +79,8 @@ An `exec` there also wins over an installed plugin of the same id.
 ## Examples
 
 - [`examples/plugins/fans`](../examples/plugins/fans): the fastest fan's speed from hwmon in the
-  menu island, and every fan on its page.
+  menu island, and every fan on its page (an example now: the System page shows the fans, with a
+  built-in `fans` widget).
 - [`examples/plugins/demo`](../examples/plugins/demo): everything a plugin can do: widgets, a
   toolbar button, a page with every kind of node, and every kind of notification (try its
   tea timer).

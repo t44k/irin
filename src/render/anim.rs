@@ -295,6 +295,12 @@ impl Animations {
         self.moves.contains_key(&id)
     }
 
+    /// Drops a window's move: it's drawn where it is (dragged by hand, it follows the pointer
+    /// exactly).
+    pub fn settle(&mut self, id: WindowId) {
+        self.moves.remove(&id);
+    }
+
     pub fn slot_changed(&mut self, set: SetId, old: &SlotView, new: &SlotView) {
         let from = VisualFrame { rect: old.slot, tilt: old.tilt, thumbnail: true };
         let to = VisualFrame { rect: new.slot, tilt: new.tilt, thumbnail: true };

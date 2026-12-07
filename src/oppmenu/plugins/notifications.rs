@@ -740,6 +740,7 @@ mod tests {
             levels: &levels,
             services,
             keep_awake: Default::default(),
+            awake_hold: None,
             output: None,
             widgets: &[],
             tools: &[],
@@ -748,6 +749,8 @@ mod tests {
             monitors: &Default::default(),
             night: &Default::default(),
             plugins: &[],
+            kb_layout: &(0, Vec::new()),
+            input_devices: &[],
         };
         f(&cx)
     }
@@ -806,6 +809,7 @@ mod tests {
             levels: &levels,
             services: &services,
             keep_awake: Default::default(),
+            awake_hold: None,
             output: None,
             widgets: &[],
             tools: &[],
@@ -814,6 +818,8 @@ mod tests {
             monitors: &Default::default(),
             night: &Default::default(),
             plugins: &[],
+            kb_layout: &(0, Vec::new()),
+            input_devices: &[],
         };
         let click = |page: &mut Notifications, id: &str| {
             let mut out = Vec::new();

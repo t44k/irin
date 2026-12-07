@@ -96,6 +96,8 @@ pub struct WidgetView {
     /// A second bar, under `progress`, in segments: each one's length as a weight (any unit, all
     /// of them make up the bar) and its colour.
     pub segments: Vec<(u32, Ink)>,
+    /// What shows under the clock while the pointer is on it.
+    pub hint: Option<String>,
 }
 
 /// A bar segment's colour.
@@ -206,6 +208,8 @@ pub struct Cx<'a> {
     pub levels: &'a Levels,
     pub services: &'a ServicesState,
     pub keep_awake: crate::power::KeepAwake,
+    /// Media or a call keeping the session awake.
+    pub awake_hold: Option<crate::power::awake::Hold>,
     pub output: Option<OutputCx>,
     /// Every widget of every plugin.
     pub widgets: &'a [WidgetEntry],
@@ -220,6 +224,10 @@ pub struct Cx<'a> {
     pub night: &'a crate::night::NightState,
     /// External plugins, installed or configured, for the settings page.
     pub plugins: &'a [PluginEntry],
+    /// The keyboard's layouts and the one in use.
+    pub kb_layout: &'a (usize, Vec<String>),
+    /// Keyboards, mice and touchpads plugged in.
+    pub input_devices: &'a [crate::input::InputDevice],
 }
 
 /// An external plugin as the settings page lists it.

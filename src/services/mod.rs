@@ -11,6 +11,8 @@
 pub mod art;
 mod bluez;
 mod fprint;
+mod kbdlight;
+pub mod inhibit;
 mod logind;
 mod mpris;
 mod nm;
@@ -78,6 +80,8 @@ pub enum ServiceCmd {
     Notify(NotifyCmd),
     Fingerprint(FingerprintCmd),
     Tray(tray::TrayCmd),
+    /// The keyboard backlight to this level.
+    KbdBacklight(i32),
 }
 
 /// What services report.
@@ -111,6 +115,15 @@ pub enum ServiceEvent {
     Tray(Vec<state::TrayItem>),
     /// A tray icon's menu, as asked for.
     TrayMenu(state::TrayMenu),
+    /// An app asked to keep the screen on or the machine up (`org.freedesktop.ScreenSaver`,
+    /// `PowerManagement`).
+    Inhibited(inhibit::Inhibition),
+    /// It let go (or went away).
+    Uninhibited(u32),
+    /// An app says the user is there.
+    UserActivity,
+    /// The keyboard backlight's level (changed here, by a key, or by the firmware).
+    KbdBacklight(state::KbdBacklightState),
 }
 
 pub struct Services {
@@ -235,6 +248,7 @@ async fn run_dbus(
         let (media_tx, media_rx) = async_channel::unbounded::<MediaCmd>();
         let (fingerprint_tx, fingerprint_rx) = async_channel::unbounded::<FingerprintCmd>();
         let (tray_tx, tray_rx) = async_channel::unbounded::<tray::TrayCmd>();
+        let (kbdlight_tx, kbdlight_rx) = async_channel::unbounded::<i32>();
         match zbus::Connection::session().await {
             Ok(session) => {
                 {
@@ -243,6 +257,10 @@ async fn run_dbus(
                         tray::run(session.clone(), events.clone(), tray_rx.clone(), spawner.clone())
                     }))
                     .detach();
+                }
+                {
+                    let (session, events) = (session.clone(), events.clone());
+                    ex.spawn(supervise("inhibit", events.clone(), move || inhibit::run(session.clone(), events.clone()))).detach();
                 }
                 if let Some((notify_rx, take_over, ids)) = notify {
                     let (session, events) = (session.clone(), events.clone());
@@ -290,6 +308,13 @@ async fn run_dbus(
         }
         {
             let (system, events) = (system.clone(), events.clone());
+            ex.spawn(supervise("keyboard-backlight", events.clone(), move || {
+                kbdlight::run(system.clone(), events.clone(), kbdlight_rx.clone())
+            }))
+            .detach();
+        }
+        {
+            let (system, events) = (system.clone(), events.clone());
             ex.spawn(supervise("fingerprint", events.clone(), move || fprint::run(system.clone(), events.clone(), fingerprint_rx.clone())))
                 .detach();
         }
@@ -330,6 +355,9 @@ async fn run_dbus(
                 }
                 ServiceCmd::Tray(cmd) => {
                     let _ = tray_tx.send(cmd).await;
+                }
+                ServiceCmd::KbdBacklight(level) => {
+                    let _ = kbdlight_tx.send(level).await;
                 }
                 // Sent to the notification server directly.
                 ServiceCmd::Notify(_) => {}
@@ -413,7 +441,11 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
             return;
         }
     };
-    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, weather, notifications, .. } = state;
+    let ServicesState { battery, mut profiles, logind, mut wifi, mut bluetooth, mut players, weather, notifications, mut kbd_backlight, .. } =
+        state;
+    if let Some(light) = kbd_backlight {
+        let _ = events.send(ServiceEvent::KbdBacklight(light));
+    }
     for notification in notifications.list.into_iter().rev() {
         let _ = events.send(ServiceEvent::Notified(Box::new(notification)));
     }
@@ -442,6 +474,12 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
     while let Ok(cmd) = inbox.recv_blocking() {
         match cmd {
             ServiceCmd::Notify(_) | ServiceCmd::Fingerprint(_) | ServiceCmd::Tray(_) => {}
+            ServiceCmd::KbdBacklight(level) => {
+                if let Some(light) = &mut kbd_backlight {
+                    light.level = level.clamp(0, light.max);
+                    let _ = events.send(ServiceEvent::KbdBacklight(*light));
+                }
+            }
             ServiceCmd::SetProfile(profile) => {
                 if let Some(profiles) = &mut profiles {
                     profiles.active = profile;
@@ -555,7 +593,30 @@ impl Oppas {
         let state = &mut self.services_state;
         // Pairing asked something new: show the question.
         let mut ask = false;
+        // The inhibit service restarted: the requests it had are gone.
+        let mut inhibit_down = false;
         match event {
+            ServiceEvent::Inhibited(inhibition) => return self.app_inhibited(inhibition),
+            ServiceEvent::Uninhibited(cookie) => return self.app_uninhibited(cookie),
+            ServiceEvent::UserActivity => {
+                self.note_activity();
+                return self.rearm_idle_timer();
+            }
+            ServiceEvent::KbdBacklight(light) => {
+                let was_on = state.kbd_backlight.is_some_and(|l| l.level > 0);
+                state.kbd_backlight = Some(light);
+                // Turned up by hand while off for being idle: that's its level now.
+                if light.level > 0 {
+                    self.kbd_dimmed = None;
+                    self.kbd_last_on = light.level;
+                }
+                // Turned on: the idle check counts towards turning it off.
+                if light.level > 0 && !was_on && self.config.input.keyboard.backlight_off_after > 0 {
+                    self.rearm_idle_timer();
+                }
+                self.refresh_panel();
+                return;
+            }
             ServiceEvent::Battery(battery) => {
                 state.battery = Some(battery);
                 self.check_battery_sleep();
@@ -587,6 +648,8 @@ impl Oppas {
                     "bluez" => state.bluetooth = None,
                     "mpris" => state.players.clear(),
                     "notifications" => state.notifications.owner = NotifyOwner::default(),
+                    "inhibit" => inhibit_down = true,
+                    "keyboard-backlight" => state.kbd_backlight = None,
                     _ => {}
                 }
                 tracing::info!("{service} unavailable: {reason}");
@@ -601,6 +664,10 @@ impl Oppas {
                 self.refresh_menu();
             }
             ServiceEvent::TrayMenu(menu) => self.tray_menu_arrived(menu),
+        }
+        if inhibit_down && !self.awake.requests.is_empty() {
+            self.awake.requests.clear();
+            self.refresh_awake();
         }
         if ask && self.is_locked() {
             // Nobody can answer behind the lock screen: a device asking now is turned down.

@@ -44,6 +44,7 @@ struct ViewMsg {
     bar: Option<String>,
     boxed: bool,
     reserve: Option<String>,
+    hint: Option<String>,
 }
 
 impl ViewMsg {
@@ -59,6 +60,7 @@ impl ViewMsg {
             boxed: self.boxed,
             reserve: self.reserve.map(|t| t.chars().take(16).collect()),
             segments: Vec::new(),
+            hint: self.hint.map(|t| t.chars().take(200).collect()),
         }
     }
 }

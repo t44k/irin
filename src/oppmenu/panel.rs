@@ -112,6 +112,8 @@ pub struct Panel {
     tabs: Vec<(Bounds, String)>,
     /// Panel rect (global logical) of the last render.
     rect: Option<Rectangle<f64, Logical>>,
+    /// The window settings view (Mod+I): the panel over the canvas for one window's rule.
+    pub inspect: Option<super::inspect::Inspect>,
 }
 
 impl Default for Panel {
@@ -132,7 +134,15 @@ impl Default for Panel {
             regions: Regions::default(),
             tabs: Vec::new(),
             rect: None,
+            inspect: None,
         }
+    }
+}
+
+impl super::Oppmenu {
+    /// Where the panel was last drawn (global logical).
+    pub fn panel_rect_drawn(&self) -> Option<Rectangle<f64, Logical>> {
+        self.panel.rect
     }
 }
 
@@ -155,6 +165,11 @@ impl Panel {
     }
 
     /// Takes what was typed into an input (it's gone from the panel afterwards).
+    /// Puts text into a field (namespaced id), as if typed.
+    pub(super) fn set_draft(&mut self, input: &str, text: String) {
+        self.drafts.insert(input.to_string(), Secret::new(text));
+    }
+
     fn take_draft(&mut self, input: &str) -> Secret {
         if self.focus.as_deref().is_some_and(|f| f.strip_prefix("input:") == Some(input)) {
             self.focus = None;
@@ -251,6 +266,7 @@ macro_rules! cx {
             levels: &$lb.oppmenu.levels,
             services: &$lb.services_state,
             keep_awake: $lb.keep_awake,
+            awake_hold: $lb.awake.hold.clone(),
             output: $output,
             widgets: &$lb.oppmenu.widgets,
             tools: &$lb.oppmenu.tools,
@@ -259,6 +275,8 @@ macro_rules! cx {
             monitors: &$lb.monitors_cx,
             night: &$lb.night,
             plugins: &$lb.oppmenu.plugin_entries,
+            kb_layout: &$lb.kb_layout,
+            input_devices: &$lb.input_devices,
         }
     };
 }
@@ -284,13 +302,29 @@ impl Oppas {
     pub fn panel_rect(&self, output: &Output) -> Rectangle<f64, Logical> {
         let geo = output_geometry(output).to_f64();
         let margin = self.config.layout.stage.strip_margin;
+        // The window settings view takes the canvas: all of the screen beside the island's
+        // column.
+        let right_side = self.rail_side(output) == crate::config::RailSide::Right;
+        if self.oppmenu.panel.inspect.is_some() {
+            let (left, right) = match self.menu_rect_full(output) {
+                Some(menu) if !right_side => (menu.loc.x + menu.size.w + margin, geo.loc.x + geo.size.w - margin),
+                Some(menu) => (geo.loc.x + margin, menu.loc.x - margin),
+                None => (geo.loc.x + margin, geo.loc.x + geo.size.w - margin),
+            };
+            let (top, bottom) = (geo.loc.y + margin, geo.loc.y + geo.size.h - margin);
+            return Rectangle::new((left, top).into(), ((right - left).max(400.0), (bottom - top).max(300.0)).into());
+        }
         let panel = &self.config.panel;
-        let (x, top) = match self.menu_rect_full(output) {
+        let menu = self.menu_rect_full(output);
+        let menu_w = menu.map_or(0.0, |m| m.size.w);
+        let w = panel.width.max(menu_w).min(geo.size.w - 2.0 * margin).max(200.0);
+        // Under the island, lined up with its outer edge (growing toward the canvas).
+        let (x, top) = match menu {
+            Some(menu) if right_side => (menu.loc.x + menu.size.w - w, menu.loc.y + menu.size.h + 8.0),
             Some(menu) => (menu.loc.x, menu.loc.y + menu.size.h + 8.0),
+            None if right_side => (geo.loc.x + geo.size.w - margin - w, geo.loc.y + margin),
             None => (geo.loc.x + margin, geo.loc.y + margin),
         };
-        let menu_w = self.menu_rect_full(output).map_or(0.0, |m| m.size.w);
-        let w = panel.width.max(menu_w).min(geo.size.w - 2.0 * margin).max(200.0);
         let h = (geo.loc.y + geo.size.h - margin - top).min(panel.max_height).max(160.0);
         Rectangle::new((x, top).into(), (w, h).into())
     }
@@ -307,10 +341,15 @@ impl Oppas {
             return;
         };
         self.launcher.output = None;
-        self.close_picker();
+        self.close_pickers();
         self.fold_menus();
         let pages = self.oppmenu.page_ids();
-        let page = page.filter(|p| pages.iter().any(|(id, _)| id == p)).unwrap_or_else(|| {
+        // Any other page leaves the window settings view.
+        if page.as_deref() != Some(super::inspect::PAGE) {
+            self.oppmenu.panel.inspect = None;
+        }
+        let inspecting = self.oppmenu.panel.inspect.is_some();
+        let page = page.filter(|p| pages.iter().any(|(id, _)| id == p) || (inspecting && p == super::inspect::PAGE)).unwrap_or_else(|| {
             if self.oppmenu.panel.is_open() { self.oppmenu.panel.page.clone() } else { "home".into() }
         });
         let was_open = self.oppmenu.panel.is_open();
@@ -339,6 +378,7 @@ impl Oppas {
     }
 
     pub fn close_panel(&mut self) {
+        self.oppmenu.panel.inspect = None;
         let Some(output) = self.oppmenu.panel.output.take() else { return };
         let page = self.oppmenu.panel.page.clone();
         self.oppmenu.panel.reset();
@@ -385,6 +425,11 @@ impl Oppas {
 
     /// Hands an event to the plugin owning the (namespaced) node id.
     fn panel_event(&mut self, plugin: &str, event: UiEvent) {
+        if plugin == super::inspect::PAGE && self.oppmenu.panel.inspect.is_some() {
+            self.inspect_event(event);
+            self.refresh_panel();
+            return;
+        }
         let Some(index) = self.oppmenu.index_of(plugin) else { return };
         let mut effects = Vec::new();
         let cx = cx!(self, None);
@@ -405,6 +450,14 @@ impl Oppas {
                 node
             })
         };
+        if page == super::inspect::PAGE && self.oppmenu.panel.inspect.is_some() {
+            let mut tree = self.inspect_tree();
+            namespace(&mut tree, super::inspect::PAGE);
+            if let Some(drag) = &self.oppmenu.panel.drag {
+                override_slider(&mut tree, &drag.id, drag.value);
+            }
+            return tree;
+        }
         let plugins = &mut self.oppmenu.plugins;
         let mut tree = if page == "home" {
             let n = plugins.len();
@@ -448,20 +501,43 @@ impl Oppas {
         let rect = self.panel_rect(output);
         let (w, h) = (rect.size.w, rect.size.h);
         let tree = self.page_tree();
-        let pages = self.oppmenu.page_ids();
-        let title = self
-            .oppmenu
-            .index_of(&self.oppmenu.panel.page)
-            .map(|i| self.oppmenu.plugins[i].plugin.info().title.clone())
-            .unwrap_or_default();
+        let inspecting = self.oppmenu.panel.inspect.is_some();
+        let pages = if inspecting { Vec::new() } else { self.oppmenu.page_ids() };
+        let title = if inspecting {
+            "Window settings".to_string()
+        } else {
+            self.oppmenu
+                .index_of(&self.oppmenu.panel.page)
+                .map(|i| self.oppmenu.plugins[i].plugin.info().title.clone())
+                .unwrap_or_default()
+        };
+        // The window settings view: its rule on the left, the windows it picks on the right.
+        let (content_x, content_w) = if inspecting { (PAD, (w * 0.4).clamp(320.0, 480.0)) } else { (SIDEBAR + PAD, (w - SIDEBAR - 2.0 * PAD).max(40.0)) };
+        let preview_area = Rectangle::new((content_x + content_w + 2.0 * PAD, HEADER).into(), ((w - content_x - content_w - 3.0 * PAD).max(0.0), (h - HEADER - PAD).max(0.0)).into());
+        let previews = if inspecting { self.inspect_layout(preview_area) } else { Vec::new() };
+        let target = self.oppmenu.panel.inspect.as_ref().map(|i| i.window);
+        // Each picture's title and caption, drawn under it.
+        let labels: Vec<(Rectangle<f64, Logical>, String, String, bool)> = previews
+            .iter()
+            .filter_map(|(id, r)| {
+                let w = self.window(*id)?;
+                let size = w.window.geometry().size;
+                let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
+                Some((*r, title, format!("{} · {}×{}", w.app_id, size.w, size.h), Some(*id) == target))
+            })
+            .collect();
+        if let Some(inspect) = self.oppmenu.panel.inspect.as_mut() {
+            inspect.previews = previews;
+        }
+        let labels_key: Vec<(u64, u64, u64, u64, &String, &String, bool)> =
+            labels.iter().map(|(r, t, c, sel)| (r.loc.x.to_bits(), r.loc.y.to_bits(), r.size.w.to_bits(), r.size.h.to_bits(), t, c, *sel)).collect();
+        let labels_key = crate::ui::key_of(&labels_key);
         let output_loc = output_geometry(output).loc.to_f64();
         let geometry: Rectangle<i32, Physical> = Rectangle::new(rect.loc - output_loc, rect.size).to_physical_precise_round(scale);
 
         let error = self.oppmenu.panel.error.as_ref().filter(|(_, until)| *until > Instant::now()).map(|(m, _)| m.clone());
         let fonts = Fonts::new(&self.config.ui);
         let panel = &mut self.oppmenu.panel;
-        let content_x = SIDEBAR + PAD;
-        let content_w = (w - content_x - PAD).max(40.0);
         let viewport_h = (h - HEADER - PAD).max(40.0);
         let page = Node::Scroll { id: PAGE_SCROLL.into(), max_height: Num(viewport_h as f32), child: Box::new(tree) };
         let measure = panel.measure.get_or_insert_with(PangoMeasure::new);
@@ -473,6 +549,7 @@ impl Oppas {
         let step = if stacked > 1 { (room / (stacked - 1) as f64).clamp(TAB + 2.0, TAB + 8.0) } else { TAB + 8.0 };
         panel.tabs = pages
             .iter()
+            .filter(|_| !inspecting)
             .enumerate()
             .map(|(i, (id, _))| {
                 let y = if id == "settings" { h - PAD - TAB } else { PAD + i as f64 * step };
@@ -503,7 +580,7 @@ impl Oppas {
         let mut scroll: Vec<(String, u64)> = panel.scroll.iter().map(|(k, v)| (k.clone(), v.to_bits())).collect();
         scroll.sort();
         let key = crate::ui::key_of((
-            (&page, &panel.page, &pages, &error),
+            (&page, &panel.page, &pages, &error, labels_key),
             (&panel.hover, &panel.pressed, &panel.focus, &drafts, &scroll),
             (geometry.size.w, geometry.size.h, scale.to_bits(), self.theme.generation, crate::ui::style_key(&self.config.ui)),
         ));
@@ -571,17 +648,54 @@ impl Oppas {
             cr.scale(scale, scale);
             let colors = look.colors;
             let mut bg = colors.bg;
-            bg.0[3] = bg.0[3].max(0.97);
+            // Over the windows the view shows, nothing may show through.
+            bg.0[3] = if inspecting { 1.0 } else { bg.0[3].max(0.97) };
             rounded_rect(cr, 0.0, 0.0, w, h, [look.radius; 4]);
             set_color(cr, bg);
             let _ = cr.fill_preserve();
             set_color(cr, colors.highlight);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
-            // Sidebar.
-            cr.rectangle(SIDEBAR - 0.5, PAD, 1.0, h - 2.0 * PAD);
+            // Sidebar (none in the window settings view: a line before the windows instead).
+            if inspecting {
+                cr.rectangle(content_x + content_w + PAD - 0.5, PAD, 1.0, h - 2.0 * PAD);
+            } else {
+                cr.rectangle(SIDEBAR - 0.5, PAD, 1.0, h - 2.0 * PAD);
+            }
             set_color(cr, colors.highlight);
             let _ = cr.fill();
+            // The windows' cards (their live pictures are drawn over them), the one the view is
+            // for ringed, and their titles under them.
+            for (r, title, caption, selected) in &labels {
+                rounded_rect(cr, r.loc.x, r.loc.y, r.size.w, r.size.h, [8.0; 4]);
+                set_color(cr, colors.fg.with_alpha(0.06));
+                let _ = cr.fill();
+                if *selected {
+                    rounded_rect(cr, r.loc.x - 4.0, r.loc.y - 4.0, r.size.w + 8.0, r.size.h + 8.0, [11.0; 4]);
+                    set_color(cr, colors.accent);
+                    cr.set_line_width(2.5);
+                    let _ = cr.stroke();
+                }
+                let width = r.size.w.max(160.0);
+                let x = r.loc.x + (r.size.w - width) / 2.0;
+                let t = layout_on(cr, &look.fonts.scaled(0.95, true), title, Some(width), false);
+                let (tw, th) = layout_size(&t);
+                cr.move_to(x + (width - tw) / 2.0, r.loc.y + r.size.h + 8.0);
+                set_color(cr, colors.fg);
+                pangocairo::functions::show_layout(cr, &t);
+                let c = layout_on(cr, &look.fonts.small, caption, Some(width), false);
+                let (cw, _) = layout_size(&c);
+                cr.move_to(x + (width - cw) / 2.0, r.loc.y + r.size.h + 10.0 + th);
+                set_color(cr, colors.dim);
+                pangocairo::functions::show_layout(cr, &c);
+            }
+            if inspecting && labels.is_empty() {
+                let none = layout_on(cr, &look.fonts.small, "No open window matches this rule.", None, false);
+                let (nw, nh) = layout_size(&none);
+                cr.move_to(preview_area.loc.x + (preview_area.size.w - nw) / 2.0, preview_area.loc.y + (preview_area.size.h - nh) / 2.0);
+                set_color(cr, colors.dim);
+                pangocairo::functions::show_layout(cr, &none);
+            }
             for (bounds, id) in &tabs {
                 let glyph = pages.iter().find(|(p, _)| p == id).map(|(_, g)| g.as_str()).unwrap_or("?");
                 let selected = *id == current;
@@ -620,7 +734,8 @@ impl Oppas {
             }
         });
         // Fade in after opening.
-        let t = (panel.opened.elapsed().as_secs_f64() / FADE.as_secs_f64()).min(1.0);
+        // The window settings view shows at once, its pictures and its settings together.
+        let t = if inspecting { 1.0 } else { (panel.opened.elapsed().as_secs_f64() / FADE.as_secs_f64()).min(1.0) };
         let slide = ((1.0 - t) * 8.0 * scale).round() as i32;
         if t < 1.0 {
             self.queue_redraw(output);
@@ -679,6 +794,15 @@ impl Oppas {
         let Some((x, y)) = self.panel_local(pos) else { return };
         if let Some((_, id)) = self.oppmenu.panel.tabs.iter().find(|(b, _)| b.contains(x, y)).cloned() {
             self.open_panel(None, Some(id));
+            return;
+        }
+        // A window on the right of the window settings view: the view is for it now.
+        let picked = self.oppmenu.panel.inspect.as_ref().and_then(|i| i.previews.iter().find(|(_, r)| r.contains((x, y))).map(|(id, _)| *id));
+        if let Some(id) = picked {
+            if let Some(inspect) = self.oppmenu.panel.inspect.as_mut() {
+                inspect.window = id;
+            }
+            self.refresh_panel();
             return;
         }
         let Some(region) = self.oppmenu.panel.regions.at(x, y).filter(|r| r.enabled).cloned() else {
@@ -755,17 +879,8 @@ impl Oppas {
         let Some((x, y)) = self.panel_local(pos) else { return };
         let panel = &self.oppmenu.panel;
         let sideways = dx.abs() > dy.abs();
-        if !sideways
-            && let Some(region) = panel.regions.at(x, y)
-            && let Target::Slider { id, value, .. } = &region.target
-        {
-            let value = (value - SLIDER_STEP * dy.signum() as f32).clamp(0.0, 1.0);
-            if let Some((plugin, local)) = split_id(id) {
-                let (plugin, local) = (plugin.to_string(), local.to_string());
-                self.panel_event(&plugin, UiEvent::Slide { id: local, value, done: true });
-            }
-            return;
-        }
+        // The wheel scrolls the page, also over a slider: sliders change only when dragged or
+        // clicked, never by a scroll passing over them.
         // A swipe sideways scrolls the strip under the pointer; so does a mouse wheel over it.
         let strip = panel.regions.scrollable_at(x, y, true).filter(|s| s.range() > 0.0).cloned();
         let (area, delta) = match strip {

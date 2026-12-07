@@ -167,8 +167,8 @@ impl Oppas {
         }
     }
 
-    /// The peek: the full rail growing out of the compact one (or in from the left edge) over
-    /// the canvas, on the panel colour over a blur of the windows behind.
+    /// The peek: the full rail growing out of the compact one (or in from the screen's edge on
+    /// its side) over the canvas, on the panel colour over a blur of the windows behind.
     pub(super) fn peek_elements(&mut self, shaders: &Shaders, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
         let p = self.peek_progress(output);
         if p <= 0.0 {
@@ -183,17 +183,25 @@ impl Oppas {
         let full = self.full_strip_layout(ws, output);
         let mode = self.rail_mode(output);
         let geo = output_geometry(output).to_f64();
-        let away = full.column.loc.x + full.column.size.w - geo.loc.x;
+        let right = self.rail_side(output) == crate::config::RailSide::Right;
+        let geo_right = geo.loc.x + geo.size.w;
+        // How far the column reaches in from the screen's edge on its side.
+        let away = if right { geo_right - full.column.loc.x } else { full.column.loc.x + full.column.size.w - geo.loc.x };
         let current = workspace.strip.current;
         let frames: Vec<(SlotView, VisualFrame)> = self
             .rail_entries(ws)
             .into_iter()
             .enumerate()
+            // The island draws the pinned boards in its band.
+            .filter(|(_, entry)| !(entry.pinned && self.config.menu.enabled))
             .filter_map(|(position, entry)| {
                 let target = full.slots.get(position)?;
                 let start = match mode {
                     RailMode::Compact => workspace.slots.get(position).map_or(target.rect, |s| s.slot),
-                    _ => Rectangle::new((target.rect.loc.x - away, target.rect.loc.y).into(), target.rect.size),
+                    _ => {
+                        let x = if right { target.rect.loc.x + away } else { target.rect.loc.x - away };
+                        Rectangle::new((x, target.rect.loc.y).into(), target.rect.size)
+                    }
                 };
                 let ghost = (entry.owner != ws).then_some(entry.owner);
                 let set = self.workspace(entry.owner)?.strip.sets.get(entry.index)?;
@@ -214,9 +222,14 @@ impl Oppas {
         self.rail_elements(shaders, ws, output, scale, &frames, out);
 
         // The column behind it.
-        let start_w = if mode == RailMode::Compact { full.column.loc.x - geo.loc.x + self.compact_width() } else { 0.0 };
-        let width = start_w + (away - start_w) * p;
-        let column: Rect = Rectangle::new(geo.loc, (width.max(1.0), geo.size.h).into());
+        let start_w = match (mode, right) {
+            (RailMode::Compact, false) => full.column.loc.x - geo.loc.x + self.compact_width(),
+            (RailMode::Compact, true) => geo_right - (full.column.loc.x + full.column.size.w) + self.compact_width(),
+            _ => 0.0,
+        };
+        let width = (start_w + (away - start_w) * p).max(1.0);
+        let column_x = if right { geo_right - width } else { geo.loc.x };
+        let column: Rect = Rectangle::new((column_x, geo.loc.y).into(), (width, geo.size.h).into());
         let deco = &self.config.decoration;
         let bg = self.theme.colors.bg.0;
         let params = PlaneParams {

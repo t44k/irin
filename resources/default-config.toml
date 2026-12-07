@@ -29,26 +29,44 @@ cursor_size = 24
 # Runs Terminal=true apps from the launcher.
 terminal = "alacritty"
 
+# The hub's Input page sets these too.
 [input.keyboard]
+# Several layouts: "us,hu" (variants line up: variant = ",qwerty"); `keyboard-layout next`
+# (Mod+Shift+Space) switches, and the `keyboard-layout` widget shows the one in use.
 layout = "us"
+# "compose:caps": Caps Lock is the Compose key (Caps ' o → ó).
 options = ""
 repeat_rate = 25
 repeat_delay = 600
+# numlock = true                  # Num Lock on at the start
+# backlight_off_after = 30        # the keyboard backlight goes off after this many idle seconds
 
 [input.pointer]
-# accel_profile = "adaptive"
-# accel_speed = 0.0
-# scroll_factor = 1.0
+# accel_profile = "adaptive"      # or "flat"
+# accel_speed = 0.0               # -1.0 to 1.0
+# scroll_factor = 1.0             # up and down, and sideways unless set on its own:
+# scroll_factor_horizontal = 1.0
+# natural_scroll = false          # up and down, and sideways unless set on its own:
+# natural_scroll_horizontal = false
+# left_handed = false
+# middle_emulation = false
 
 [input.touchpad]
 tap = true
 natural_scroll = true
-dwt = true
+dwt = true                        # ignored while typing (palm rejection)
+# tap_and_drag = true
+# click_method = "clickfinger"    # two fingers right-click; "button-areas": the corner
+# scroll_factor = 1.0
+# scroll_factor_horizontal = 1.0
+# natural_scroll_horizontal = true
+# disable_with_mouse = false      # off while a mouse is plugged in
 
 # Per-device overrides; device names are printed in the log at startup.
 # [[input.device]]
 # name = "logitech-mx-master-4"
 # natural_scroll = true
+# scroll_factor = 1.5
 #
 # A touchscreen is on the built-in panel, else the first monitor, unless it says which:
 # [[input.device]]
@@ -72,18 +90,32 @@ dwt = true
 # scale = 1.666667
 # position = [0, 0]
 # rail = "compact"                # how the menu island and rail start here ([layout.rail] mode)
+# rail_side = "right"             # which side they're on here ([layout.rail] side)
 # night = false                   # leave it out of night light
 # touch = false                   # ignore touch on it
 # vrr = "on-demand"               # variable refresh: false, true, or "on-demand" (while a
 #                                 # fullscreen window, or a game or video in focus, shows)
 
-# Boards: windows live on boards. The current board is tiled on the canvas on
-# the right; every board has a live preview in the cover-flow board rail on the
-# left, and the rail always ends with an empty board to start a new one.
+# Boards: windows live on boards. The current board is tiled on the canvas; every
+# board has a live preview in the cover-flow board rail beside it, under the menu
+# island (on the left, or the right: [layout.rail] side), and the rail always ends
+# with an empty board to start a new one.
 [layout]
 default = "dwindle"   # how a board tiles its windows
 gaps_out = 8          # around the work area
 gaps_in = 8           # between tiles
+# A board with a single window on the canvas shows it out to the screen's edges, without a
+# border or rounded corners; on the rail's side it keeps its margin (all the way with the rail
+# hidden). A second window brings the gaps back.
+smart_gaps = true
+# Dragging the line between two tiles resizes both; this is how wide the grab area across it is,
+# so tiles without a gap between them (gaps_in = 0) resize too. Floating windows resize from just
+# outside their edges; Mod+right-drag resizes either (a tile by the lines beside it).
+resize_grab = 10
+# Tiles never get smaller than their apps say they can be (Spotify won't go under ~800 px wide):
+# the lines between tiles move to make room, where there's room. Off, such an app is cut off at
+# its tile's edge.
+respect_min_size = false
 
 [layout.rail]
 width = 0.18
@@ -94,9 +126,12 @@ max_tilt = 82
 perspective = 4.0
 thumbnail_fps = 30
 # full; compact (an icon per board, the clock as hour over minute and the workspace; hovering
-# shows it full over the canvas); hidden (touching the screen's left edge shows it). Mod+M cycles
-# them.
+# shows it full over the canvas); hidden (touching the screen's edge on its side shows it). Mod+M
+# cycles them.
 mode = "full"
+# The menu island and the rail under it on the screen's "left" or "right" (the Settings page
+# switches it; [[output]] rail_side = "right" for one monitor).
+side = "left"
 
 # Tabbed groups (Mod+G): new windows join a focused group as tabs.
 [layout.groups]
@@ -149,8 +184,9 @@ icon_theme = "breeze-dark"   # for the launcher
 
 # The menu island, above the board rail: the clock and two lanes of widgets from plugins.
 # Built in: workspace, cpu (with a memory bar under the load: used and free RAM, then the swap in
-# use, each as long as its gigabytes), memory, temperature, battery, power-profile, keep-awake,
-# wifi, bluetooth, media, weather, volume, mic, brightness, launcher, notifications; external
+# use, each as long as its gigabytes), memory, temperature, fans, battery, power-profile,
+# keep-awake, keyboard-layout (with two or more layouts), wifi, bluetooth, media, weather,
+# volume, mic, brightness, launcher, notifications; external
 # plugins add `<plugin>:<widget>`. Each lane sits right-aligned in its row (top: beside the
 # clock; bottom: beside the date), and `workspace` in the middle of what its row leaves free.
 # Widgets in `temporary` take the row under the clock for a moment when they change (the
@@ -158,14 +194,16 @@ icon_theme = "breeze-dark"   # for the launcher
 # the hub; Settings rearranges them. Notifications pop up under the island, and while
 # the pointer is on it the toolbar folds out along its bottom: launcher, screenshot, wifi,
 # bluetooth, keep-awake, night (light), notifications, dnd, clipboard, settings, power, lock (and
-# `<plugin>:<tool>`), with the apps' tray icons (Bitwarden, Tailscale…) in a row under it.
+# `<plugin>:<tool>`), then what's playing while a player is active (its cover, the title rolling
+# when it doesn't fit, previous, play/pause and next), then the apps' tray icons (Bitwarden,
+# Tailscale…) in a row.
 [menu]
 enabled = true
 height = 64
 clock_format = "%H:%M"     # strftime
 date_format = "%a %d %b"
 top = ["workspace", "keep-awake", "cpu"]
-bottom = ["notifications", "bluetooth", "wifi", "battery"]
+bottom = ["notifications", "keep-awake", "bluetooth", "wifi", "battery"]
 temporary = ["volume", "mic", "brightness", "media"]
 toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "night", "notifications", "clipboard", "settings", "power"]
 
@@ -221,6 +259,9 @@ fingerprint = true          # an enrolled finger unlocks too (fprintd), while th
 # When you're away, in seconds without input (0 = never). The power page changes these.
 # keep_awake is the level at startup (off, monitors, machine or lid); the power page and
 # `keep-awake <level>` change it until the next start.
+# Media and calls hold these by themselves: a video playing or a video call keeps the screen on,
+# audio or a call without video only the machine (the keep-awake widget shows which, and the
+# times count from when it ends). The lid isn't held: closing it sleeps as usual.
 [idle]
 lock = 0
 screen_off = 0
@@ -291,7 +332,7 @@ path = "xwayland-satellite"
 terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "org.gnome.Terminal", "foot"]
 history = true
 keep = 50
-show_seconds = 60       # the latest copy under the menu island after a copy (at most 60)
+show_seconds = 5        # the latest copy under the menu island after a copy (at most 60)
 persist = true        # in ~/.local/state/oppas/clipboard.json
 max_size = 16         # MiB; bigger copies aren't kept
 ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]
@@ -303,13 +344,19 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Space" = "launcher"
 "Mod+Shift+L" = "lock"
 "Mod+slash" = "keys"
-# The hub: its home page (session buttons), settings and the notifications (the arrows walk its
-# buttons, Enter presses one).
+"Mod+Shift+Space" = "keyboard-layout next"
+# The hub: its home page (session buttons), settings and the notifications page (the arrows walk
+# its buttons, Enter presses one).
 "Mod+Shift+X" = "hub toggle"
 "Mod+Alt+C" = "hub toggle home"
 "Mod+Z" = "hub toggle settings"
-"Mod+N" = "hub toggle notifications"
+"Mod+Shift+N" = "hub toggle notifications"
+# The waiting notifications under the menu island, with the keys: Up/Down choose one, Left/Right
+# what to do (open, its buttons, reply, dismiss), Enter does it (a reply is typed in place: Enter
+# sends), Backspace dismisses, Escape closes.
+"Mod+N" = "notifications pick"
 "Mod+Q" = "close"
+# Asks first ("Quit oppas?", Y or N); `quit now` doesn't.
 "Mod+Shift+E" = "quit"
 "Mod+F" = "fullscreen"
 # The menu island and rail: full, compact (icons, hour over minute, the workspace), hidden, and
@@ -317,6 +364,11 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+M" = "rail cycle"
 "Mod+Shift+M" = "maximize"
 "Mod+T" = "toggle-floating"
+# A floating window more or less see-through while it isn't focused (it shows the change for a
+# moment); Mod+I: the focused window's settings (its rule, saved here).
+"Mod+Alt+T" = "opacity down"
+"Mod+Alt+Shift+T" = "opacity up"
+"Mod+I" = "window-settings"
 # Show the window on every board (tiled in a band, or floating above them); again to put it back.
 "Mod+P" = "pin"
 # Pin the board itself: it leads every workspace's rail, and comes along to where you open it.
@@ -468,6 +520,9 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "XF86AudioMicMute" = { action = "mic-mute", locked = true }
 "XF86MonBrightnessUp" = { action = "brightness up", repeat = true, locked = true }
 "XF86MonBrightnessDown" = { action = "brightness down", repeat = true, locked = true }
+"XF86KbdBrightnessUp" = { action = "kbd-backlight up", locked = true }
+"XF86KbdBrightnessDown" = { action = "kbd-backlight down", locked = true }
+"XF86KbdLightOnOff" = { action = "kbd-backlight toggle", locked = true }
 # The media player that last started playing (MPRIS).
 "XF86AudioPlay" = { action = "player play-pause", locked = true }
 "XF86AudioPause" = { action = "player play-pause", locked = true }
@@ -478,7 +533,8 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+BTN_LEFT" = "move-window"
 "Mod+BTN_RIGHT" = "resize-window"
 
-# Window rules match app_id and title (regular expressions). A window that gets its title or app
+# Window rules match app_id and title (regular expressions); the first rule that sets something
+# wins. Mod+I edits the focused window's rule here. A window that gets its title or app
 # id only after it opened (Chromium names its pop-outs late) still gets them, for its first ten
 # seconds and unless you've floated, tiled, pinned or moved it by hand.
 #
@@ -493,11 +549,15 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # workspace = "special"
 # silent = true
 
-# Float a window at a share of the output, centred (or in pixels: size = [1100, 760]).
+# Float a window at a share of the output, centred (or in pixels: size = [1100, 760]). `size` is
+# its optimal size: what it gets whenever it floats (opening, Mod+T, dragged out of its tile),
+# and its tile's width (or height) when it tiles, or when another window opens beside it.
+# `opacity` is how see-through it is while floating and not focused (0.2–1.0).
 # [[window_rule]]
 # app_id = "^org\\.pulseaudio\\.pavucontrol$"
 # floating = true
 # size = ["65%", "70%"]
+# opacity = 0.9
 
 # Show a window on every board: tiled, in a band of the canvas the boards leave free; floating if it
 # floats (picture-in-picture windows are pinned like that by default; `pin = false` stops it).

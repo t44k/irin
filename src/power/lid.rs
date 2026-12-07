@@ -76,8 +76,7 @@ impl State {
                 }
                 LidEffect::Lock => self.oppas.lock_now(),
                 LidEffect::Activity => {
-                    self.oppas.idle_notifier_state.notify_activity(&self.oppas.seat);
-                    self.oppas.last_activity = std::time::Instant::now();
+                    self.oppas.note_activity();
                     self.oppas.wake_grace_until = None;
                     self.wake_monitors();
                 }

@@ -6,6 +6,7 @@
 
 pub mod external;
 pub mod history;
+pub mod inspect;
 pub mod installed;
 pub mod menubar;
 pub mod panel;
@@ -25,7 +26,7 @@ use smithay::reexports::calloop::LoopHandle;
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::{Logical, Point};
 
-use self::menubar::{BarContent, BarLayout, ClipTarget, PopupTarget};
+use self::menubar::{BarContent, BarLayout, ClipTarget, MediaRowView, MediaTarget, PopupTarget};
 use self::panel::{Panel, cx};
 use self::plugin::{Cx, Effect, Levels, OutputCx, Plugin, ToolEntry, ToolView, WidgetEntry, WidgetInput, WidgetView, WorkspaceLabel};
 use crate::state::{Oppas, State};
@@ -56,6 +57,10 @@ pub struct MenuHover {
     pub clip: Option<ClipTarget>,
     /// The tray icon under it.
     pub tray: Option<String>,
+    /// The widget under it.
+    pub widget: Option<String>,
+    /// The part of the media row under it.
+    pub media: Option<MediaTarget>,
 }
 
 /// The toolbar folding out (to 1) or in (to 0).
@@ -121,6 +126,8 @@ pub struct Oppmenu {
     pub hover: Option<MenuHover>,
     /// The toolbar's fold on each output.
     folds: HashMap<String, Fold>,
+    /// Each output's media row: the track it shows and since when (its text rolls from then).
+    media_roll: HashMap<String, (String, Instant)>,
     /// A tray icon's menu: asked for (its item, the output and where), then shown.
     pub tray_pending: Option<(String, String, f64)>,
     pub tray_menu: Option<traymenu::TrayMenuView>,
@@ -161,6 +168,7 @@ impl Oppmenu {
             tool_owner: HashMap::new(),
             hover: None,
             folds: HashMap::new(),
+            media_roll: HashMap::new(),
             tray_pending: None,
             tray_menu: None,
             ws_menu: None,
@@ -287,12 +295,19 @@ fn guarded<T>(slot: &mut Slot, call: impl FnOnce(&mut dyn Plugin) -> T) -> Optio
 }
 
 impl Oppas {
-    /// How far the card reaches below its menubar part: pop-ups, and the toolbar folding out.
-    pub fn menu_extension(&self, output: &Output) -> f64 {
+    /// How far the toolbar and tray reach as they fold out under the card.
+    pub fn fold_extension(&self, output: &Output) -> f64 {
         let rows = if self.config.menu.toolbar.is_empty() { 0.0 } else { TOOLBAR_H }
+            + if self.media_row().is_some() { menubar::MEDIA_H } else { 0.0 }
             + if self.services_state.tray.is_empty() { 0.0 } else { menubar::TRAY_H };
-        let toolbar = self.oppmenu.folds.get(&output.name()).map_or(0.0, |f| f.at(Instant::now())) * rows;
-        self.popup_extension(output) + self.clip_extension(output) + toolbar
+        self.oppmenu.folds.get(&output.name()).map_or(0.0, |f| f.at(Instant::now())) * rows
+    }
+
+    /// How far the card reaches below its menubar part, as last drawn: the notification list,
+    /// pop-ups, copies, the fold-out, and the pinned boards last.
+    pub fn menu_extension(&self, output: &Output) -> f64 {
+        let motion = self.island_motion(output);
+        motion.expansion() + motion.fold + self.island_band_now(output)
     }
 
     /// The whole card on `output`, with what folded out under the menubar.
@@ -307,6 +322,23 @@ impl Oppas {
         self.oppmenu.folds.get(&output.name()).is_some_and(|f| f.running(Instant::now()))
             || self.popups_animating(output)
             || self.clips_animating(output)
+            || self.notify_pick_animating(output)
+            || self.room_animating(output)
+            || self.media_rolling(output)
+    }
+
+    /// The player the media row shows: the active one, while it plays or is paused.
+    pub fn media_row(&self) -> Option<&crate::services::state::PlayerState> {
+        use crate::services::state::PlaybackStatus;
+        let bus = self.services_state.active_player.as_ref()?;
+        self.services_state.players.iter().find(|p| p.bus == *bus).filter(|p| p.status != PlaybackStatus::Stopped)
+    }
+
+    /// The media row on `output` is out and its text rolls (it was too long when last drawn).
+    fn media_rolling(&self, output: &Output) -> bool {
+        let now = Instant::now();
+        self.oppmenu.folds.get(&output.name()).is_some_and(|f| f.showing(now))
+            && self.oppmenu.layouts.get(&output.name()).is_some_and(|(_, layout)| layout.media_rolls)
     }
 
     /// Folds `output`'s toolbar out or in (at once, without `animate`).
@@ -320,6 +352,10 @@ impl Oppas {
             None => 0.0,
         };
         let from = if animate && self.config.animations.enabled { from } else { to };
+        // Folding out from nothing: the media row's text starts rolling from its start.
+        if out && from <= 0.0 {
+            self.oppmenu.media_roll.remove(output);
+        }
         self.oppmenu.folds.insert(output.to_string(), Fold { from, to, since: now });
         if let Some(output) = self.outputs.iter().map(|o| o.output.clone()).find(|o| o.name() == output) {
             self.queue_redraw(&output);
@@ -356,7 +392,7 @@ impl Oppas {
             .find(|o| on_list.as_deref() == Some(o.name().as_str()) || (self.menu_visible(o) && self.menu_card_rect(o).is_some_and(|r| r.contains(pos))));
         let hover = over.map(|output| {
             if on_list.is_some() {
-                return MenuHover { output: output.name(), tool: None, popup: None, clip: None, tray: None };
+                return MenuHover { output: output.name(), tool: None, popup: None, clip: None, tray: None, widget: None, media: None };
             }
             let layout = self.oppmenu.layouts.get(&output.name());
             let local = layout.map(|(origin, _)| pos - *origin);
@@ -368,7 +404,13 @@ impl Oppas {
             let tray = layout.zip(local).and_then(|((_, layout), local)| {
                 layout.tray.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, key)| key.clone())
             });
-            MenuHover { output: output.name(), tool, popup, clip, tray }
+            let widget = layout.zip(local).and_then(|((_, layout), local)| {
+                layout.widgets.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, id)| id.clone())
+            });
+            let media = layout.zip(local).and_then(|((_, layout), local)| {
+                layout.media.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, target)| *target)
+            });
+            MenuHover { output: output.name(), tool, popup, clip, tray, widget, media }
         });
         if hover == self.oppmenu.hover {
             return;
@@ -379,7 +421,7 @@ impl Oppas {
             self.notify_popups.expanded = None;
             self.notify_popups.chooser = None;
         }
-        if !self.config.menu.toolbar.is_empty() || !self.services_state.tray.is_empty() {
+        if !self.config.menu.toolbar.is_empty() || !self.services_state.tray.is_empty() || self.media_row().is_some() {
             if let Some(hover) = &hover {
                 self.fold(&hover.output, true, true);
             }
@@ -467,11 +509,15 @@ impl Oppas {
         let tools = self.tool_views(output);
         let (popups, more) = self.card_popups(output);
         let clips = self.card_clips(output);
+        let (notifs, notif_picking) = self.card_notifs(output);
         let hovered = self.oppmenu.hover.as_ref().filter(|h| h.output == output.name());
         let hover_popup = hovered.and_then(|h| h.popup.clone());
         let hover_tool = hovered.and_then(|h| h.tool.clone());
         let hover_clip = hovered.and_then(|h| h.clip.clone());
         let hover_tray = hovered.and_then(|h| h.tray.clone());
+        let hover_widget = hovered.and_then(|h| h.widget.clone());
+        let hover_media = hovered.and_then(|h| h.media);
+        let media = self.media_view(output);
         let tray: Vec<menubar::TrayView> = self.services_state.tray.iter().map(|item| self.tray_view(item)).collect();
         // The hovered button's name (or what a click on a copy does, or a tray icon's tooltip)
         // shows where the date is.
@@ -484,6 +530,17 @@ impl Oppas {
             Some(PopupTarget::Rules(_)) => Some("All the rules".to_string()),
             _ => None,
         };
+        let media_hint = hover_media.and_then(|target| {
+            let player = self.media_row()?;
+            Some(match target {
+                MediaTarget::Open => format!("{}: open the Media page", player.identity),
+                MediaTarget::Previous => "Previous".into(),
+                MediaTarget::PlayPause if player.status == crate::services::state::PlaybackStatus::Playing => "Pause".into(),
+                MediaTarget::PlayPause => "Play".into(),
+                MediaTarget::Next => "Next".into(),
+            })
+        });
+        let popup_hint = popup_hint.or(media_hint);
         let hint = match &hover_clip {
             Some(ClipTarget::Item(_)) => Some("Click: paste · right: copy".to_string()),
             Some(ClipTarget::More) => Some("The whole clipboard".to_string()),
@@ -494,6 +551,11 @@ impl Oppas {
                 .map(|i| i.tooltip.clone())
                 .or_else(|| hover_tool.as_ref().and_then(|t| self.oppmenu.tools.iter().find(|e| e.id == *t)).map(|e| e.title.clone())),
         };
+        // Else the hovered widget's own: it says whose, so the widgets beside it make room
+        // without it going.
+        let widget_hint = hint.is_none().then(|| hover_widget.as_ref().and_then(|w| self.widget_view(w, Some(output))).and_then(|v| v.hint)).flatten();
+        let hint_widget = widget_hint.is_some().then(|| hover_widget.clone()).flatten();
+        let hint = hint.or(widget_hint);
         // The icons-only island shows the bell and what stays on screen under the clock.
         let compact = self.rail_mode(output) == crate::config::RailMode::Compact;
         let bell = if compact { self.widget_view("notifications", Some(output)) } else { None };
@@ -510,16 +572,53 @@ impl Oppas {
             tools,
             hover_tool,
             hint,
+            hint_widget,
             popups,
             more,
             hover_popup,
             clips,
             hover_clip,
+            notifs,
+            notif_picking,
             picking: self.clipboard.picker.as_ref().map(|p| (p.selected + 1, self.clipboard.history.len())),
             peek: self.pick_peek(),
             tray,
             hover_tray,
+            media,
+            hover_media,
         }
+    }
+
+    /// The media row of `output`'s fold-out, while a player is active. Its text rolls from when
+    /// the fold came out or the track changed, once it was found too long for the row.
+    fn media_view(&mut self, output: &Output) -> Option<MediaRowView> {
+        let player = self.media_row()?;
+        let title = if player.title.is_empty() { player.identity.clone() } else { player.title.clone() };
+        let artist = player.artist.clone();
+        let mut view = MediaRowView {
+            art: plugins::media_art(player),
+            playing: player.status == crate::services::state::PlaybackStatus::Playing,
+            can_previous: player.can_previous && player.can_control,
+            can_next: player.can_next && player.can_control,
+            can_control: player.can_control,
+            title,
+            artist,
+            phase_ms: 0,
+        };
+        let track = format!("{}\u{1f}{}", view.title, view.artist);
+        let now = Instant::now();
+        let since = match self.oppmenu.media_roll.get(&output.name()) {
+            Some((shown, since)) if *shown == track => *since,
+            _ => {
+                self.oppmenu.media_roll.insert(output.name(), (track, now));
+                now
+            }
+        };
+        if self.oppmenu.layouts.get(&output.name()).is_some_and(|(_, layout)| layout.media_rolls) {
+            // In frame-sized steps, so equal moments draw the same pixels.
+            view.phase_ms = now.duration_since(since).as_millis() as u64 / 16 * 16;
+        }
+        Some(view)
     }
 
     /// The icons-only island got taller or shorter (the bell, what stays on screen): the rails
@@ -583,8 +682,10 @@ impl Oppas {
     /// Queues a redraw where a menubar's content changed.
     pub fn refresh_menu(&mut self) {
         self.plan_island();
+        self.plan_notify_pick();
         self.plan_popups();
         self.plan_clips();
+        self.plan_room();
         self.flash_changes();
         let outputs: Vec<Output> = self.outputs.iter().map(|o| o.output.clone()).collect();
         for output in outputs {
@@ -634,6 +735,13 @@ impl Oppas {
         if let Some(key) = tray {
             self.tray_click(output, &key, pos, button);
             return;
+        }
+        let notif = self.oppmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
+            let local = pos - *origin;
+            layout.notif_at(local.x, local.y).cloned()
+        });
+        if let Some(target) = notif {
+            return self.notify_pick_click(target);
         }
         let popup = self.oppmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
             let local = pos - *origin;
@@ -686,6 +794,25 @@ impl Oppas {
             };
             self.close_picker();
             self.pending_effects.push((None, effect));
+            return;
+        }
+        let media = self.oppmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
+            let local = pos - *origin;
+            layout.media.iter().find(|(b, _)| b.contains(local.x, local.y)).map(|(_, target)| *target)
+        });
+        if let Some(target) = media {
+            use crate::services::PlayerCmd;
+            // The buttons keep the fold out to show what they did; the title opens the page.
+            match target {
+                MediaTarget::Previous => self.player_cmd(PlayerCmd::Previous),
+                MediaTarget::PlayPause => self.player_cmd(PlayerCmd::PlayPause),
+                MediaTarget::Next => self.player_cmd(PlayerCmd::Next),
+                MediaTarget::Open => {
+                    self.fold_menus();
+                    self.pending_effects.push((None, Effect::OpenPage("media".into())));
+                }
+            }
+            self.refresh_menu();
             return;
         }
         let tool = self.oppmenu.layouts.get(&output.name()).and_then(|(origin, layout)| {
@@ -888,6 +1015,7 @@ mod tests {
             levels: &levels,
             services: &services,
             keep_awake: Default::default(),
+            awake_hold: None,
             output: None,
             widgets: &[],
             tools: &[],
@@ -896,6 +1024,8 @@ mod tests {
             monitors: &Default::default(),
             night: &Default::default(),
             plugins: &[],
+            kb_layout: &(0, Vec::new()),
+            input_devices: &[],
         };
         // Silence the default panic message for this deliberate panic.
         let hook = std::panic::take_hook();

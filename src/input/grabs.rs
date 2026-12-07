@@ -1,8 +1,8 @@
-//! Interactive move and resize of floating windows.
+//! Interactive move and resize of floating windows, and dragging the splits between tiles.
 
 use smithay::input::Seat;
 use smithay::input::pointer::{
-    AxisFrame, ButtonEvent, Focus, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
+    AxisFrame, ButtonEvent, CursorIcon, Focus, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent,
     GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
     GestureSwipeUpdateEvent, GrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
     RelativeMotionEvent,
@@ -13,8 +13,36 @@ use smithay::utils::{Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::SurfaceCachedState;
 
+use crate::layout::tiling::SplitHandle;
 use crate::state::State;
-use crate::wm::WindowId;
+use crate::wm::{WindowId, WorkspaceId};
+
+/// Something on a workspace being dragged by hand: its windows follow without easing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dragging {
+    pub ws: WorkspaceId,
+}
+
+impl Edges {
+    /// The cursor for resizing from these edges.
+    pub fn cursor(self) -> CursorIcon {
+        match (self.top, self.bottom, self.left, self.right) {
+            (true, _, true, _) | (_, true, _, true) => CursorIcon::NwseResize,
+            (true, _, _, true) | (_, true, true, _) => CursorIcon::NeswResize,
+            (_, _, true, _) | (_, _, _, true) => CursorIcon::EwResize,
+            _ => CursorIcon::NsResize,
+        }
+    }
+}
+
+/// A drag starts on `id`'s workspace, with this cursor.
+fn begin_drag(state: &mut State, id: WindowId, cursor: CursorIcon) {
+    let lb = &mut state.oppas;
+    if let Some(ws) = lb.window(id).map(|w| w.workspace) {
+        lb.dragging = Some(Dragging { ws });
+    }
+    lb.cursor_override = Some(cursor);
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Edges {
@@ -55,10 +83,21 @@ fn ensure_floating(state: &mut State, id: WindowId) -> Option<Rectangle<i32, Log
         return None;
     }
     let floating = mapped.floating;
+    let (ws, app_id, title) = (mapped.workspace, mapped.app_id.clone(), mapped.title.clone());
     // Moved or resized by hand: the window rules leave it be from now on.
     lb.placed_by_hand(id);
     if !floating {
-        let rect = lb.placement(id)?.rect.to_i32_round();
+        // Dragged out of its tile: as big as it was, or the rules' optimal size around the
+        // pointer.
+        let tile = lb.placement(id)?.rect.to_i32_round();
+        let area = lb.workspace_output(ws).and_then(|o| lb.output_state(&o)).map(|o| o.work_area).unwrap_or(tile);
+        let rect = match lb.rule_float_size(&app_id, &title, area.size) {
+            Some(size) => {
+                let pointer = lb.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default().to_i32_round::<i32>();
+                Rectangle::new(pointer - Point::from((size.w / 2, size.h / 2)), size)
+            }
+            None => tile,
+        };
         if let Some(w) = lb.window_mut(id) {
             w.float_rect = Some(rect);
         }
@@ -74,6 +113,7 @@ pub fn start_move(state: &mut State, seat: &Seat<State>, id: WindowId, serial: S
     }
     let Some(start_data) = pointer.grab_start_data() else { return };
     let Some(rect) = ensure_floating(state, id) else { return };
+    begin_drag(state, id, CursorIcon::Grabbing);
     let grab = WindowGrab { start_data, id, kind: Kind::Move { initial: rect.loc } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
@@ -89,6 +129,7 @@ pub fn start_resize(state: &mut State, seat: &Seat<State>, id: WindowId, serial:
     }
     let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
     begin_resize(state, id);
+    begin_drag(state, id, edges.cursor());
     let grab = WindowGrab { start_data, id, kind: Kind::Resize { edges, initial: rect } };
     pointer.set_grab(state, grab, serial, Focus::Clear);
 }
@@ -100,6 +141,7 @@ fn compositor_start_data(state: &State, button: u32) -> GrabStartData<State> {
 
 pub fn start_move_with_button(state: &mut State, id: WindowId, button: u32, serial: Serial) {
     let Some(rect) = ensure_floating(state, id) else { return };
+    begin_drag(state, id, CursorIcon::Grabbing);
     let start_data = compositor_start_data(state, button);
     let pointer = state.oppas.seat.get_pointer().unwrap();
     let grab = WindowGrab { start_data, id, kind: Kind::Move { initial: rect.loc } };
@@ -125,7 +167,19 @@ pub fn start_resize_with_button(
         top: pos.y < center.y,
         bottom: pos.y >= center.y,
     };
+    start_resize_edges(state, id, button, serial, edges);
+}
+
+/// Resizes a floating window from `edges` (grabbed just outside them, or the corner nearest the
+/// pointer with Mod+right-drag).
+pub fn start_resize_edges(state: &mut State, id: WindowId, button: u32, serial: Serial, edges: Edges) {
+    if !state.oppas.window(id).is_some_and(|w| w.floating) {
+        return;
+    }
+    let Some(rect) = state.oppas.window(id).and_then(|w| w.float_rect) else { return };
+    state.oppas.placed_by_hand(id);
     begin_resize(state, id);
+    begin_drag(state, id, edges.cursor());
     let start_data = compositor_start_data(state, button);
     let pointer = state.oppas.seat.get_pointer().unwrap();
     let grab = WindowGrab { start_data, id, kind: Kind::Resize { edges, initial: rect } };
@@ -183,14 +237,29 @@ impl WindowGrab {
                 Rectangle::new(loc, Size::from((w, h)))
             }
         };
+        if lb.window(self.id).and_then(|w| w.float_rect) == Some(new_rect) {
+            return;
+        }
         if let Some(w) = lb.window_mut(self.id) {
             w.float_rect = Some(new_rect);
         }
-        lb.arrange_workspace(ws);
+        match self.kind {
+            // A move only changes where it's drawn (clients don't know where they are): no
+            // arrange until it's let go.
+            Kind::Move { .. } => lb.set_float_placement(self.id, new_rect.to_f64()),
+            // A resize is arranged (and configured) once per pass of events.
+            Kind::Resize { .. } => lb.drag_arrange = Some(ws),
+        }
     }
 
     fn finish(&self, state: &mut State) {
         let lb = &mut state.oppas;
+        lb.dragging = None;
+        lb.cursor_override = None;
+        lb.drag_arrange = None;
+        if let Some(ws) = lb.window(self.id).map(|w| w.workspace) {
+            lb.arrange_workspace(ws);
+        }
         if let Kind::Resize { .. } = self.kind
             && let Some(mapped) = lb.window(self.id)
         {
@@ -201,6 +270,172 @@ impl WindowGrab {
         // Re-focus whatever is under the pointer now.
         lb.refresh_focus();
     }
+}
+
+/// Dragging the lines between tiles: each split's line follows the pointer (both ways where two
+/// lines cross), the tiles on both sides resizing.
+pub struct SplitGrab {
+    start_data: GrabStartData<State>,
+    ws: WorkspaceId,
+    /// Each split, and how far its line was from the pointer when taken.
+    handles: Vec<(SplitHandle, f64)>,
+}
+
+pub fn start_split(state: &mut State, ws: WorkspaceId, handles: Vec<SplitHandle>, button: u32, serial: Serial, pos: Point<f64, Logical>) {
+    let gap = state.oppas.config.layout.gaps_in;
+    let Some(workspace) = state.oppas.workspace(ws) else { return };
+    let tiling = &workspace.set().tiling;
+    let taken: Vec<(SplitHandle, f64)> = handles
+        .into_iter()
+        .filter_map(|h| {
+            let line = h.line(tiling.ratio_at(&h.path)?, gap);
+            let offset = line - if h.horizontal { pos.x } else { pos.y };
+            Some((h, offset))
+        })
+        .collect();
+    if taken.is_empty() {
+        return;
+    }
+    let cursor = crate::input::pointer::gap_cursor(&taken.iter().map(|(h, _)| h.clone()).collect::<Vec<_>>());
+    let lb = &mut state.oppas;
+    lb.dragging = Some(Dragging { ws });
+    lb.cursor_override = Some(cursor);
+    let start_data = compositor_start_data(state, button);
+    let pointer = state.oppas.seat.get_pointer().unwrap();
+    pointer.set_grab(state, SplitGrab { start_data, ws, handles: taken }, serial, Focus::Clear);
+}
+
+/// Mod+right-drag on a tile: the lines beside it toward the pointer (its right or left edge, its
+/// bottom or top one) follow the pointer, so that corner of the tile does.
+pub fn start_tile_resize(state: &mut State, id: WindowId, button: u32, serial: Serial, pos: Point<f64, Logical>) {
+    let lb = &state.oppas;
+    let Some(ws) = lb.window(id).map(|w| w.workspace) else { return };
+    let Some(rect) = lb.placement(id).map(|p| p.rect) else { return };
+    let Some(workspace) = lb.workspace(ws) else { return };
+    let (gap, area) = (lb.config.layout.gaps_in, workspace.tiling_area);
+    let tiling = &workspace.set().tiling;
+    let (right, bottom) = (pos.x >= rect.loc.x + rect.size.w / 2.0, pos.y >= rect.loc.y + rect.size.h / 2.0);
+    let inside_y = pos.y.clamp(rect.loc.y + 1.0, rect.loc.y + rect.size.h - 1.0);
+    let inside_x = pos.x.clamp(rect.loc.x + 1.0, rect.loc.x + rect.size.w - 1.0);
+    let x = if right { rect.loc.x + rect.size.w + gap / 2.0 } else { rect.loc.x - gap / 2.0 };
+    let y = if bottom { rect.loc.y + rect.size.h + gap / 2.0 } else { rect.loc.y - gap / 2.0 };
+    let mut handles: Vec<SplitHandle> = tiling.splits_at(area, gap, (x, inside_y).into(), 1.0).into_iter().filter(|h| h.horizontal).collect();
+    handles.extend(tiling.splits_at(area, gap, (inside_x, y).into(), 1.0).into_iter().filter(|h| !h.horizontal));
+    start_split(state, ws, handles, button, serial, pos);
+}
+
+impl SplitGrab {
+    fn update(&self, state: &mut State, location: Point<f64, Logical>) {
+        let lb = &mut state.oppas;
+        let gap = lb.config.layout.gaps_in;
+        let Some(workspace) = lb.workspace_mut(self.ws) else { return };
+        let tiling = &mut workspace.set_mut().tiling;
+        let mut changed = false;
+        for (handle, offset) in &self.handles {
+            let line = if handle.horizontal { location.x } else { location.y } + offset;
+            let ratio = handle.ratio_for(line, gap);
+            if tiling.ratio_at(&handle.path).is_some_and(|r| (r - ratio).abs() > 1e-4) {
+                changed |= tiling.set_ratio(&handle.path, ratio);
+            }
+        }
+        if changed {
+            lb.drag_arrange = Some(self.ws);
+        }
+    }
+
+    fn finish(&self, state: &mut State) {
+        let lb = &mut state.oppas;
+        lb.dragging = None;
+        lb.cursor_override = None;
+        lb.drag_arrange = None;
+        lb.arrange_workspace(self.ws);
+        lb.refresh_focus();
+    }
+}
+
+/// The parts of a `PointerGrab` that just pass events on.
+macro_rules! pass_through {
+    () => {
+        fn relative_motion(
+            &mut self,
+            data: &mut State,
+            handle: &mut PointerInnerHandle<'_, State>,
+            _focus: Option<(WlSurface, Point<f64, Logical>)>,
+            event: &RelativeMotionEvent,
+        ) {
+            handle.relative_motion(data, None, event);
+        }
+
+        fn button(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+            handle.button(data, event);
+            if !handle.current_pressed().contains(&self.start_data.button) || handle.current_pressed().is_empty() {
+                handle.unset_grab(self, data, event.serial, event.time, true);
+            }
+        }
+
+        fn axis(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>, details: AxisFrame) {
+            handle.axis(data, details)
+        }
+
+        fn frame(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>) {
+            handle.frame(data);
+        }
+
+        fn gesture_swipe_begin(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureSwipeBeginEvent) {
+            h.gesture_swipe_begin(d, e)
+        }
+
+        fn gesture_swipe_update(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureSwipeUpdateEvent) {
+            h.gesture_swipe_update(d, e)
+        }
+
+        fn gesture_swipe_end(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureSwipeEndEvent) {
+            h.gesture_swipe_end(d, e)
+        }
+
+        fn gesture_pinch_begin(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GesturePinchBeginEvent) {
+            h.gesture_pinch_begin(d, e)
+        }
+
+        fn gesture_pinch_update(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GesturePinchUpdateEvent) {
+            h.gesture_pinch_update(d, e)
+        }
+
+        fn gesture_pinch_end(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GesturePinchEndEvent) {
+            h.gesture_pinch_end(d, e)
+        }
+
+        fn gesture_hold_begin(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureHoldBeginEvent) {
+            h.gesture_hold_begin(d, e)
+        }
+
+        fn gesture_hold_end(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureHoldEndEvent) {
+            h.gesture_hold_end(d, e)
+        }
+
+        fn start_data(&self) -> &GrabStartData<State> {
+            &self.start_data
+        }
+
+        fn unset(&mut self, data: &mut State) {
+            self.finish(data);
+        }
+    };
+}
+
+impl PointerGrab<State> for SplitGrab {
+    fn motion(
+        &mut self,
+        data: &mut State,
+        handle: &mut PointerInnerHandle<'_, State>,
+        _focus: Option<(WlSurface, Point<f64, Logical>)>,
+        event: &MotionEvent,
+    ) {
+        handle.motion(data, None, event);
+        self.update(data, event.location);
+    }
+
+    pass_through!();
 }
 
 impl PointerGrab<State> for WindowGrab {
@@ -215,68 +450,5 @@ impl PointerGrab<State> for WindowGrab {
         self.update(data, event.location);
     }
 
-    fn relative_motion(
-        &mut self,
-        data: &mut State,
-        handle: &mut PointerInnerHandle<'_, State>,
-        _focus: Option<(WlSurface, Point<f64, Logical>)>,
-        event: &RelativeMotionEvent,
-    ) {
-        handle.relative_motion(data, None, event);
-    }
-
-    fn button(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
-        handle.button(data, event);
-        if !handle.current_pressed().contains(&self.start_data.button) || handle.current_pressed().is_empty() {
-            handle.unset_grab(self, data, event.serial, event.time, true);
-        }
-    }
-
-    fn axis(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>, details: AxisFrame) {
-        handle.axis(data, details)
-    }
-
-    fn frame(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>) {
-        handle.frame(data);
-    }
-
-    fn gesture_swipe_begin(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureSwipeBeginEvent) {
-        h.gesture_swipe_begin(d, e)
-    }
-
-    fn gesture_swipe_update(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureSwipeUpdateEvent) {
-        h.gesture_swipe_update(d, e)
-    }
-
-    fn gesture_swipe_end(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureSwipeEndEvent) {
-        h.gesture_swipe_end(d, e)
-    }
-
-    fn gesture_pinch_begin(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GesturePinchBeginEvent) {
-        h.gesture_pinch_begin(d, e)
-    }
-
-    fn gesture_pinch_update(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GesturePinchUpdateEvent) {
-        h.gesture_pinch_update(d, e)
-    }
-
-    fn gesture_pinch_end(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GesturePinchEndEvent) {
-        h.gesture_pinch_end(d, e)
-    }
-
-    fn gesture_hold_begin(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureHoldBeginEvent) {
-        h.gesture_hold_begin(d, e)
-    }
-
-    fn gesture_hold_end(&mut self, d: &mut State, h: &mut PointerInnerHandle<'_, State>, e: &GestureHoldEndEvent) {
-        h.gesture_hold_end(d, e)
-    }
-
-    fn start_data(&self) -> &GrabStartData<State> {
-        &self.start_data
-    }
-
-    fn unset(&mut self, data: &mut State) {
-        self.finish(data);
-    }
+    pass_through!();
 }

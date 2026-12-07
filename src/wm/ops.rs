@@ -23,7 +23,8 @@ use crate::layout::pin::{self, SizeHints};
 use crate::layout::set::Strip;
 use crate::layout::set::Tile;
 use crate::layout::stage::{StripLayout, strip_layout, thumbnail_box};
-use crate::layout::tiling::Rect;
+use crate::layout::tiling::{Rect, TileId};
+use std::collections::HashMap;
 use crate::layout::{Placement, SlotView, StripView, TitlebarView, Visual};
 use crate::state::{Oppas, State};
 
@@ -263,6 +264,7 @@ impl Oppas {
             titlebars: Vec::new(),
             stage: Rectangle::default(),
             tiling_area: Rectangle::default(),
+            solo: None,
         });
         self.sort_workspaces();
         id
@@ -529,14 +531,22 @@ impl Oppas {
             v.size = rule.size.or(v.size);
             v.new_set |= rule.new_set;
             v.pinned = rule.pin.unwrap_or(v.pinned);
+            v.opacity = v.opacity.or(rule.opacity);
         }
         v
+    }
+
+    /// The rules' optimal size for a window of `app_id` and `title` when it floats, in the work
+    /// area `area`.
+    pub fn rule_float_size(&self, app_id: &str, title: &str, area: Size<i32, Logical>) -> Option<Size<i32, Logical>> {
+        let [w, h] = self.rule_verdict(app_id, title).size?;
+        Some(Size::from((w.resolve(area.w), h.resolve(area.h))))
     }
 
     /// Decides where a new toplevel goes, from the window rules.
     pub fn resolve_map_target(&mut self, window: &Window) -> MapTarget {
         let (app_id, title) = toplevel_ids(window);
-        let RuleVerdict { pip, workspace: mut target_ws, floating, fullscreen, pinned, mut silent, size, mut new_set } =
+        let RuleVerdict { pip, workspace: mut target_ws, floating, fullscreen, pinned, mut silent, size, mut new_set, .. } =
             self.rule_verdict(&app_id, &title);
         // Dialogs and fixed-size windows float.
         let toplevel = window.toplevel().unwrap();
@@ -657,6 +667,7 @@ impl Oppas {
         };
         let pid = client_pid(&window, &self.display_handle);
         debug!(?id, %app_id, %title, "mapping window");
+        let opacity = self.rule_verdict(&app_id, &title).opacity.unwrap_or(1.0) as f32;
         self.windows.push(Mapped {
             id,
             window,
@@ -675,6 +686,7 @@ impl Oppas {
             border,
             opened: std::time::Instant::now(),
             by_hand: false,
+            opacity,
         });
         let stage = self.tiling_rect(ws);
         let join = self.config.layout.groups.join;
@@ -702,6 +714,10 @@ impl Oppas {
         if target.fullscreen {
             self.set_fullscreen(id, true);
         }
+        // Tiled at the rules' optimal size (or beside a tile keeping its own).
+        if !target.floating && !target.pinned {
+            self.fit_optimal(id);
+        }
         self.arrange_workspace(ws);
         // A tiled one gets its band from the tile it would have had.
         if target.pinned && !target.floating {
@@ -728,12 +744,19 @@ impl Oppas {
     /// board, if so), unless it was placed by hand meanwhile.
     pub fn recheck_rules(&mut self, id: WindowId) {
         let Some(mapped) = self.window(id) else { return };
-        if mapped.by_hand || mapped.floating || mapped.fullscreen || mapped.opened.elapsed() > RULES_LATE {
+        if mapped.by_hand || mapped.opened.elapsed() > RULES_LATE {
             return;
         }
         let (ws, app_id, title) = (mapped.workspace, mapped.app_id.clone(), mapped.title.clone());
+        let (floating, fullscreen) = (mapped.floating, mapped.fullscreen);
         let verdict = self.rule_verdict(&app_id, &title);
-        if !verdict.floating.unwrap_or(verdict.pip) {
+        // A rule's opacity, for a title that came late.
+        if let Some(opacity) = verdict.opacity
+            && let Some(w) = self.window_mut(id)
+        {
+            w.opacity = opacity as f32;
+        }
+        if floating || fullscreen || !verdict.floating.unwrap_or(verdict.pip) {
             return;
         }
         let area = self.workspace_output(ws).and_then(|o| self.output_state(&o)).map(|o| o.work_area).unwrap_or_default();
@@ -891,16 +914,16 @@ impl Oppas {
             }
             set.focus = Some(id);
         }
-        let area = self.workspace_output(ws).and_then(|o| self.output_state(&o)).map(|o| o.work_area);
+        if !floating {
+            self.fit_optimal(id);
+        }
+        let area = self.workspace_output(ws).and_then(|o| self.output_state(&o)).map(|o| o.work_area).unwrap_or_default();
+        // The rules' optimal size, the first time it floats (after that, where it was left).
+        let optimal = self.window(id).and_then(|w| self.rule_float_size(&w.app_id, &w.title, area.size));
         if let Some(w) = self.window_mut(id) {
             w.floating = floating;
             if floating && w.float_rect.is_none() {
-                let size = current
-                    .map(|r| Size::from(((r.size.w * 0.8) as i32, (r.size.h * 0.8) as i32)))
-                    .unwrap_or_else(|| Size::from((900, 600)));
-                let area = area.unwrap_or_default();
-                let loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
-                w.float_rect = Some(Rectangle::new(loc, size));
+                w.float_rect = Some(first_float_rect(current, optimal, area));
             }
         }
         self.arrange_workspace(ws);
@@ -939,6 +962,11 @@ impl Oppas {
     }
 
     /// A window's size limits, as the app set them.
+    /// The smallest an app says its window can be (0: no limit).
+    pub fn window_min_size(&self, id: WindowId) -> (f64, f64) {
+        self.size_hints(id).min
+    }
+
     pub(super) fn size_hints(&self, id: WindowId) -> SizeHints {
         let Some(mapped) = self.window(id) else { return SizeHints::default() };
         with_states(mapped.toplevel().wl_surface(), |states| {
@@ -1126,35 +1154,38 @@ impl Oppas {
             && os.workspace != ws
         {
             let regular = self.workspace_area(os.workspace, output);
-            let column_end = regular.loc.x + self.rail_width(regular, output);
+            let rail = self.rail_width(regular, output);
             let right = area.loc.x + area.size.w;
-            area.loc.x = area.loc.x.max(column_end);
-            area.size.w = (right - area.loc.x).max(1.0);
+            match self.rail_side(output) {
+                crate::config::RailSide::Left => {
+                    area.loc.x = area.loc.x.max(regular.loc.x + rail);
+                    area.size.w = (right - area.loc.x).max(1.0);
+                }
+                crate::config::RailSide::Right => {
+                    let column_start = regular.loc.x + regular.size.w - rail;
+                    area.size.w = (right.min(column_start) - area.loc.x).max(1.0);
+                }
+            }
         }
         area
     }
 
-    /// Height kept free above the strip column: oppmenu's card, level with the windows' tops (the
-    /// slots keep `strip_margin` from it).
+    /// Height kept free above the strip column for the compact island: its clock and workspace,
+    /// growing for the bell and the notifications staying on screen (the slots keep
+    /// `strip_margin` from it). A full rail goes by the island's extent instead.
     pub fn strip_top_reserved(&self, output: &Output) -> f64 {
         if !self.config.menu.enabled {
             return 0.0;
         }
-        // The icons-only island grows for the bell and the notifications staying on screen.
         match self.rail_mode(output) {
             crate::config::RailMode::Compact => self.compact_island_height(output),
             _ => self.config.menu.height,
         }
     }
 
-    /// The same for the full rail (as it peeks out over the canvas).
-    pub fn full_top_reserved(&self) -> f64 {
-        let menu = &self.config.menu;
-        if menu.enabled { menu.height } else { 0.0 }
-    }
-
-    /// Strip column, slots and stage of a workspace on `output`. While the card shows the latest
-    /// copy under its menubar, slots that would be under it move down out of its way.
+    /// Strip column, slots and stage of a workspace on `output`. A full rail keeps clear of the
+    /// island (its menubar, the room for one pop-up or copy, the fold-out and its pinned boards,
+    /// which are drawn in it); a compact one of the compact island.
     pub fn strip_geometry(&self, ws: WorkspaceId, output: &Output) -> StripLayout {
         let area = self.workspace_area(ws, output);
         if !self.workspace(ws).is_some_and(|w| w.has_strip) {
@@ -1168,14 +1199,11 @@ impl Oppas {
         let (boards, current) = (entries.len(), self.rail_current(ws, &entries));
         let pinned = entries.iter().filter(|e| e.pinned).count();
         let tail = self.rail_tail_empty(ws, &entries);
-        let reserved = self.strip_top_reserved(output);
-        let layout = strip_layout(area, boards, current, &params, reserved, pinned, tail);
-        let band = if self.config.menu.enabled { self.clip_band(output) } else { 0.0 };
-        let top = layout.slots.iter().map(|s| s.rect.loc.y).fold(f64::INFINITY, f64::min);
-        if band > 0.0 && top < area.loc.y + reserved + band + params.strip_margin {
-            return strip_layout(area, boards, current, &params, reserved + band, pinned, tail);
+        if self.config.menu.enabled && self.rail_mode(output) == crate::config::RailMode::Full {
+            let extent = self.island_extent(ws, output, &self.island_motion(output));
+            return self.island_rail(area, boards, current, &params, pinned, tail, &extent);
         }
-        layout
+        strip_layout(area, boards, current, &params, self.strip_top_reserved(output), pinned, tail)
     }
 
     /// Where a workspace's sets go on its output.
@@ -1196,6 +1224,12 @@ impl Oppas {
     }
 
     pub fn arrange_workspace(&mut self, ws: WorkspaceId) {
+        self.arrange_workspace_as(ws, SlotMotion::Animate);
+    }
+
+    /// Lays a workspace out; with `SlotMotion::Follow` its slots go straight where they are now
+    /// (the rail following the island frame by frame) instead of gliding there.
+    pub(crate) fn arrange_workspace_as(&mut self, ws: WorkspaceId, motion: SlotMotion) {
         let Some(output) = self.workspace_output(ws) else {
             if let Some(w) = self.workspace_mut(ws) {
                 w.placements.clear();
@@ -1214,6 +1248,10 @@ impl Oppas {
         let work = self.output_state(&output).map(|o| o.work_area).unwrap_or_default();
         let gap = self.config.layout.gaps_in;
         let bar = self.config.layout.groups.titlebar_height;
+        // Tiles as big as their apps need, where there's room (`[layout] respect_min_size`).
+        if self.config.layout.respect_min_size {
+            self.fit_minimums(ws, stage, gap);
+        }
         let Some(workspace) = self.workspace(ws) else { return };
         // Pinned tiles take their bands off the stage; the sets tile the rest.
         let (tiling_area, pinned_tiles) = pin::carve(stage, &workspace.pinned_tiles, gap);
@@ -1222,6 +1260,17 @@ impl Oppas {
         let mut tiled = Vec::new();
         let mut floating = Vec::new();
         let mut titlebars = Vec::new();
+        // A board showing a single tile (nothing pinned in a band beside it) shows it to the
+        // screen's edges, but on the rail's side: not a special workspace that covers only part
+        // of the screen (the console).
+        let full_height = match &workspace.kind {
+            WorkspaceKind::Regular(_) => true,
+            WorkspaceKind::Special(name) => self.config.special(name).height >= 1.0,
+        };
+        let smart = self.config.layout.smart_gaps && workspace.pinned_tiles.is_empty() && full_height;
+        // The rail's side keeps its margin (while there's a rail on screen).
+        let keep_rail = self.rail_params(&output).map(|_| self.rail_side(&output));
+        let mut solo = None;
         // The rail: pinned boards first (some of them maybe living in other workspaces), then
         // this workspace's others.
         let entries = self.rail_entries(ws);
@@ -1265,9 +1314,20 @@ impl Oppas {
             let covered_rect = |id: WindowId| {
                 if set.fullscreen == Some(id) { output_geo } else { maximized_rect }
             };
-            for (tile_id, rect) in set.tiling.arrange(tiling_area, gap) {
+            let tiles = set.tiling.arrange(tiling_area, gap);
+            // A board's lone tile is as big as it would be shown, shown or not: switching boards
+            // doesn't resize it (only the one shown loses its border and rounding).
+            let alone = smart && cover.is_none() && tiles.len() == 1;
+            for (tile_id, rect) in tiles {
                 let Some(tile) = set.tile(tile_id) else { continue };
+                // Alone: to the screen's edges (its preview in the rail keeps the board's shape).
+                let view_rect = rect;
+                let rect = if alone { solo_rect(rect, work.to_f64(), keep_rail) } else { rect };
+                if alone && current {
+                    solo = tile.active_window();
+                }
                 let mut window_rect = rect;
+                let mut view_window = view_rect;
                 if tile.has_tabs() {
                     let h = bar.min(rect.size.h / 2.0).round();
                     titlebars.push(TitlebarView {
@@ -1279,12 +1339,16 @@ impl Oppas {
                     });
                     window_rect =
                         Rectangle::new((rect.loc.x, rect.loc.y + h).into(), (rect.size.w, rect.size.h - h).into());
+                    view_window = Rectangle::new(
+                        (view_rect.loc.x, view_rect.loc.y + h).into(),
+                        (view_rect.size.w, view_rect.size.h - h).into(),
+                    );
                 }
                 for (i, &id) in tile.windows.iter().enumerate() {
                     let placement = if cover == Some(id) {
                         Placement { id, rect: covered_rect(id), visual: visual(window_rect, true) }
                     } else if i == tile.active {
-                        Placement { id, rect: window_rect, visual: visual(window_rect, false) }
+                        Placement { id, rect: window_rect, visual: visual(view_window, false) }
                     } else {
                         Placement { id, rect: window_rect, visual: Visual::Hidden }
                     };
@@ -1344,13 +1408,19 @@ impl Oppas {
             if toplevel.is_initial_configure_sent() {
                 toplevel.send_pending_configure();
             }
-            if let Some(previous) = old.iter().find(|o| o.id == p.id) {
+            // Dragged by hand (a window moved or resized, a gap between tiles): no easing, the
+            // windows are where the pointer puts them.
+            if self.dragging.is_some_and(|d| d.ws == ws) {
+                self.animations.settle(p.id);
+            } else if let Some(previous) = old.iter().find(|o| o.id == p.id) {
                 self.animations.placement_changed(p.id, previous, p);
             }
         }
-        for slot in &slots {
-            if let Some(previous) = old_slots.iter().find(|o| o.set == slot.set) {
-                self.animations.slot_changed(slot.set, previous, slot);
+        if motion == SlotMotion::Animate {
+            for slot in &slots {
+                if let Some(previous) = old_slots.iter().find(|o| o.set == slot.set) {
+                    self.animations.slot_changed(slot.set, previous, slot);
+                }
             }
         }
         if let Some(w) = self.workspace_mut(ws) {
@@ -1360,11 +1430,117 @@ impl Oppas {
             w.titlebars = titlebars;
             w.stage = stage;
             w.tiling_area = tiling_area;
+            w.solo = solo;
         }
         self.queue_redraw(&output);
     }
 
     pub fn arrange_output(&mut self, output: &Output) {
+        self.arrange_output_as(output, SlotMotion::Animate);
+    }
+
+    /// `opacity down|up|set|reset` on the focused window while it floats: it shows its new
+    /// opacity for a moment (focused, it's opaque).
+    pub fn opacity_cmd(&mut self, cmd: crate::config::action::OpacityCmd) {
+        use crate::config::action::OpacityCmd;
+        let Some(id) = self.focused_window() else { return };
+        let Some(w) = self.window_mut(id).filter(|w| w.floating) else { return };
+        let min = crate::config::MIN_OPACITY as f32;
+        w.opacity = match cmd {
+            OpacityCmd::Down => opacity_step(w.opacity, -0.1),
+            OpacityCmd::Up => opacity_step(w.opacity, 0.1),
+            OpacityCmd::Set(o) => o.clamp(min, 1.0),
+            OpacityCmd::Reset => 1.0,
+        };
+        self.opacity_preview = Some((id, std::time::Instant::now()));
+        self.queue_redraw_all();
+        // Back to opaque (it's focused) once the preview is over.
+        let _ = self.loop_handle.insert_source(
+            smithay::reexports::calloop::timer::Timer::from_duration(OPACITY_PREVIEW),
+            |_, _, state| {
+                state.oppas.queue_redraw_all();
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            },
+        );
+    }
+
+    /// How opaque a window is drawn: a floating one at its opacity while it isn't focused (or
+    /// for a moment after its opacity changed); everything else whole.
+    pub fn see_through(&self, id: WindowId) -> f32 {
+        let Some(w) = self.window(id) else { return 1.0 };
+        if !w.floating || w.fullscreen || w.opacity >= 1.0 {
+            return 1.0;
+        }
+        let previewing = self.opacity_preview.is_some_and(|(p, at)| p == id && at.elapsed() < OPACITY_PREVIEW);
+        if self.focused_window() == Some(id) && !previewing { 1.0 } else { w.opacity }
+    }
+
+    /// Moves the lines between `ws`'s tiles so each gets its windows' minimum size (an app
+    /// that won't get smaller), where there's room.
+    fn fit_minimums(&mut self, ws: WorkspaceId, stage: Rect, gap: f64) {
+        let Some(workspace) = self.workspace(ws) else { return };
+        let area = pin::carve(stage, &workspace.pinned_tiles, gap).0;
+        let mins: HashMap<TileId, (f64, f64)> = workspace
+            .strip
+            .sets
+            .iter()
+            .flat_map(|set| set.tiles.iter())
+            .map(|tile| {
+                let min = tile.windows.iter().map(|id| self.size_hints(*id).min).fold((0.0f64, 0.0f64), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                (tile.id, min)
+            })
+            .collect();
+        if mins.values().all(|(w, h)| *w <= 0.0 && *h <= 0.0) {
+            return;
+        }
+        if let Some(workspace) = self.workspace_mut(ws) {
+            for set in &mut workspace.strip.sets {
+                set.tiling.fit_minimums(area, gap, &|tile| mins.get(&tile).copied().unwrap_or((0.0, 0.0)));
+            }
+        }
+    }
+
+    /// A window just tiled: its tile takes the rules' optimal size (its width beside the other
+    /// tile, or its height), else the tile it split keeps its own.
+    pub fn fit_optimal(&mut self, id: WindowId) {
+        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        let area = self.tiling_rect(ws);
+        let gap = self.config.layout.gaps_in;
+        let optimal = |lb: &Oppas, window: WindowId| {
+            let w = lb.window(window)?;
+            let size = lb.rule_float_size(&w.app_id, &w.title, area.size.to_i32_round())?;
+            Some((f64::from(size.w), f64::from(size.h)))
+        };
+        let Some(set) = self.workspace(ws).and_then(|w| w.set_of(id)) else { return };
+        let Some(tile) = set.tile_of(id) else { return };
+        let sibling = set.tiling.sibling(tile);
+        let other = sibling.and_then(|t| set.tile(t)).and_then(Tile::active_window);
+        let fit = match optimal(self, id) {
+            Some(size) => Some((tile, size)),
+            None => sibling.zip(other.and_then(|w| optimal(self, w))),
+        };
+        if let Some((tile, size)) = fit
+            && let Some(set) = self.workspace_mut(ws).and_then(|w| w.set_of_mut(id))
+        {
+            set.tiling.fit_tile(tile, size, area, gap);
+        }
+    }
+
+    /// A floating window dragged to `rect`: its placement moves there at once, without the
+    /// whole workspace arranged again (that happens once it's let go).
+    pub fn set_float_placement(&mut self, id: WindowId, rect: Rect) {
+        let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
+        let Some(workspace) = self.workspace_mut(ws) else { return };
+        if let Some(p) = workspace.placements.iter_mut().find(|p| p.id == id) {
+            p.rect = rect;
+        }
+        self.animations.settle(id);
+        if let Some(output) = self.showing_output(ws) {
+            self.queue_redraw(&output);
+        }
+    }
+
+    pub(crate) fn arrange_output_as(&mut self, output: &Output, motion: SlotMotion) {
         let ids: Vec<WorkspaceId> = self
             .workspaces
             .iter()
@@ -1373,7 +1549,7 @@ impl Oppas {
             .chain(self.output_state(output).and_then(|o| o.special))
             .collect();
         for ws in ids {
-            self.arrange_workspace(ws);
+            self.arrange_workspace_as(ws, motion);
         }
     }
 
@@ -1612,6 +1788,25 @@ fn normalized(rect: Rect, area: Rect) -> Rect {
     )
 }
 
+/// A tile alone on the canvas, to the edges of the screen's work area: but for its edge beside
+/// the rail (`keep_rail`: the rail's side, while it's on screen), which keeps its margin from
+/// the rail and the menu island.
+pub fn solo_rect(tile: Rect, work: Rect, keep_rail: Option<crate::config::RailSide>) -> Rect {
+    use crate::config::RailSide;
+    let work_right = work.loc.x + work.size.w;
+    let left = if keep_rail == Some(RailSide::Left) { tile.loc.x } else { work.loc.x };
+    let right = if keep_rail == Some(RailSide::Right) { tile.loc.x + tile.size.w } else { work_right };
+    Rectangle::new((left, work.loc.y).into(), ((right - left).max(1.0), work.size.h).into())
+}
+
+/// How an arrange moves the rail's slots: gliding to where they go, or straight there (the
+/// rail following the island as it grows and shrinks, a frame at a time).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotMotion {
+    Animate,
+    Follow,
+}
+
 /// What the window rules (and the picture-in-picture checks) decide for a window.
 #[derive(Debug, Default)]
 struct RuleVerdict {
@@ -1623,6 +1818,26 @@ struct RuleVerdict {
     silent: bool,
     size: Option<[RuleLength; 2]>,
     new_set: bool,
+    opacity: Option<f64>,
+}
+
+/// Where a window floats the first time: at the rules' optimal size, else 80% of its tile (or
+/// 900×600), in the middle of the work area.
+pub fn first_float_rect(tile: Option<Rect>, optimal: Option<Size<i32, Logical>>, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    let size = optimal
+        .or_else(|| tile.map(|r| Size::from(((r.size.w * 0.8) as i32, (r.size.h * 0.8) as i32))))
+        .unwrap_or_else(|| Size::from((900, 600)));
+    let size = Size::from((size.w.min(area.size.w.max(1)), size.h.min(area.size.h.max(1))));
+    let loc = area.loc + Point::from(((area.size.w - size.w) / 2, (area.size.h - size.h) / 2));
+    Rectangle::new(loc, size)
+}
+
+/// How long a focused window shows its opacity after it changed.
+const OPACITY_PREVIEW: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// An opacity `delta` (±0.1) away, on the tenths, kept within the least opacity and whole.
+pub fn opacity_step(opacity: f32, delta: f32) -> f32 {
+    (((opacity + delta) * 10.0).round() / 10.0).clamp(crate::config::MIN_OPACITY as f32, 1.0)
 }
 
 /// For how long after a window opens a title or app id it gets still brings the rules.
@@ -1700,6 +1915,30 @@ pub fn window_surface_under(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_floats_at_its_optimal_size() {
+        let area = Rectangle::new((0, 40).into(), (1600, 960).into());
+        let tile = Some(Rectangle::new((0.0, 0.0).into(), (1000.0, 500.0).into()));
+        let optimal = first_float_rect(tile, Some(Size::from((1200, 800))), area);
+        assert_eq!((optimal.size.w, optimal.size.h, optimal.loc.x, optimal.loc.y), (1200, 800, 200, 120), "the rule's size, in the middle");
+        assert_eq!(first_float_rect(tile, None, area).size, Size::from((800, 400)), "else 80% of its tile");
+        assert_eq!(first_float_rect(None, Some(Size::from((3000, 3000))), area).size, area.size, "never past the work area");
+    }
+
+    #[test]
+    fn a_window_alone_reaches_the_screens_edges_but_the_rails() {
+        use crate::config::RailSide;
+        let work = Rectangle::new((0.0, 30.0).into(), (1728.0, 1050.0).into());
+        let tile = Rectangle::new((330.0, 38.0).into(), (1390.0, 1034.0).into());
+        // Its left edge stays where the rail left it; the top, right and bottom go to the edges.
+        assert_eq!(solo_rect(tile, work, Some(RailSide::Left)), Rectangle::new((330.0, 30.0).into(), (1398.0, 1050.0).into()));
+        // No rail on screen (hidden): the left edge too.
+        assert_eq!(solo_rect(tile, work, None), work);
+        // The rail on the right: its right edge stays, the left goes to the screen's edge.
+        let tile = Rectangle::new((8.0, 38.0).into(), (1390.0, 1034.0).into());
+        assert_eq!(solo_rect(tile, work, Some(RailSide::Right)), Rectangle::new((0.0, 30.0).into(), (1398.0, 1050.0).into()));
+    }
 
     #[test]
     fn workspaces_swap_numbers() {

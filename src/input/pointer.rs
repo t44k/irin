@@ -13,6 +13,7 @@ use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurf
 use crate::config::keys::Mods;
 
 const BTN_MIDDLE: u32 = 0x112;
+const BTN_LEFT: u32 = 0x110;
 use crate::config::Action;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
@@ -36,7 +37,45 @@ pub enum PointerHit {
     Panel,
     /// The dimmed area around a shown special workspace.
     Blocked,
+    /// Just outside a floating window's edges: dragging resizes it from there.
+    Edge { window: WindowId, edges: super::grabs::Edges },
+    /// The line between tiles: dragging it resizes the tiles on both sides.
+    Gap { workspace: WorkspaceId, handles: Vec<crate::layout::tiling::SplitHandle> },
     Nothing,
+}
+
+/// How far outside a floating window its edges can be grabbed, and how long its corners are.
+const EDGE_BAND: f64 = 8.0;
+const EDGE_CORNER: f64 = 16.0;
+
+/// Which edges of `rect` a point just outside it grabs (none inside it or farther out): an edge,
+/// or two near a corner.
+pub fn edge_at(rect: crate::layout::tiling::Rect, pos: Point<f64, Logical>) -> Option<super::grabs::Edges> {
+    let (x0, y0) = (rect.loc.x, rect.loc.y);
+    let (x1, y1) = (x0 + rect.size.w, y0 + rect.size.h);
+    let outer = pos.x >= x0 - EDGE_BAND && pos.x < x1 + EDGE_BAND && pos.y >= y0 - EDGE_BAND && pos.y < y1 + EDGE_BAND;
+    if !outer || rect.contains(pos) {
+        return None;
+    }
+    let (l, r, t, b) = (pos.x < x0, pos.x >= x1, pos.y < y0, pos.y >= y1);
+    let (near_l, near_r) = (pos.x < x0 + EDGE_CORNER, pos.x >= x1 - EDGE_CORNER);
+    let (near_t, near_b) = (pos.y < y0 + EDGE_CORNER, pos.y >= y1 - EDGE_CORNER);
+    Some(super::grabs::Edges {
+        left: l || ((t || b) && near_l),
+        right: r || ((t || b) && near_r),
+        top: t || ((l || r) && near_t),
+        bottom: b || ((l || r) && near_b),
+    })
+}
+
+/// The cursor over a gap's lines: across the one line, or every way where two cross.
+pub fn gap_cursor(handles: &[crate::layout::tiling::SplitHandle]) -> smithay::input::pointer::CursorIcon {
+    use smithay::input::pointer::CursorIcon;
+    match handles {
+        [one] if one.horizontal => CursorIcon::EwResize,
+        [_] => CursorIcon::NsResize,
+        _ => CursorIcon::AllScroll,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -141,16 +180,18 @@ impl Oppas {
         for &ws in &workspaces {
             let Some(workspace) = self.workspace(ws) else { continue };
             for &id in workspace.pinned_floating.iter().rev() {
-                if let Some(hit) = self.window_hit(id, pos) {
+                if let Some(hit) = self.window_hit(id, pos).or_else(|| self.edge_hit(id, pos)) {
                     return hit;
                 }
             }
         }
         let on_menu = self.menu_visible(&output) && self.menu_card_rect(&output).is_some_and(|r| r.contains(pos));
+        // The island's pinned boards are drawn over it: a click there is on a board.
+        let pinned = if on_menu { self.island_pinned_hit(&output, pos) } else { None };
         // Fullscreen windows cover the top layer (oppmenu shows over them for critical
         // notifications only).
         if on_menu && self.critical_popup() {
-            return PointerHit::Menu;
+            return pinned.unwrap_or(PointerHit::Menu);
         }
         for &ws in &workspaces {
             let Some(workspace) = self.workspace(ws) else { continue };
@@ -164,7 +205,7 @@ impl Oppas {
         }
         // oppmenu is drawn above the workspaces, floating windows and specials included.
         if on_menu {
-            return PointerHit::Menu;
+            return pinned.unwrap_or(PointerHit::Menu);
         }
         // So is a rail peeking out over the canvas.
         if let Some(hit) = self.peek_hit(&output, pos) {
@@ -175,7 +216,7 @@ impl Oppas {
             let Some(workspace) = self.workspace(ws) else { continue };
             let set = workspace.set();
             for &id in set.floating.iter().rev() {
-                if let Some(hit) = self.window_hit(id, pos) {
+                if let Some(hit) = self.window_hit(id, pos).or_else(|| self.edge_hit(id, pos)) {
                     return hit;
                 }
             }
@@ -197,6 +238,10 @@ impl Oppas {
                         let tab = ((x * n as f64) as usize).min(n - 1);
                         return PointerHit::Tab(titlebar.tabs[tab]);
                     }
+                }
+                // The lines between tiles, over the tiles' own edges (so touching tiles resize too).
+                if let Some(hit) = self.gap_hit(ws, pos) {
+                    return hit;
                 }
                 for p in &workspace.placements {
                     if p.is_live()
@@ -224,6 +269,48 @@ impl Oppas {
             .unwrap_or(PointerHit::Nothing)
     }
 
+    /// Just outside a floating window's edges (not a fullscreen or maximized one).
+    fn edge_hit(&self, id: WindowId, pos: Point<f64, Logical>) -> Option<PointerHit> {
+        let mapped = self.window(id)?;
+        if !mapped.floating || mapped.fullscreen {
+            return None;
+        }
+        let rect = self.placement(id)?.rect;
+        edge_at(rect, pos).map(|edges| PointerHit::Edge { window: id, edges })
+    }
+
+    /// The lines between the tiles of `ws`'s staged board under `pos`: not while a tile is
+    /// being expanded over the others (they aren't where the splits say).
+    pub fn gap_hit(&self, ws: WorkspaceId, pos: Point<f64, Logical>) -> Option<PointerHit> {
+        if self.expanding.as_ref().is_some_and(|e| e.ws == ws) {
+            return None;
+        }
+        let workspace = self.workspace(ws)?;
+        let area = workspace.tiling_area;
+        let grab = self.config.layout.resize_grab.max(0.0);
+        let handles = workspace.set().tiling.splits_at(area, self.config.layout.gaps_in, pos, grab);
+        (!handles.is_empty()).then_some(PointerHit::Gap { workspace: ws, handles })
+    }
+
+    /// Where the pointer is now, for the pointer focus, noting the cursor oppas shows there
+    /// itself (over a floating window's edge, the line between tiles).
+    pub(crate) fn pointer_focus_hover(&mut self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let hit = self.hit_test(pos);
+        let cursor = match &hit {
+            PointerHit::Edge { edges, .. } => Some(edges.cursor()),
+            PointerHit::Gap { handles, .. } => Some(gap_cursor(handles)),
+            _ => None,
+        };
+        if cursor != self.hover_cursor {
+            self.hover_cursor = cursor;
+            self.queue_redraw_all();
+        }
+        match hit {
+            PointerHit::Surface { surface, origin, .. } => Some((surface, origin)),
+            _ => None,
+        }
+    }
+
     fn window_hit(&self, id: WindowId, pos: Point<f64, Logical>) -> Option<PointerHit> {
         let mapped = self.window(id)?;
         let placement = self.placement(id)?;
@@ -245,7 +332,12 @@ impl Oppas {
         let workspace = self.workspace(ws)?;
         let full = self.full_strip_layout(ws, output);
         let geo = output_geometry(output).to_f64();
-        if pos.x > full.column.loc.x + full.column.size.w || pos.x < geo.loc.x {
+        // Between the screen's edge on the rail's side and the column's far edge.
+        let outside = match self.rail_side(output) {
+            crate::config::RailSide::Left => pos.x > full.column.loc.x + full.column.size.w || pos.x < geo.loc.x,
+            crate::config::RailSide::Right => pos.x < full.column.loc.x || pos.x > geo.loc.x + geo.size.w,
+        };
+        if outside {
             return None;
         }
         let f = self.config.layout.stage.perspective;
@@ -256,16 +348,56 @@ impl Oppas {
             }
             let (nx, ny) = ((pos.x - plane.loc.x) / plane.size.w, (pos.y - plane.loc.y) / plane.size.h);
             let Some((u, v)) = Tilt::new(slot.tilt, f).inverse(nx, ny) else { continue };
-            let set = workspace.strip.sets.get(index)?.id;
-            let window = workspace
-                .placements
-                .iter()
-                .rev()
-                .find(|p| p.strip().is_some_and(|view| view.set == set && view.sub.contains((u, v))))
-                .map(|p| p.id);
+            // Slots go in rail order (pinned boards from other workspaces among them).
+            let entry = self.rail_entries(ws).get(index).copied()?;
+            let window = (entry.owner == ws)
+                .then(|| {
+                    workspace
+                        .placements
+                        .iter()
+                        .rev()
+                        .find(|p| p.strip().is_some_and(|view| view.set == entry.set && view.sub.contains((u, v))))
+                        .map(|p| p.id)
+                })
+                .flatten();
             return Some(PointerHit::Slot { workspace: ws, index, window });
         }
         Some(PointerHit::Blocked)
+    }
+
+    /// A pinned board under `pos` in `output`'s island (drawn over the card): its rail slot,
+    /// and its window there (one living in this workspace). Between the boards in their band,
+    /// nothing (the card's own click would open the hub).
+    fn island_pinned_hit(&self, output: &smithay::output::Output, pos: Point<f64, Logical>) -> Option<PointerHit> {
+        let frames = self.island_pinned_frames(output);
+        if frames.is_empty() {
+            return None;
+        }
+        let ws = self.rail_workspace(output)?;
+        let workspace = self.workspace(ws)?;
+        for (slot, frame) in &frames {
+            let plane = thumbnail_box(frame.rect, 0.0, workspace.stage.size);
+            if !plane.contains(pos) {
+                continue;
+            }
+            let (u, v) = ((pos.x - plane.loc.x) / plane.size.w, (pos.y - plane.loc.y) / plane.size.h);
+            let window = slot
+                .ghost
+                .is_none()
+                .then(|| {
+                    workspace
+                        .placements
+                        .iter()
+                        .rev()
+                        .find(|p| p.strip().is_some_and(|view| view.set == slot.set && view.sub.contains((u, v))))
+                        .map(|p| p.id)
+                })
+                .flatten();
+            return Some(PointerHit::Slot { workspace: ws, index: slot.index, window });
+        }
+        let card = self.menu_card_rect(output)?;
+        let band = self.island_band_now(output);
+        (pos.y >= card.loc.y + card.size.h - band).then_some(PointerHit::Blocked)
     }
 
     fn slot_at(&self, ws: WorkspaceId, pos: Point<f64, Logical>) -> Option<PointerHit> {
@@ -276,7 +408,9 @@ impl Oppas {
             let slot = workspace.slots.iter().find(|s| s.slot.contains(pos))?;
             return Some(PointerHit::Slot { workspace: ws, index: slot.index, window: None });
         }
-        for slot in &workspace.slots {
+        // With the island there, its pinned boards are hit in it.
+        let island = self.config.menu.enabled;
+        for slot in workspace.slots.iter().filter(|s| !(island && s.pinned)) {
             let plane = if slot.bar { slot.slot } else { thumbnail_box(slot.slot, slot.tilt, workspace.stage.size) };
             if !plane.contains(pos) {
                 continue;
@@ -354,7 +488,10 @@ impl State {
         let pointer = self.oppas.seat.get_pointer().unwrap();
         let mut pos = pointer.current_location();
         let serial = SERIAL_COUNTER.next_serial();
-        let under = self.oppas.pointer_focus(pos);
+        // Our own drag (moving a window, a gap) gives the pointer to nobody: no hit test per
+        // motion. (An app's click-drag keeps them: its pointer constraints need them.)
+        let grabbed = self.oppas.dragging.is_some();
+        let under = if grabbed { None } else { self.oppas.pointer_focus(pos) };
 
         let mut locked = false;
         let mut confine = None;
@@ -393,7 +530,7 @@ impl State {
 
         pos += event.delta();
         pos = self.oppas.clamp_to_outputs(pos, pointer.current_location());
-        let new_under = self.oppas.pointer_focus(pos);
+        let new_under = if grabbed { None } else { self.oppas.pointer_focus_hover(pos) };
         if let Some((surface, origin, region)) = confine {
             let inside = new_under.as_ref().is_some_and(|(s, _)| *s == surface)
                 && region.as_ref().is_none_or(|r| r.contains((pos - origin).to_i32_round()));
@@ -411,7 +548,7 @@ impl State {
         let geo = output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
         let serial = SERIAL_COUNTER.next_serial();
-        let under = self.oppas.pointer_focus(pos);
+        let under = self.oppas.pointer_focus_hover(pos);
         self.pointer_moved_to(pos, under, serial, event.time());
     }
 
@@ -496,6 +633,12 @@ impl State {
         }
         if state == ButtonState::Released && self.oppas.swallowed_button == Some(button) {
             self.oppas.swallowed_button = None;
+            // Letting go ends our own drag (moving or resizing a window, a gap): the grab sees
+            // the release (the app never saw the press).
+            if self.oppas.dragging.is_some() {
+                pointer.button(self, &ButtonEvent { button, state, serial, time });
+                pointer.frame(self);
+            }
             return;
         }
 
@@ -542,10 +685,11 @@ impl State {
                 return;
             }
             let hit = self.oppas.hit_test(pos);
-            // The clipboard list (Mod+B) closes on a click anywhere but its card (a click on a
-            // copy there closes it once it's done).
-            if self.oppas.clipboard.picker.is_some() && !matches!(hit, PointerHit::Menu) && !overlay {
-                self.oppas.close_picker();
+            // The lists under the island (Mod+B, Mod+N) close on a click anywhere but its card (a
+            // click on a copy there closes it once it's done).
+            let listing = self.oppas.clipboard.picker.is_some() || self.oppas.notify_popups.pick.is_some();
+            if listing && !matches!(hit, PointerHit::Menu) && !overlay {
+                self.oppas.close_pickers();
                 self.oppas.refresh_menu();
             }
 
@@ -575,7 +719,12 @@ impl State {
                         return;
                     }
                     Action::ResizeWindow => {
-                        super::grabs::start_resize_with_button(self, id, button, serial, pos);
+                        // A floating window from its nearest corner; a tile by the lines beside it.
+                        if self.oppas.window(id).is_some_and(|w| w.floating) {
+                            super::grabs::start_resize_with_button(self, id, button, serial, pos);
+                        } else {
+                            super::grabs::start_tile_resize(self, id, button, serial, pos);
+                        }
                         self.oppas.swallowed_button = Some(button);
                         return;
                     }
@@ -590,14 +739,11 @@ impl State {
             match hit {
                 PointerHit::Slot { workspace, index, window } => {
                     // A window of the board that's up gets the focus; another board comes up
-                    // with the window it had focused, and the pointer goes along into it (so
-                    // hovering on the way back doesn't take the focus elsewhere).
+                    // with the window it had focused. The pointer stays where it was clicked:
+                    // the press counts as the pointer's doing (no warp into the window).
                     match window {
                         Some(id) if self.oppas.rail_entry_is_up(workspace, index) => self.oppas.focus_window(id),
-                        _ => {
-                            self.oppas.select_set(workspace, index, None);
-                            self.oppas.focus_by_pointer = false;
-                        }
+                        _ => self.oppas.select_set(workspace, index, None),
                     }
                     self.oppas.swallowed_button = Some(button);
                     self.apply_pending_focus();
@@ -619,6 +765,19 @@ impl State {
                     }
                     self.oppas.swallowed_button = Some(button);
                     self.apply_pending_focus();
+                    return;
+                }
+                // Just outside a floating window: resizing it from that edge.
+                PointerHit::Edge { window, edges } if button == BTN_LEFT => {
+                    self.oppas.focus_window(window);
+                    super::grabs::start_resize_edges(self, window, button, serial, edges);
+                    self.oppas.swallowed_button = Some(button);
+                    return;
+                }
+                // The line between tiles: the tiles on both sides resize as it's dragged.
+                PointerHit::Gap { workspace, handles } if button == BTN_LEFT => {
+                    super::grabs::start_split(self, workspace, handles, button, serial, pos);
+                    self.oppas.swallowed_button = Some(button);
                     return;
                 }
                 PointerHit::Surface { owner, .. } => self.oppas.focus_owner(&owner),
@@ -644,11 +803,21 @@ impl State {
         self.oppas.show_cursor();
         let source = event.source();
         let input = &self.oppas.config.input;
-        let factor = match source {
-            AxisSource::Finger => input.touchpad.scroll_factor,
-            _ => input.pointer.scroll_factor,
-        }
-        .unwrap_or(1.0);
+        // How far each way goes and whether sideways is turned round, for the touchpad or the
+        // mouse, and this device's own settings.
+        let device = self.oppas.config.device_config(&smithay::backend::input::Device::name(&event.device()));
+        let tuning = match source {
+            AxisSource::Finger => {
+                let t = &input.touchpad;
+                axis_tuning(t.scroll_factor, t.scroll_factor_horizontal, t.natural_scroll, t.natural_scroll_horizontal, device)
+            }
+            _ => {
+                let p = &input.pointer;
+                axis_tuning(p.scroll_factor, p.scroll_factor_horizontal, p.natural_scroll, p.natural_scroll_horizontal, device)
+            }
+        };
+        let factor = tuning.vertical;
+        let h_factor = tuning.horizontal * if tuning.invert_horizontal { -1.0 } else { 1.0 };
 
         let amount = |axis| {
             event
@@ -665,18 +834,22 @@ impl State {
             return;
         }
         if self.oppas.panel_hit(pos) {
-            self.oppas.panel_axis(pos, horizontal * factor, vertical * factor, source == AxisSource::Wheel);
+            self.oppas.panel_axis(pos, horizontal * h_factor, vertical * factor, source == AxisSource::Wheel);
             self.run_effects();
             return;
         }
 
         let mut frame = AxisFrame::new(event.time()).source(source);
         if horizontal != 0.0 {
-            frame = frame
-                .relative_direction(Axis::Horizontal, event.relative_direction(Axis::Horizontal))
-                .value(Axis::Horizontal, horizontal * factor);
+            // Turned round sideways only: its direction says so too.
+            let direction = match (event.relative_direction(Axis::Horizontal), tuning.invert_horizontal) {
+                (d, false) => d,
+                (smithay::backend::input::AxisRelativeDirection::Identical, true) => smithay::backend::input::AxisRelativeDirection::Inverted,
+                (smithay::backend::input::AxisRelativeDirection::Inverted, true) => smithay::backend::input::AxisRelativeDirection::Identical,
+            };
+            frame = frame.relative_direction(Axis::Horizontal, direction).value(Axis::Horizontal, horizontal * h_factor);
             if let Some(v120) = event.amount_v120(Axis::Horizontal) {
-                frame = frame.v120(Axis::Horizontal, (v120 * factor) as i32);
+                frame = frame.v120(Axis::Horizontal, (v120 * h_factor) as i32);
             }
         }
         if vertical != 0.0 {
@@ -705,5 +878,78 @@ impl State {
         let Some(pos) = self.oppas.pending_warp.take() else { return };
         let under = self.oppas.pointer_focus(pos);
         self.pointer_moved_to(pos, under, SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::now());
+    }
+}
+
+/// How a scroll goes: how far up and down, how far sideways, and whether sideways turns round
+/// against the way libinput turned both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AxisTuning {
+    pub vertical: f64,
+    pub horizontal: f64,
+    pub invert_horizontal: bool,
+}
+
+/// The touchpad's or the mouse's scroll settings, with a device's own over them. libinput's
+/// natural scrolling (the device's, else the section's) turns both ways round; a sideways setting
+/// that differs turns sideways back here.
+pub fn axis_tuning(
+    factor: Option<f64>,
+    factor_horizontal: Option<f64>,
+    natural: Option<bool>,
+    natural_horizontal: Option<bool>,
+    device: Option<&crate::config::DeviceConfig>,
+) -> AxisTuning {
+    let vertical = device.and_then(|d| d.scroll_factor).or(factor).unwrap_or(1.0);
+    let horizontal = factor_horizontal.unwrap_or(vertical);
+    let applied = device.and_then(|d| d.natural_scroll).or(natural).unwrap_or(false);
+    let wanted = natural_horizontal.unwrap_or(applied);
+    AxisTuning { vertical, horizontal, invert_horizontal: wanted != applied }
+}
+
+#[cfg(test)]
+mod axis_tests {
+    use super::*;
+
+    #[test]
+    fn floating_edges_are_grabbed_just_outside() {
+        let rect = crate::layout::tiling::Rect::new((100.0, 100.0).into(), (400.0, 300.0).into());
+        let at = |x: f64, y: f64| edge_at(rect, (x, y).into());
+        assert_eq!(at(300.0, 200.0), None, "inside: the window's own");
+        assert_eq!(at(300.0, 80.0), None, "too far out");
+        let right = at(504.0, 250.0).unwrap();
+        assert!(right.right && !right.top && !right.bottom && !right.left);
+        let corner = at(495.0, 404.0).unwrap();
+        assert!(corner.right && corner.bottom, "near the corner, both: {corner:?}");
+        assert_eq!(corner.cursor(), smithay::input::pointer::CursorIcon::NwseResize);
+        assert_eq!(at(96.0, 250.0).unwrap().cursor(), smithay::input::pointer::CursorIcon::EwResize);
+    }
+
+    #[test]
+    fn gap_cursors() {
+        use crate::layout::tiling::SplitHandle;
+        use smithay::input::pointer::CursorIcon;
+        let h = |horizontal| SplitHandle { path: Vec::new(), horizontal, rect: Default::default() };
+        assert_eq!(gap_cursor(&[h(true)]), CursorIcon::EwResize);
+        assert_eq!(gap_cursor(&[h(false)]), CursorIcon::NsResize);
+        assert_eq!(gap_cursor(&[h(true), h(false)]), CursorIcon::AllScroll);
+    }
+
+    #[test]
+    fn scrolling_is_tuned_each_way() {
+        // Nothing set: as libinput sends it.
+        assert_eq!(axis_tuning(None, None, None, None, None), AxisTuning { vertical: 1.0, horizontal: 1.0, invert_horizontal: false });
+        // One speed for both, or sideways its own.
+        assert_eq!(axis_tuning(Some(1.5), None, None, None, None).horizontal, 1.5);
+        assert_eq!(axis_tuning(Some(1.5), Some(0.5), None, None, None).horizontal, 0.5);
+        // Natural both ways (libinput's), or sideways the other way round.
+        assert!(!axis_tuning(None, None, Some(true), None, None).invert_horizontal);
+        assert!(axis_tuning(None, None, Some(true), Some(false), None).invert_horizontal);
+        assert!(axis_tuning(None, None, Some(false), Some(true), None).invert_horizontal);
+        // A device's own natural scrolling and speed (libinput turned it by the device's).
+        let mouse = crate::config::DeviceConfig { natural_scroll: Some(true), scroll_factor: Some(2.0), ..Default::default() };
+        let t = axis_tuning(Some(1.0), None, Some(false), None, Some(&mouse));
+        assert_eq!((t.vertical, t.horizontal, t.invert_horizontal), (2.0, 2.0, false));
+        assert!(axis_tuning(Some(1.0), None, Some(false), Some(false), Some(&mouse)).invert_horizontal, "sideways set on its own wins");
     }
 }

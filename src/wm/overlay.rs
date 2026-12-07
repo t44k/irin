@@ -90,6 +90,9 @@ pub enum OverlayKind {
     /// Every bind, sorted into sections: it stays until Escape, Mod+/ again or a click; any
     /// other bind closes it and runs.
     Keys { sections: Vec<crate::config::keysheet::Section> },
+    /// "Quit oppas?": Y or Enter quits, N or Escape stays; `hover` is the button under the
+    /// pointer (true: Quit).
+    Quit { hover: Option<bool> },
 }
 
 #[derive(Debug)]
@@ -133,7 +136,7 @@ impl Overlay {
                 OverlayKind::Switcher { ring, .. } => ring.running(now),
                 OverlayKind::Overview { col, rows, .. } => col.running(now) || rows.iter().any(|r| r.running(now)),
                 OverlayKind::Share { ring, scroll, .. } => ring.running(now) || scroll.running(now),
-                OverlayKind::Keys { .. } => false,
+                OverlayKind::Keys { .. } | OverlayKind::Quit { .. } => false,
             }
     }
 }
@@ -163,7 +166,7 @@ impl Oppas {
         self.close_launcher();
         self.close_panel();
         self.close_tray_menu();
-        self.close_picker();
+        self.close_pickers();
         let held = self.seat.get_keyboard().map(|k| Mods::from_state(&k.modifier_state())).unwrap_or_default();
         let hold = Mods { shift: false, ..held };
         // The copies of one fading out are still good.
@@ -226,7 +229,7 @@ impl Oppas {
                 }
                 Pick::Share(line)
             }
-            OverlayKind::Keys { .. } => Pick::Nothing,
+            OverlayKind::Keys { .. } | OverlayKind::Quit { .. } => Pick::Nothing,
         };
         self.close_overlay();
         match pick {
@@ -402,6 +405,38 @@ impl Oppas {
         }
     }
 
+    /// `quit`: asks first ("Quit oppas?"), quits on a yes (`now`: at once), or stays.
+    pub fn quit_cmd(&mut self, cmd: crate::config::action::QuitCmd) {
+        use crate::config::action::QuitCmd;
+        let asking = matches!(self.overlay_active().map(|o| &o.kind), Some(OverlayKind::Quit { .. }));
+        match cmd {
+            QuitCmd::Cancel => {
+                if asking {
+                    self.close_overlay();
+                }
+            }
+            // Asked again while asking: that's a yes.
+            QuitCmd::Ask if !asking => {
+                if self.open_overlay(OverlayKind::Quit { hover: None }) {
+                    // It shows at once and stays once the keys are let go.
+                    if let Some(overlay) = self.overlay.as_mut() {
+                        overlay.hold = Mods::default();
+                        overlay.opened = Instant::now().checked_sub(DELAY).unwrap_or_else(Instant::now);
+                    }
+                } else if self.is_locked() {
+                    // Locked, nothing can ask: it quits, as it always could from the lock screen.
+                    self.quit_now();
+                }
+            }
+            QuitCmd::Ask | QuitCmd::Now => self.quit_now(),
+        }
+    }
+
+    pub fn quit_now(&mut self) {
+        tracing::info!("quitting");
+        self.loop_signal.stop();
+    }
+
     /// Whether the keys sheet is up.
     pub fn keys_sheet_open(&self) -> bool {
         matches!(self.overlay_active().map(|o| &o.kind), Some(OverlayKind::Keys { .. }))
@@ -491,7 +526,7 @@ impl Oppas {
             OverlayKind::Switcher { switcher, .. } => switcher.entries.contains(&id),
             OverlayKind::Overview { .. } => true,
             OverlayKind::Share { picker, .. } => picker.windows.contains(&id),
-            OverlayKind::Keys { .. } => false,
+            OverlayKind::Keys { .. } | OverlayKind::Quit { .. } => false,
         };
         listed.then(|| overlay.output.clone())
     }
@@ -545,6 +580,7 @@ impl Oppas {
                     })).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             }),
+            OverlayKind::Quit { hover } => json!({ "kind": "quit", "output": overlay.output.name(), "hover": hover }),
         }
     }
 
@@ -561,7 +597,7 @@ impl Oppas {
                 .flat_map(|(_, set)| set.windows())
                 .collect(),
             OverlayKind::Share { picker, .. } => picker.windows.clone(),
-            OverlayKind::Keys { .. } => Vec::new(),
+            OverlayKind::Keys { .. } | OverlayKind::Quit { .. } => Vec::new(),
         }
     }
 

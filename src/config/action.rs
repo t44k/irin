@@ -141,6 +141,9 @@ pub enum MediaAction {
     /// A device's volume in percent.
     DeviceVolume(u32, u8),
     DeviceMute(u32),
+    /// What apps do with sound and the camera (playing, recording, a call), for idle: not
+    /// from binds.
+    Activity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +197,47 @@ pub enum ShareCmd {
     /// Shares the selected one.
     Commit,
     Cancel,
+}
+
+/// `quit [ask|now|cancel]`: leaving oppas, after a yes to "Quit oppas?" (`now`: at once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitCmd {
+    Ask,
+    Now,
+    /// The question answered no.
+    Cancel,
+}
+
+/// `opacity down|up|set <percent>|reset`: how see-through the focused floating window is while
+/// it isn't focused.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OpacityCmd {
+    /// 10% more see-through.
+    Down,
+    /// 10% less.
+    Up,
+    /// From 0 to 1.
+    Set(f32),
+    Reset,
+}
+
+/// `keyboard-layout next|prev|<n>`: the keyboard's layouts (`[input.keyboard] layout = "us,hu"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutCmd {
+    Next,
+    Prev,
+    /// From 0 (`keyboard-layout 1` is the first).
+    Index(u32),
+}
+
+/// `kbd-backlight up|down|toggle|set <n>`: the keyboard's backlight, a level at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacklightCmd {
+    Up,
+    Down,
+    /// Off, or back to the last level it had (the brightest if it had none).
+    Toggle,
+    Set(i32),
 }
 
 /// The keys sheet (Mod+/): every bind, over the blurred screen.
@@ -308,6 +352,25 @@ pub enum NotifyAction {
     /// An app's notifications delivered this way from now on (`[[notifications.app]]`).
     SetMode(String, crate::services::state::NotifyMode),
     TakeOver,
+    /// The waiting notifications under the island, chosen from with the keys (Mod+N).
+    Pick(NotifyPickCmd),
+}
+
+/// What `notifications pick …` does: the list of waiting notifications under the island that
+/// has the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotifyPickCmd {
+    Toggle,
+    Close,
+    /// The newer (up) or older (down) notification.
+    Up,
+    Down,
+    /// The chosen notification's choice before or after: open, its buttons, reply, dismiss.
+    Left,
+    Right,
+    /// Does the choice.
+    Select,
+    Dismiss,
 }
 
 /// What `screenshot` takes.
@@ -332,7 +395,7 @@ pub enum Action {
     ScreenshotThaw,
     /// The focused window, or the one with this id (as `oppas msg windows` lists them).
     Close(Option<u64>),
-    Quit,
+    Quit(QuitCmd),
     Reload,
     Focus(Direction),
     /// `focus-or-set up|down`: the tile that way, or past the set's edge the set that way.
@@ -393,6 +456,10 @@ pub enum Action {
     /// as the mouse would (for testing).
     PointerMove(f64, f64),
     PointerClick(u32),
+    /// `pointer press|release [left|right|middle]`: half a click, for dragging in tests.
+    PointerButton(u32, bool),
+    /// `pointer scroll <dx> <dy>`: a mouse wheel's turn over the hub, for tests.
+    PointerScroll(f64, f64),
     /// `touch tap <x> <y>`, `touch down|move <slot> <x> <y>`, `touch up <slot>`: acts as a
     /// touchscreen would (for testing).
     Touch(TouchCmd),
@@ -408,6 +475,11 @@ pub enum Action {
     Share(ShareCmd),
     /// `keys [toggle|open|close]`: the keys sheet, every bind sorted and said in words.
     Keys(KeysCmd),
+    KeyboardLayout(LayoutCmd),
+    Opacity(OpacityCmd),
+    /// The window settings view for the focused window (Mod+I), or closing it.
+    WindowSettings,
+    KbdBacklight(BacklightCmd),
     /// `night on|off|toggle|auto` (by hand until the schedule next changes; `auto` goes back to
     /// it), or `night preview <kelvin|off>` (every monitor at that warmth for now).
     Night(NightCmd),
@@ -465,10 +537,12 @@ impl Action {
                     None => None,
                 })
             }
-            "quit" | "exit" => {
-                no_args()?;
-                Action::Quit
-            }
+            "quit" | "exit" => Action::Quit(match arg(0) {
+                None | Some("ask") => QuitCmd::Ask,
+                Some("now") => QuitCmd::Now,
+                Some("cancel") => QuitCmd::Cancel,
+                Some(other) => bail!("`quit` takes ask, now or cancel, not `{other}`"),
+            }),
             "screenshot" if args.first() == Some(&"thaw") => Action::ScreenshotThaw,
             "screenshot" => {
                 let (mut target, mut edit) = (ShotTarget::Screen, false);
@@ -751,13 +825,25 @@ impl Action {
                     };
                     Action::PointerMove(coord(1)?, coord(2)?)
                 }
-                Some("click") => Action::PointerClick(match arg(1).unwrap_or("left") {
-                    "left" => 0x110,
-                    "right" => 0x111,
-                    "middle" => 0x112,
-                    other => bail!("`pointer click` takes left, right or middle, not `{other}`"),
-                }),
-                _ => bail!("`pointer` takes move <x> <y> or click [left|right|middle]"),
+                Some(verb @ ("click" | "press" | "release")) => {
+                    let button = match arg(1).unwrap_or("left") {
+                        "left" => 0x110,
+                        "right" => 0x111,
+                        "middle" => 0x112,
+                        other => bail!("`pointer {verb}` takes left, right or middle, not `{other}`"),
+                    };
+                    match verb {
+                        "click" => Action::PointerClick(button),
+                        _ => Action::PointerButton(button, verb == "press"),
+                    }
+                }
+                Some("scroll") => {
+                    let amount = |i: usize| -> anyhow::Result<f64> {
+                        arg(i).and_then(|v| v.parse().ok()).context("`pointer scroll` takes dx and dy")
+                    };
+                    Action::PointerScroll(amount(1)?, amount(2)?)
+                }
+                _ => bail!("`pointer` takes move <x> <y>, scroll <dx> <dy>, or click, press or release [left|right|middle]"),
             },
             "touch" => {
                 const USAGE: &str = "`touch` takes tap <x> <y>, down <slot> <x> <y>, move <slot> <x> <y> or up <slot>";
@@ -815,6 +901,36 @@ impl Action {
                     "`share` takes next, prev, left, right, up, down, commit or cancel{}",
                     other.map(|o| format!(", not `{o}`")).unwrap_or_default()
                 ),
+            }),
+            "window-settings" | "inspect" => {
+                no_args()?;
+                Action::WindowSettings
+            }
+            "opacity" => Action::Opacity(match need(0)? {
+                "down" | "less" => OpacityCmd::Down,
+                "up" | "more" => OpacityCmd::Up,
+                "reset" => OpacityCmd::Reset,
+                "set" => {
+                    let text = need(1)?.trim_end_matches('%');
+                    let percent: f32 = text.parse().with_context(|| format!("`opacity set` takes a percent, not `{text}`"))?;
+                    OpacityCmd::Set((percent / 100.0).clamp(0.0, 1.0))
+                }
+                other => bail!("`opacity` takes down, up, set <percent> or reset, not `{other}`"),
+            }),
+            "keyboard-layout" => Action::KeyboardLayout(match need(0)? {
+                "next" => LayoutCmd::Next,
+                "prev" | "previous" => LayoutCmd::Prev,
+                n => match n.parse::<u32>() {
+                    Ok(n) if n >= 1 => LayoutCmd::Index(n - 1),
+                    _ => bail!("`keyboard-layout` takes next, prev or a layout's number (from 1), not `{n}`"),
+                },
+            }),
+            "kbd-backlight" => Action::KbdBacklight(match need(0)? {
+                "up" => BacklightCmd::Up,
+                "down" => BacklightCmd::Down,
+                "toggle" => BacklightCmd::Toggle,
+                "set" => BacklightCmd::Set(need(1)?.parse().with_context(|| "`kbd-backlight set` takes a level".to_string())?),
+                other => bail!("`kbd-backlight` takes up, down, toggle or set <level>, not `{other}`"),
             }),
             "keys" | "cheatsheet" => Action::Keys(match arg(0) {
                 None | Some("toggle") => KeysCmd::Toggle,
@@ -884,7 +1000,20 @@ impl Action {
                     arg(2).unwrap_or("default").to_string(),
                 ),
                 Some("take-over") => NotifyAction::TakeOver,
-                _ => bail!("`notifications` takes dnd, read, clear, clear-history, mode, dismiss, invoke or take-over"),
+                Some("pick") => NotifyAction::Pick(match arg(1) {
+                    None | Some("toggle") => NotifyPickCmd::Toggle,
+                    Some("close") => NotifyPickCmd::Close,
+                    Some("up") => NotifyPickCmd::Up,
+                    Some("down") => NotifyPickCmd::Down,
+                    Some("left") => NotifyPickCmd::Left,
+                    Some("right") => NotifyPickCmd::Right,
+                    Some("select") => NotifyPickCmd::Select,
+                    Some("dismiss") => NotifyPickCmd::Dismiss,
+                    Some(other) => {
+                        bail!("`notifications pick` takes toggle, close, up, down, left, right, select or dismiss, not `{other}`")
+                    }
+                }),
+                _ => bail!("`notifications` takes dnd, read, clear, clear-history, mode, dismiss, invoke, pick or take-over"),
             }),
             "move-window" => Action::MoveWindow,
             "resize-window" => Action::ResizeWindow,
@@ -1059,6 +1188,21 @@ mod tests {
         assert_eq!(Action::parse("overview down").unwrap(), Action::Overview(OverviewCmd::Down));
         assert_eq!(Action::parse("share right").unwrap(), Action::Share(ShareCmd::Right));
         assert_eq!(Action::parse("keys").unwrap(), Action::Keys(KeysCmd::Toggle));
+        assert_eq!(Action::parse("keyboard-layout next").unwrap(), Action::KeyboardLayout(LayoutCmd::Next));
+        assert_eq!(Action::parse("opacity down").unwrap(), Action::Opacity(OpacityCmd::Down));
+        assert_eq!(Action::parse("quit").unwrap(), Action::Quit(QuitCmd::Ask));
+        assert_eq!(Action::parse("exit now").unwrap(), Action::Quit(QuitCmd::Now));
+        assert!(Action::parse("quit later").is_err());
+        assert_eq!(Action::parse("opacity set 70%").unwrap(), Action::Opacity(OpacityCmd::Set(0.7)));
+        assert!(Action::parse("opacity half").is_err());
+        assert_eq!(Action::parse("keyboard-layout 2").unwrap(), Action::KeyboardLayout(LayoutCmd::Index(1)));
+        assert!(Action::parse("keyboard-layout 0").is_err());
+        assert_eq!(Action::parse("kbd-backlight set 1").unwrap(), Action::KbdBacklight(BacklightCmd::Set(1)));
+        assert_eq!(Action::parse("kbd-backlight toggle").unwrap(), Action::KbdBacklight(BacklightCmd::Toggle));
+        assert!(Action::parse("kbd-backlight bright").is_err());
+        assert_eq!(Action::parse("notifications pick").unwrap(), Action::Notifications(NotifyAction::Pick(NotifyPickCmd::Toggle)));
+        assert_eq!(Action::parse("notifications pick right").unwrap(), Action::Notifications(NotifyAction::Pick(NotifyPickCmd::Right)));
+        assert!(Action::parse("notifications pick sideways").is_err());
         assert_eq!(Action::parse("keys close").unwrap(), Action::Keys(KeysCmd::Close));
         assert!(Action::parse("keys sideways").is_err());
         assert_eq!(Action::parse("share commit").unwrap(), Action::Share(ShareCmd::Commit));

@@ -282,6 +282,9 @@ impl Plugin for Settings {
                 wrap: true,
             },
             Node::Toggle { id: "clock".into(), label: Some("Clock and date".into()), value: config.menu.clock, enabled: true },
+            // The island and the rail under it, on the screen's left or right (every monitor;
+            // `[[output]] rail_side` for one).
+            choice_row("Side", "rail-side", &["Left", "Right"], usize::from(config.layout.stage.side == crate::config::RailSide::Right)),
         ];
         menubar.extend(widgets.iter().map(|w| widget_row(config, w)));
         let mut toolbar = vec![
@@ -379,6 +382,9 @@ impl Plugin for Settings {
             UiEvent::Select { id, index } => {
                 if let Some(widget) = id.strip_prefix("mode:") {
                     out.push(lane_edits(moved(config, widget, index)));
+                } else if id == "rail-side" {
+                    let side = if index == 1 { "right" } else { "left" };
+                    out.push(set(&["layout", "rail", "side"], EditValue::Str(side.into())));
                 } else if id == "source" {
                     if let Some((_, value, _)) = SOURCES.get(index) {
                         out.push(set(&["theme", "source"], EditValue::Str(value.to_string())));

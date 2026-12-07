@@ -74,7 +74,7 @@ fn clock(us: i64) -> String {
 }
 
 /// The image source for a player's art: a file, a cached download, or none.
-fn art(player: &PlayerState) -> Option<String> {
+pub(crate) fn art(player: &PlayerState) -> Option<String> {
     let url = &player.art_url;
     if let Some(path) = crate::services::art::file_url_path(url) {
         return Some(format!("file:{path}"));

@@ -58,8 +58,57 @@ pub struct SysInfo {
     pub temperature: Option<f64>,
     /// GPU load over the last sampling interval, 0..=1, from the driver's idle counters.
     pub gpu: Option<f64>,
+    /// The fans hwmon knows of, and how fast they turn.
+    pub fans: Vec<Fan>,
     /// The last few minutes of loads, for the system page's graphs.
     pub history: History,
+}
+
+/// A fan, as hwmon reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fan {
+    pub label: String,
+    pub rpm: u32,
+}
+
+/// The fans under `root` (`/sys/class/hwmon`): each `fanN_input`, named by its `fanN_label`, else
+/// "Fan N" when one driver reports them all, else "<the hwmon's name> fan N". ACPI's generic fan
+/// is left out when a driver reports the fans itself (it's one of them again).
+pub fn read_fans(root: &Path) -> Vec<Fan> {
+    let mut hwmons: Vec<PathBuf> = fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    hwmons.sort_by_key(|p| p.file_name().and_then(|n| n.to_str()).and_then(|n| n.trim_start_matches("hwmon").parse::<u32>().ok()));
+    let has_fans = |dir: &PathBuf| {
+        fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("fan") && n.ends_with("_input")))
+    };
+    let name_of = |dir: &PathBuf| fs::read_to_string(dir.join("name")).map(|n| n.trim().to_string()).unwrap_or_default();
+    let mut sources: Vec<PathBuf> = hwmons.into_iter().filter(has_fans).collect();
+    if sources.iter().any(|d| name_of(d) != "acpi_fan") {
+        sources.retain(|d| name_of(d) != "acpi_fan");
+    }
+    let single = sources.len() == 1;
+    let mut fans = Vec::new();
+    for dir in sources {
+        let name = fs::read_to_string(dir.join("name")).map(|n| n.trim().to_string()).unwrap_or_default();
+        let mut numbers: Vec<u32> = fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_prefix("fan")?.strip_suffix("_input")?.parse().ok())
+            .collect();
+        numbers.sort_unstable();
+        for n in numbers {
+            let Some(rpm) = fs::read_to_string(dir.join(format!("fan{n}_input"))).ok().and_then(|t| t.trim().parse::<u32>().ok()) else {
+                continue;
+            };
+            let label = fs::read_to_string(dir.join(format!("fan{n}_label")))
+                .map(|l| l.trim().to_string())
+                .ok()
+                .filter(|l| !l.is_empty())
+                .unwrap_or_else(|| if single { format!("Fan {n}") } else { format!("{name} fan {n}") });
+            fans.push(Fan { label, rpm });
+        }
+    }
+    fans
 }
 
 /// Samples kept for the graphs: three minutes at one every two seconds.
@@ -71,6 +120,8 @@ pub struct History {
     pub cpu: VecDeque<f32>,
     pub gpu: VecDeque<f32>,
     pub memory: VecDeque<f32>,
+    /// The fastest fan's rpm (not 0..=1).
+    pub fans: VecDeque<f32>,
 }
 
 impl History {
@@ -87,6 +138,12 @@ impl History {
         Self::push(&mut self.cpu, info.cpu);
         Self::push(&mut self.gpu, info.gpu);
         Self::push(&mut self.memory, info.memory.filter(|(_, total)| *total > 0).map(|(used, total)| used as f64 / total as f64));
+        if let Some(fastest) = info.fans.iter().map(|f| f.rpm).max() {
+            if self.fans.len() == HISTORY {
+                self.fans.pop_front();
+            }
+            self.fans.push_back(fastest as f32);
+        }
     }
 }
 
@@ -325,6 +382,7 @@ pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
             info.memory = parse_meminfo(&meminfo);
             info.swap = parse_swap(&meminfo);
             info.temperature = read_temperature(Path::new("/sys/class/thermal"));
+            info.fans = read_fans(Path::new("/sys/class/hwmon"));
             let mut history = std::mem::take(&mut info.history);
             history.record(&info);
             info.history = history;
@@ -385,6 +443,38 @@ pub fn parse_wireless(text: &str) -> Vec<(String, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fans_come_from_hwmon() {
+        let root = std::env::temp_dir().join(format!("oppas-hwmon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mon = |n: u32, name: &str, files: &[(&str, &str)]| {
+            let dir = root.join(format!("hwmon{n}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("name"), format!("{name}\n")).unwrap();
+            for (file, text) in files {
+                fs::write(dir.join(file), text).unwrap();
+            }
+        };
+        mon(10, "thinkpad", &[("fan2_input", "1800\n"), ("fan1_input", "2140\n")]);
+        mon(2, "nct6775", &[("fan1_input", "900"), ("fan1_label", "CPU fan\n"), ("temp1_input", "40000")]);
+        mon(3, "coretemp", &[("temp1_input", "40000")]);
+        mon(1, "acpi_fan", &[("fan1_input", "2140")]);
+        let fans = read_fans(&root);
+        fs::remove_dir_all(root.join("hwmon2")).unwrap();
+        let alone = read_fans(&root);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(alone.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), ["Fan 1", "Fan 2"], "one driver: plain names, no ACPI copy");
+        assert_eq!(
+            fans,
+            vec![
+                Fan { label: "CPU fan".into(), rpm: 900 },
+                Fan { label: "thinkpad fan 1".into(), rpm: 2140 },
+                Fan { label: "thinkpad fan 2".into(), rpm: 1800 },
+            ],
+            "by hwmon number, then fan number; labelled where hwmon says"
+        );
+    }
 
     const STAT_A: &str = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 50 0 25 400 25 0 0 0 0 0\n";
     const STAT_B: &str = "cpu  160 0 70 900 70 0 0 0 0 0\ncpu0 80 0 35 450 35 0 0 0 0 0\n";

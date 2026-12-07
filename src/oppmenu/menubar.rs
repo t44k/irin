@@ -3,7 +3,8 @@
 //! a temporary widget takes the whole row under the clock for a moment, and so does a hovered
 //! button's name or tray icon's tooltip too long for the clock's column.
 //! Notification pop-ups stack under it, then the latest copies for a moment after something's
-//! copied, and while the pointer is on it a row of toolbar buttons folds out along its bottom.
+//! copied, and while the pointer is on it a row of toolbar buttons folds out along its bottom,
+//! then what's playing with its buttons (while a player is active), then the tray icons.
 
 use crate::config::{Color, UiConfig};
 use crate::oppmenu::TOOLBAR_H;
@@ -16,6 +17,8 @@ use crate::ui::node::text::{Fonts, layout_on};
 use crate::ui::{layout_size, rounded_rect, set_color};
 
 const PAD: f64 = 14.0;
+/// The island's outline: wide enough to see on any wallpaper.
+const BORDER: f64 = 1.5;
 const WIDGET_GAP: f64 = 10.0;
 /// Between what's on the left of a row and its lane.
 const LEFT_GAP: f64 = 16.0;
@@ -43,6 +46,8 @@ pub struct BarContent {
     pub hover_tool: Option<String>,
     /// Shown instead of the date: the hovered button's name.
     pub hint: Option<String>,
+    /// The widget whose hint that is (the pointer on it).
+    pub hint_widget: Option<String>,
     /// Notification pop-ups, newest first, and how many more wait.
     pub popups: Vec<PopupView>,
     pub more: usize,
@@ -50,6 +55,9 @@ pub struct BarContent {
     /// The latest copies, newest first (shown after a copy).
     pub clips: Vec<ClipView>,
     pub hover_clip: Option<ClipTarget>,
+    /// The waiting notifications while chosen from with the keys (Mod+N), and which of how many.
+    pub notifs: Vec<NotifyRowView>,
+    pub notif_picking: Option<(usize, usize)>,
     /// The copies have the keyboard: the chosen one's position (from 1) and how many there are.
     pub picking: Option<(usize, usize)>,
     /// A look at the chosen copy.
@@ -57,6 +65,10 @@ pub struct BarContent {
     /// Tray icons (a row of the fold-out under the toolbar), and the hovered one.
     pub tray: Vec<TrayView>,
     pub hover_tray: Option<String>,
+    /// What's playing (a row of the fold-out between the toolbar and the tray), and the part of
+    /// it under the pointer.
+    pub media: Option<MediaRowView>,
+    pub hover_media: Option<MediaTarget>,
     /// For the icons-only island: the bell (with the unread count, or crossed out while not
     /// disturbing), and the notifications staying on screen, by their app's icon.
     pub bell: Option<WidgetView>,
@@ -80,6 +92,15 @@ pub const COMPACT_BELL_H: f64 = 26.0;
 pub const COMPACT_ICON: f64 = 26.0;
 pub const COMPACT_ICON_ROW: f64 = 32.0;
 pub const COMPACT_MAX_ICONS: usize = 4;
+
+/// More room above and below the icons-only island's clock and workspace than the menubar has
+/// (the hour over the minute and the box fill its height).
+pub const COMPACT_MARGIN_Y: f64 = 6.0;
+
+/// The icons-only island's top part (the clock and workspace) for a menubar `menu_height` tall.
+pub fn compact_base(menu_height: f64) -> f64 {
+    menu_height + 2.0 * COMPACT_MARGIN_Y
+}
 
 /// How much taller the icons-only island gets for the bell and `icons` stationary ones.
 pub fn compact_extra(bell: bool, icons: usize) -> f64 {
@@ -118,6 +139,57 @@ pub struct TrayView {
 
 /// The tray row's height.
 pub const TRAY_H: f64 = 40.0;
+/// The media row's height: the toolbar's, so its buttons are the same size.
+pub const MEDIA_H: f64 = TOOLBAR_H;
+/// The album cover's side in the media row.
+pub const MEDIA_ART: f64 = 30.0;
+/// A title too long for its row rolls: it rests this long at its start, moves this fast, and
+/// comes round again after this gap.
+const ROLL_PAUSE_MS: u64 = 1500;
+const ROLL_SPEED: f64 = 30.0;
+const ROLL_GAP: f64 = 32.0;
+const PREVIOUS: &str = "\u{f04ae}";
+const NEXT: &str = "\u{f04ad}";
+const PLAY: &str = "\u{f040a}";
+const PAUSE: &str = "\u{f03e4}";
+const MUSIC: &str = "\u{f075a}";
+
+/// What's playing, as the media row of the fold-out shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MediaRowView {
+    pub title: String,
+    pub artist: String,
+    /// `file:<path>` or `url:<url>`: the album cover.
+    pub art: Option<String>,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub can_control: bool,
+    /// How long the row has been rolling its text (0 while it fits), in milliseconds.
+    pub phase_ms: u64,
+}
+
+/// What a click on the media row does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MediaTarget {
+    /// The cover and the title: the Media page.
+    Open,
+    Previous,
+    PlayPause,
+    Next,
+}
+
+/// How far a rolling line of `text_w` has moved after `phase_ms` in a box `box_w` wide: none
+/// while it fits; else it rests at its start, moves left, and starts over once it went round.
+pub fn roll_offset(phase_ms: u64, text_w: f64, box_w: f64) -> f64 {
+    if text_w <= box_w {
+        return 0.0;
+    }
+    let lap = text_w + ROLL_GAP;
+    let lap_ms = ROLL_PAUSE_MS + (lap / ROLL_SPEED * 1000.0).ceil() as u64;
+    let moving = (phase_ms % lap_ms).saturating_sub(ROLL_PAUSE_MS);
+    (moving as f64 / 1000.0 * ROLL_SPEED).min(lap)
+}
 
 /// A look at the copy chosen with the keys (Mod+B), under the list.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -182,6 +254,38 @@ pub struct PopupView {
     pub body_lines: u8,
 }
 
+/// A row of the waiting notifications chosen from with the keys (Mod+N).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NotifyRowView {
+    pub id: u32,
+    pub app: String,
+    pub age: String,
+    pub summary: String,
+    pub body: String,
+    /// `notif:<id>`, `icon:<name>` or `file:<path>`.
+    pub image: Option<String>,
+    pub glyph: Option<String>,
+    pub critical: bool,
+    pub selected: bool,
+    /// The chosen one's choices (open, its buttons, reply, dismiss) and which is chosen.
+    pub choices: Vec<String>,
+    pub choice: usize,
+    /// The answer being typed into it, and what its field says while empty.
+    pub reply: Option<String>,
+    pub reply_hint: String,
+    /// Logical pixels.
+    pub height: u32,
+}
+
+/// What a click in the notification list does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum NotifyTarget {
+    /// The row: chooses it.
+    Row(u32),
+    /// One of the chosen row's choices: does it.
+    Choice(u32, usize),
+}
+
 /// What a click on a pop-up does.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PopupTarget {
@@ -211,16 +315,39 @@ impl PopupTarget {
     }
 }
 
-/// The card's shape: `base` logical pixels of menubar, then `popups` of pop-ups and `clips` of
-/// copies, then the toolbar in what's left of `height`.
+/// The card's shape, top to bottom (logical pixels): `base` of menubar, `notifs` of the
+/// notification list, `popups` of pop-ups, `clips` of copies, `fold` of the toolbar and tray
+/// folding out, and `pinned` of pinned boards (drawn over it, from their previews).
 pub struct Card<'a> {
     pub width: f64,
     pub height: f64,
     pub base: f64,
+    pub notifs: f64,
     pub popups: f64,
     pub clips: f64,
+    pub fold: f64,
+    pub pinned: f64,
     /// Pictures by source.
     pub images: &'a dyn Fn(&str) -> Option<cairo::ImageSurface>,
+}
+
+/// Where each part of the card starts (card-local logical pixels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sections {
+    pub notifs: f64,
+    pub popups: f64,
+    pub clips: f64,
+    pub fold: f64,
+    /// The pinned boards: always the card's last part.
+    pub band: f64,
+}
+
+pub fn sections(card: &Card<'_>) -> Sections {
+    let notifs = card.base;
+    let popups = notifs + card.notifs;
+    let clips = popups + card.popups;
+    let fold = clips + card.clips;
+    Sections { notifs, popups, clips, fold, band: fold + card.fold }
 }
 
 /// Where each widget, toolbar button and pop-up part ended up (card-local logical pixels).
@@ -232,9 +359,17 @@ pub struct BarLayout {
     pub popups: Vec<(Bounds, PopupTarget)>,
     pub clips: Vec<(Bounds, ClipTarget)>,
     pub tray: Vec<(Bounds, String)>,
+    pub notifs: Vec<(Bounds, NotifyTarget)>,
+    pub media: Vec<(Bounds, MediaTarget)>,
+    /// The media row's text is too long for it, so it rolls (frames keep coming).
+    pub media_rolls: bool,
 }
 
 impl BarLayout {
+    pub fn notif_at(&self, x: f64, y: f64) -> Option<&NotifyTarget> {
+        self.notifs.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, t)| t)
+    }
+
     pub fn popup_at(&self, x: f64, y: f64) -> Option<&PopupTarget> {
         self.popups.iter().rev().find(|(b, _)| b.contains(x, y)).map(|(_, t)| t)
     }
@@ -275,12 +410,11 @@ pub fn draw_compact(
     palette: &Palette,
 ) -> BarLayout {
     cr.scale(scale, scale);
-    rounded_rect(cr, 0.0, 0.0, width, height, [ui.radius.min(width / 3.0); 4]);
+    let radius = ui.radius.min(width / 3.0);
+    rounded_rect(cr, 0.0, 0.0, width, height, [radius; 4]);
     set_color(cr, colors.bg);
-    let _ = cr.fill_preserve();
-    set_color(cr, colors.highlight);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    let _ = cr.fill();
+    stroke_border(cr, width, height, radius, palette);
     let fonts = Fonts::new(ui);
     let workspace = content.workspace.as_ref();
     let parts: Vec<&str> =
@@ -410,10 +544,7 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
     cr.scale(scale, scale);
     rounded_rect(cr, 0.0, 0.0, width, height, [ui.radius; 4]);
     set_color(cr, colors.bg);
-    let _ = cr.fill_preserve();
-    set_color(cr, colors.highlight);
-    cr.set_line_width(1.0);
-    let _ = cr.stroke();
+    let _ = cr.fill();
 
     let fonts = Fonts::new(ui);
     let style = Style {
@@ -455,7 +586,16 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
     // make room for it.
     let mut row_w = None;
     let mut second_w: f64 = 0.0;
-    if let Some(hint) = &content.hint {
+    // A hovered widget's hint on its own row (the bottom lane's): drawn with that lane, the
+    // widgets left of the hovered one making room for it, the hovered one staying where it is.
+    let owned_hint = content
+        .hint
+        .as_ref()
+        .filter(|_| clock.is_some() && !content.top.is_empty())
+        .filter(|_| content.hint_widget.as_ref().is_some_and(|id| content.bottom.iter().any(|(w, _)| w == id)));
+    if owned_hint.is_some() {
+        // Its place is worked out with the lane below.
+    } else if let Some(hint) = &content.hint {
         let layout = layout_on(cr, &style.small_font, hint, Some(right - PAD), false);
         cr.move_to(PAD, line2);
         set_color(cr, colors.accent);
@@ -496,55 +636,97 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
         [(&content.top, height * 0.34, top_left, None), (&content.bottom, height * 0.68, bottom_left, row_left)]
     };
     let lane_h = height * 0.34;
-    for (widgets, cy, left, beside) in lanes {
+    for (lane, (widgets, cy, left, beside)) in lanes.into_iter().enumerate() {
         let mut sized: Vec<(&String, &WidgetView, f64)> =
             widgets.iter().map(|(id, view)| (id, view, widget_width(cr, view, width, &style))).collect();
         let center = sized.iter().position(|(id, ..)| id.as_str() == CENTERED).map(|i| sized.remove(i));
         let widths: Vec<f64> = sized.iter().map(|s| s.2).collect();
         let row = row_layout(left, beside, right, center.map(|c| c.2), &widths);
-        let placed = row.kept.clone().zip(row.xs.iter().copied()).map(|(i, x)| (sized[i], x));
+        let mut placed: Vec<((&String, &WidgetView, f64), f64)> = row.kept.clone().zip(row.xs.iter().copied()).map(|(i, x)| (sized[i], x)).collect();
+        if lane == 1
+            && let Some(hint) = owned_hint
+        {
+            let xs: Vec<(&str, f64)> = placed.iter().map(|((id, ..), x)| (id.as_str(), *x)).collect();
+            let natural = layout_size(&layout_on(cr, &style.small_font, hint, None, false)).0;
+            let (end, from) = hint_room(&xs, content.hint_widget.as_deref(), natural, PAD, right);
+            placed.retain(|(_, x)| *x >= from);
+            let layout = layout_on(cr, &style.small_font, hint, Some((end - PAD).max(20.0)), false);
+            cr.move_to(PAD, line2);
+            set_color(cr, colors.accent);
+            pangocairo::functions::show_layout(cr, &layout);
+        }
         let centered = center.zip(row.center_x);
-        for ((id, view, w), x) in placed.chain(centered) {
+        for ((id, view, w), x) in placed.into_iter().chain(centered) {
             draw_widget(cr, x, cy, view, width, &style);
             out.widgets.push((Bounds::new(x - WIDGET_GAP / 2.0, cy - lane_h / 2.0, w + WIDGET_GAP, lane_h), id.clone()));
         }
     }
 
+    let at = sections(card);
+    if card.notifs > 0.5 && !content.notifs.is_empty() {
+        let _ = cr.save();
+        cr.rectangle(0.0, at.notifs, width, card.notifs);
+        cr.clip();
+        out.notifs = draw_notify_list(cr, width, at.notifs, content, card.images, &style);
+        let _ = cr.restore();
+    }
     if card.popups > 0.5 && !content.popups.is_empty() {
         let _ = cr.save();
-        cr.rectangle(0.0, base, width, card.popups);
+        cr.rectangle(0.0, at.popups, width, card.popups);
         cr.clip();
-        out.popups = draw_popups(cr, width, base, content, card.images, &style);
+        out.popups = draw_popups(cr, width, at.popups, content, card.images, &style);
         let _ = cr.restore();
     }
-    let clips_top = base + card.popups;
     if card.clips > 0.5 && !content.clips.is_empty() {
         let _ = cr.save();
-        cr.rectangle(0.0, clips_top, width, card.clips);
+        cr.rectangle(0.0, at.clips, width, card.clips);
         cr.clip();
-        out.clips = draw_clips(cr, width, clips_top, content, card.images, &style);
+        out.clips = draw_clips(cr, width, at.clips, content, card.images, &style);
         let _ = cr.restore();
     }
-    let toolbar_top = clips_top + card.clips;
-    let fold_h = if content.tools.is_empty() { 0.0 } else { TOOLBAR_H } + if content.tray.is_empty() { 0.0 } else { TRAY_H };
-    if fold_h > 0.0 && card_h > toolbar_top + 0.5 {
-        let reveal = ((card_h - toolbar_top) / fold_h).clamp(0.0, 1.0);
+    // The pinned boards' band, last: a line over it (the boards are drawn over the card).
+    if card.pinned > 0.5 {
+        cr.rectangle(PAD, at.band, width - 2.0 * PAD, 1.0);
+        set_color(cr, colors.highlight);
+        let _ = cr.fill();
+    }
+    let toolbar_top = at.fold;
+    let tools_h = if content.tools.is_empty() { 0.0 } else { TOOLBAR_H };
+    let media_h = if content.media.is_some() { MEDIA_H } else { 0.0 };
+    let fold_h = tools_h + media_h + if content.tray.is_empty() { 0.0 } else { TRAY_H };
+    if fold_h > 0.0 && card.fold > 0.5 {
+        let reveal = (card.fold / fold_h).clamp(0.0, 1.0);
         let _ = cr.save();
         rounded_rect(cr, 0.0, 0.0, width, card_h, [ui.radius; 4]);
+        cr.clip();
+        cr.rectangle(0.0, toolbar_top, width, card.fold);
         cr.clip();
         cr.push_group();
         if !content.tools.is_empty() {
             out.tools = draw_toolbar(cr, width, toolbar_top, content, &style);
         }
+        if let Some(media) = &content.media {
+            (out.media, out.media_rolls) = draw_media(cr, width, toolbar_top + tools_h, media, content.hover_media, card.images, &style);
+        }
         if !content.tray.is_empty() {
-            let top = toolbar_top + if content.tools.is_empty() { 0.0 } else { TOOLBAR_H };
-            out.tray = draw_tray(cr, width, top, content, card.images, &style);
+            out.tray = draw_tray(cr, width, toolbar_top + tools_h + media_h, content, card.images, &style);
         }
         let _ = cr.pop_group_to_source();
         let _ = cr.paint_with_alpha(reveal);
         let _ = cr.restore();
     }
+    // Last, so nothing inside paints over it.
+    stroke_border(cr, width, card_h, ui.radius, palette);
     out
+}
+
+/// The island's outline, inset by half its width so none of it falls off the buffer.
+fn stroke_border(cr: &cairo::Context, width: f64, height: f64, radius: f64, palette: &Palette) {
+    let inset = BORDER / 2.0;
+    rounded_rect(cr, inset, inset, width - BORDER, height - BORDER, [(radius - inset).max(0.0); 4]);
+    set_color(cr, palette.get(Role::Outline).with_alpha(0.6));
+    cr.set_line_width(BORDER);
+    let _ = cr.stroke();
 }
 
 /// The tray icons' row at `top`, centred. Returns their boxes.
@@ -602,6 +784,135 @@ fn draw_tray(
         boxes.push((Bounds::new(cx - step / 2.0, top, step, TRAY_H), item.key.clone()));
     }
     boxes
+}
+
+/// The media row at `top`: the album cover, what's playing (rolling when it doesn't fit), and
+/// the previous, play/pause and next buttons. Returns the boxes of what can be clicked, and
+/// whether the text rolls.
+fn draw_media(
+    cr: &cairo::Context,
+    width: f64,
+    top: f64,
+    media: &MediaRowView,
+    hover: Option<MediaTarget>,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
+    style: &Style<'_>,
+) -> (Vec<(Bounds, MediaTarget)>, bool) {
+    let (colors, palette) = (style.colors, style.palette);
+    cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
+    set_color(cr, colors.highlight);
+    let _ = cr.fill();
+    let cy = top + MEDIA_H / 2.0;
+    let mut boxes = Vec::new();
+
+    // The buttons, at the right end, the toolbar's size; one the player can't do is dimmed.
+    let (step, size) = (38.0, 32.0);
+    let buttons_x = width - PAD - 3.0 * step;
+    let icon_font = style.fonts.icon(Some(f64::from(style.fonts.icon_size()) * 1.1));
+    let buttons = [
+        (MediaTarget::Previous, PREVIOUS, media.can_previous),
+        (MediaTarget::PlayPause, if media.playing { PAUSE } else { PLAY }, media.can_control),
+        (MediaTarget::Next, NEXT, media.can_next),
+    ];
+    for (i, (target, glyph, enabled)) in buttons.into_iter().enumerate() {
+        let cx = buttons_x + step * (i as f64 + 0.5);
+        let primary = target == MediaTarget::PlayPause && enabled;
+        let hovered = enabled && hover == Some(target);
+        if primary {
+            rounded_rect(cr, cx - size / 2.0, cy - size / 2.0, size, size, [size / 2.0; 4]);
+            set_color(cr, palette.get(Role::Primary));
+            let _ = cr.fill();
+        }
+        if hovered {
+            rounded_rect(cr, cx - size / 2.0, cy - size / 2.0, size, size, [size / 2.0; 4]);
+            set_color(cr, if primary { palette.get(Role::OnPrimary).with_alpha(0.12) } else { colors.fg.with_alpha(0.08) });
+            let _ = cr.fill();
+        }
+        let layout = layout_on(cr, &icon_font, glyph, None, false);
+        let (gw, gh) = layout_size(&layout);
+        cr.move_to(cx - gw / 2.0, cy - gh / 2.0);
+        set_color(cr, if primary { palette.get(Role::OnPrimary) } else if enabled { colors.fg } else { colors.dim.with_alpha(0.5) });
+        pangocairo::functions::show_layout(cr, &layout);
+        if enabled {
+            boxes.push((Bounds::new(cx - step / 2.0, top, step, MEDIA_H), target));
+        }
+    }
+
+    // The cover and the text open the Media page.
+    let open_end = buttons_x - 4.0;
+    if hover == Some(MediaTarget::Open) {
+        rounded_rect(cr, PAD - 6.0, cy - MEDIA_ART / 2.0 - 4.0, open_end - PAD + 6.0, MEDIA_ART + 8.0, [8.0; 4]);
+        set_color(cr, colors.fg.with_alpha(0.06));
+        let _ = cr.fill();
+    }
+    let (ax, ay) = (PAD, cy - MEDIA_ART / 2.0);
+    match media.art.as_deref().and_then(images) {
+        Some(image) => {
+            // Filling the square (a wide picture cut at its sides).
+            let (iw, ih) = (f64::from(image.width().max(1)), f64::from(image.height().max(1)));
+            let k = MEDIA_ART / iw.min(ih);
+            let _ = cr.save();
+            rounded_rect(cr, ax, ay, MEDIA_ART, MEDIA_ART, [6.0; 4]);
+            cr.clip();
+            cr.translate(ax + (MEDIA_ART - iw * k) / 2.0, ay + (MEDIA_ART - ih * k) / 2.0);
+            cr.scale(k, k);
+            let _ = cr.set_source_surface(&image, 0.0, 0.0);
+            cr.source().set_filter(cairo::Filter::Good);
+            let _ = cr.paint();
+            let _ = cr.restore();
+        }
+        None => {
+            rounded_rect(cr, ax, ay, MEDIA_ART, MEDIA_ART, [6.0; 4]);
+            set_color(cr, palette.get(Role::SurfaceVariant));
+            let _ = cr.fill();
+            let layout = layout_on(cr, &icon_font, MUSIC, None, false);
+            let (gw, gh) = layout_size(&layout);
+            cr.move_to(ax + (MEDIA_ART - gw) / 2.0, ay + (MEDIA_ART - gh) / 2.0);
+            set_color(cr, palette.get(Role::OnSurfaceVariant));
+            pangocairo::functions::show_layout(cr, &layout);
+        }
+    }
+    let text_x = ax + MEDIA_ART + 10.0;
+    let box_w = (open_end - 6.0 - text_x).max(0.0);
+    let title = layout_on(cr, &style.bold_small, &media.title, None, false);
+    let artist = (!media.artist.is_empty()).then(|| layout_on(cr, &style.small_font, &format!("  ·  {}", media.artist), None, false));
+    let (tw, th) = layout_size(&title);
+    let aw = artist.as_ref().map_or(0.0, |a| layout_size(a).0);
+    let line_w = tw + aw;
+    let rolls = line_w > box_w;
+    let offset = roll_offset(media.phase_ms, line_w, box_w);
+    let _ = cr.save();
+    cr.rectangle(text_x, top, box_w, MEDIA_H);
+    cr.clip();
+    cr.push_group();
+    let starts: &[f64] = if rolls { &[0.0, line_w + ROLL_GAP] } else { &[0.0] };
+    for start in starts {
+        let x = text_x - offset + start;
+        cr.move_to(x, cy - th / 2.0);
+        set_color(cr, colors.fg);
+        pangocairo::functions::show_layout(cr, &title);
+        if let Some(artist) = &artist {
+            cr.move_to(x + tw, cy - layout_size(artist).1 / 2.0);
+            set_color(cr, colors.dim);
+            pangocairo::functions::show_layout(cr, artist);
+        }
+    }
+    let _ = cr.pop_group_to_source();
+    if rolls && box_w > 24.0 {
+        // Soft ends where the text runs out of its box (the start only once it moved).
+        let fade = 10.0 / box_w;
+        let mask = cairo::LinearGradient::new(text_x, 0.0, text_x + box_w, 0.0);
+        mask.add_color_stop_rgba(0.0, 0.0, 0.0, 0.0, if offset > 0.0 { 0.0 } else { 1.0 });
+        mask.add_color_stop_rgba(fade, 0.0, 0.0, 0.0, 1.0);
+        mask.add_color_stop_rgba(1.0 - fade, 0.0, 0.0, 0.0, 1.0);
+        mask.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.0);
+        let _ = cr.mask(&mask);
+    } else {
+        let _ = cr.paint();
+    }
+    let _ = cr.restore();
+    boxes.push((Bounds::new(PAD - 6.0, top, open_end - PAD + 6.0, MEDIA_H), MediaTarget::Open));
+    (boxes, rolls)
 }
 
 /// The latest copies, from `top`: a "Clipboard" heading with an "All" link, then a row each.
@@ -706,6 +1017,159 @@ fn draw_clips(
     }
     if let Some(peek) = &content.peek {
         draw_peek(cr, width, y, peek, images, style);
+    }
+    boxes
+}
+
+/// The waiting notifications chosen from with the keys at `top`: a heading, then a row each,
+/// the chosen one opened out with its body and its choices (or the reply being typed).
+fn draw_notify_list(
+    cr: &cairo::Context,
+    width: f64,
+    top: f64,
+    content: &BarContent,
+    images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
+    style: &Style<'_>,
+) -> Vec<(Bounds, NotifyTarget)> {
+    use crate::oppmenu::popups::{LIST_BODY, LIST_CHOICES, LIST_GAP, LIST_HEADER, LIST_ROW};
+    let colors = style.colors;
+    let mut boxes = Vec::new();
+    cr.rectangle(PAD, top, width - 2.0 * PAD, 1.0);
+    set_color(cr, colors.highlight);
+    let _ = cr.fill();
+    let (heading_font, text_font, detail_font, bold_detail) =
+        (style.fonts.scaled(0.8, true), style.fonts.scaled(0.92, false), style.fonts.scaled(0.78, false), style.fonts.scaled(0.78, true));
+    let title = match content.notif_picking {
+        Some((at, of)) => format!("Notifications  {at}/{of}"),
+        None => "Notifications".to_string(),
+    };
+    let heading = layout_on(cr, &heading_font, &title, None, false);
+    let (_, hh) = layout_size(&heading);
+    cr.move_to(PAD, top + (LIST_HEADER - hh) / 2.0);
+    set_color(cr, colors.dim);
+    pangocairo::functions::show_layout(cr, &heading);
+    let replying = content.notifs.iter().any(|r| r.reply.is_some());
+    let hint = if replying { "⏎ send  esc back" } else { "↑↓  ←→  ⏎  ⌫ dismiss" };
+    let keys = layout_on(cr, &heading_font, hint, None, false);
+    let (kw, kh) = layout_size(&keys);
+    cr.move_to(width - PAD - kw, top + (LIST_HEADER - kh) / 2.0);
+    set_color(cr, colors.dim);
+    pangocairo::functions::show_layout(cr, &keys);
+
+    let mut y = top + LIST_HEADER;
+    for row in &content.notifs {
+        let (x, w, h) = (MARGIN, width - 2.0 * MARGIN, f64::from(row.height));
+        rounded_rect(cr, x, y, w, h, [10.0; 4]);
+        if row.selected {
+            set_color(cr, colors.accent.with_alpha(0.22));
+            let _ = cr.fill_preserve();
+            set_color(cr, colors.accent);
+            cr.set_line_width(1.5);
+            let _ = cr.stroke();
+        } else {
+            set_color(cr, colors.fg.with_alpha(0.05));
+            let _ = cr.fill();
+        }
+        if row.critical {
+            rounded_rect(cr, x + 4.0, y + 8.0, 3.0, LIST_ROW - 16.0, [1.5; 4]);
+            set_color(cr, colors.warning);
+            let _ = cr.fill();
+        }
+        boxes.push((Bounds::new(x, y, w, h), NotifyTarget::Row(row.id)));
+        // The picture (or its plugin's glyph), the app and age, the summary.
+        let side = LIST_ROW - 16.0;
+        let mut tx = x + 12.0;
+        if let Some(image) = row.image.as_deref().and_then(images) {
+            let (iw, ih) = (f64::from(image.width().max(1)), f64::from(image.height().max(1)));
+            let k = side / iw.max(ih);
+            let _ = cr.save();
+            rounded_rect(cr, tx, y + 8.0, side, side, [6.0; 4]);
+            cr.clip();
+            cr.translate(tx + (side - iw * k) / 2.0, y + 8.0 + (side - ih * k) / 2.0);
+            cr.scale(k, k);
+            let _ = cr.set_source_surface(&image, 0.0, 0.0);
+            cr.source().set_filter(cairo::Filter::Good);
+            let _ = cr.paint();
+            let _ = cr.restore();
+            tx += side + 10.0;
+        } else if let Some(glyph) = &row.glyph {
+            let icon = layout_on(cr, &style.fonts.icon(Some(side * 0.7)), glyph, None, false);
+            let (gw, gh) = layout_size(&icon);
+            cr.move_to(tx + (side - gw) / 2.0, y + 8.0 + (side - gh) / 2.0);
+            set_color(cr, colors.accent);
+            pangocairo::functions::show_layout(cr, &icon);
+            tx += side + 10.0;
+        }
+        let room = (x + w - 10.0 - tx).max(20.0);
+        let line = format!("{}  ·  {}", row.app, row.age);
+        let app = layout_on(cr, &bold_detail, &line, Some(room), false);
+        let summary = layout_on(cr, &text_font, &row.summary, Some(room), false);
+        let ((_, ah), (_, sh)) = (layout_size(&app), layout_size(&summary));
+        let ty = y + (LIST_ROW - ah - sh) / 2.0;
+        cr.move_to(tx, ty);
+        set_color(cr, colors.dim);
+        pangocairo::functions::show_layout(cr, &app);
+        cr.move_to(tx, ty + ah);
+        set_color(cr, colors.fg);
+        pangocairo::functions::show_layout(cr, &summary);
+        if !row.selected {
+            y += h + LIST_GAP;
+            continue;
+        }
+        // Opened out: two lines of its body, then its choices or the reply being typed.
+        let mut by = y + LIST_ROW;
+        if !row.body.is_empty() {
+            let body = layout_on(cr, &detail_font, &row.body, Some(w - 24.0), true);
+            body.set_height(-2);
+            body.set_ellipsize(pango::EllipsizeMode::End);
+            cr.move_to(x + 12.0, by);
+            set_color(cr, colors.fg.with_alpha(0.85));
+            pangocairo::functions::show_layout(cr, &body);
+            by += LIST_BODY;
+        }
+        let (px, ph) = (x + 10.0, LIST_CHOICES - 10.0);
+        match &row.reply {
+            Some(text) => {
+                let field = Bounds::new(px, by + 2.0, w - 20.0, ph);
+                rounded_rect(cr, field.x, field.y, field.w, field.h, [ph / 2.0; 4]);
+                set_color(cr, colors.fg.with_alpha(0.06));
+                let _ = cr.fill_preserve();
+                set_color(cr, colors.accent);
+                cr.set_line_width(1.5);
+                let _ = cr.stroke();
+                let shown = if text.is_empty() { row.reply_hint.clone() } else { format!("{text}▏") };
+                let layout = layout_on(cr, &text_font, &shown, Some(field.w - 24.0), false);
+                if !text.is_empty() {
+                    // The end of a long answer stays in sight.
+                    layout.set_ellipsize(pango::EllipsizeMode::Start);
+                }
+                let (_, lh) = layout_size(&layout);
+                cr.move_to(field.x + 12.0, field.y + (field.h - lh) / 2.0);
+                set_color(cr, if text.is_empty() { colors.dim } else { colors.fg });
+                pangocairo::functions::show_layout(cr, &layout);
+            }
+            None => {
+                let mut cx = px;
+                for (i, label) in row.choices.iter().enumerate() {
+                    let layout = layout_on(cr, &detail_font, label, Some(140.0), false);
+                    let (lw, lh) = layout_size(&layout);
+                    let pill = Bounds::new(cx, by + 2.0, lw + 22.0, ph);
+                    if pill.x + pill.w > x + w - 6.0 {
+                        break;
+                    }
+                    rounded_rect(cr, pill.x, pill.y, pill.w, pill.h, [ph / 2.0; 4]);
+                    let chosen = i == row.choice;
+                    set_color(cr, if chosen { colors.accent } else { colors.fg.with_alpha(0.08) });
+                    let _ = cr.fill();
+                    cr.move_to(pill.x + 11.0, pill.y + (pill.h - lh) / 2.0);
+                    set_color(cr, if chosen { colors.on_accent } else { colors.fg });
+                    pangocairo::functions::show_layout(cr, &layout);
+                    boxes.push((pill, NotifyTarget::Choice(row.id, i)));
+                    cx += pill.w + 6.0;
+                }
+            }
+        }
+        y += h + LIST_GAP;
     }
     boxes
 }
@@ -1107,6 +1571,20 @@ fn row_layout(left: f64, beside: Option<f64>, right: f64, center: Option<f64>, w
     RowLayout { kept, xs, center_x }
 }
 
+/// Where a hovered widget's hint ends on its row, and from where the row's widgets (at `xs`,
+/// left to right) stay: before them all when it fits there (`natural` wide, from `pad`);
+/// else the widgets left of the hovered one (`owner`) go and the hint reaches up to it.
+fn hint_room(xs: &[(&str, f64)], owner: Option<&str>, natural: f64, pad: f64, right: f64) -> (f64, f64) {
+    let first = xs.first().map_or(right, |(_, x)| *x);
+    if pad + natural <= first - LEFT_GAP {
+        return (first - LEFT_GAP, first);
+    }
+    match xs.iter().find(|(id, _)| Some(*id) == owner) {
+        Some((_, x)) => (x - LEFT_GAP, *x),
+        None => (first - LEFT_GAP, first),
+    }
+}
+
 fn bar_width(card_width: f64) -> f64 {
     (card_width * 0.16).clamp(30.0, 70.0)
 }
@@ -1286,6 +1764,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hint_takes_the_widgets_left_of_its_own() {
+        let row = [("bell", 150.0), ("keep-awake", 180.0), ("wifi", 210.0), ("battery", 240.0)];
+        // Short: in front of them all, nothing goes.
+        assert_eq!(hint_room(&row, Some("keep-awake"), 60.0, 14.0, 280.0), (150.0 - LEFT_GAP, 150.0));
+        // Long: the bell goes, the hovered one and those after it stay, the hint reaches it.
+        assert_eq!(hint_room(&row, Some("keep-awake"), 250.0, 14.0, 280.0), (180.0 - LEFT_GAP, 180.0));
+        // The first one hovered: nothing to its left goes, the hint stops at it.
+        assert_eq!(hint_room(&row, Some("bell"), 250.0, 14.0, 280.0), (150.0 - LEFT_GAP, 150.0));
+    }
+
+    #[test]
+    fn the_pinned_boards_come_last() {
+        let images = |_: &str| None;
+        let card = Card { width: 300.0, height: 0.0, base: 64.0, notifs: 200.0, popups: 100.0, clips: 50.0, fold: 86.0, pinned: 180.0, images: &images };
+        let at = sections(&card);
+        assert_eq!((at.notifs, at.popups, at.clips, at.fold, at.band), (64.0, 264.0, 364.0, 414.0, 500.0));
+    }
+
+    #[test]
     fn the_compact_islands_rows_add_up() {
         assert_eq!(compact_extra(false, 0), 0.0, "nothing to show: no room taken");
         assert_eq!(compact_extra(true, 0), COMPACT_BELL_H + 4.0);
@@ -1306,7 +1803,7 @@ mod tests {
             stationary: (1..=6).map(stationary).collect(),
             ..Default::default()
         };
-        let base = config.menu.height;
+        let base = compact_base(config.menu.height);
         let height = base + compact_extra(true, 6);
         let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 48, height as i32).unwrap();
         let cr = cairo::Context::new(&surface).unwrap();
@@ -1320,6 +1817,58 @@ mod tests {
         assert!(workspace.y >= 0.0 && workspace.y + workspace.h <= base, "the workspace's box with the clock: {workspace:?}, base {base}");
         let boxes = layout.popups.iter().map(|(b, _)| b).chain(layout.widgets[1..].iter().map(|(b, _)| b));
         assert!(boxes.into_iter().all(|b| b.y >= base && b.y + b.h <= height + 0.5), "the rest under the clock, inside the island");
+    }
+
+    #[test]
+    fn a_long_title_rolls_after_a_rest() {
+        assert_eq!(roll_offset(5000, 100.0, 120.0), 0.0, "it fits: it stays");
+        assert_eq!(roll_offset(1000, 300.0, 120.0), 0.0, "resting at its start");
+        assert!((roll_offset(2500, 300.0, 120.0) - 30.0).abs() < 0.01, "then 30 px a second");
+        let lap_ms = ROLL_PAUSE_MS + ((300.0 + ROLL_GAP) / ROLL_SPEED * 1000.0).ceil() as u64;
+        assert_eq!(roll_offset(lap_ms + 200, 300.0, 120.0), 0.0, "round once: resting again");
+    }
+
+    #[test]
+    fn the_media_row_sits_between_the_toolbar_and_the_tray() {
+        let config = crate::config::Config::default();
+        let palette = Palette::builtin();
+        let colors = crate::theme::resolve(&palette, &config);
+        let media = |title: &str, can_previous: bool| MediaRowView {
+            title: title.into(),
+            artist: "Artist".into(),
+            art: None,
+            playing: true,
+            can_previous,
+            can_next: true,
+            can_control: true,
+            phase_ms: 0,
+        };
+        let content = |media| BarContent {
+            clock: Some("10:20".into()),
+            tools: vec![("apps".into(), ToolView { glyph: "A".into(), active: false, badge: None })],
+            tray: vec![TrayView { key: "t".into(), image: None, initial: Some('T'), attention: false }],
+            media: Some(media),
+            ..Default::default()
+        };
+        let (width, base) = (300.0, 64.0);
+        let fold = TOOLBAR_H + MEDIA_H + TRAY_H;
+        let draw_with = |content: &BarContent| {
+            let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, width as i32, (base + fold) as i32).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
+            let none = |_: &str| None;
+            let card = Card { width, height: base + fold, base, notifs: 0.0, popups: 0.0, clips: 0.0, fold, pinned: 0.0, images: &none };
+            draw(&cr, 1.0, &card, content, &config.ui, &colors, &palette)
+        };
+        let layout = draw_with(&content(media("Song", true)));
+        let targets: Vec<MediaTarget> = layout.media.iter().map(|(_, t)| *t).collect();
+        assert_eq!(targets, [MediaTarget::Previous, MediaTarget::PlayPause, MediaTarget::Next, MediaTarget::Open]);
+        let row = base + TOOLBAR_H;
+        assert!(layout.media.iter().all(|(b, _)| (b.y - row).abs() < 0.5 && (b.h - MEDIA_H).abs() < 0.5), "under the toolbar");
+        assert!(layout.tray.iter().all(|(b, _)| (b.y - (row + MEDIA_H)).abs() < 0.5), "the tray under it");
+        assert!(!layout.media_rolls, "a short title stays");
+        let layout = draw_with(&content(media(&"A very long song title that goes on ".repeat(3), false)));
+        assert!(layout.media_rolls, "a long one rolls");
+        assert!(!layout.media.iter().any(|(_, t)| *t == MediaTarget::Previous), "no box for what the player can't do");
     }
 
     #[test]

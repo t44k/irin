@@ -60,6 +60,7 @@ mod tests {
                 levels: &levels,
                 services: &services,
                 keep_awake: Default::default(),
+                awake_hold: None,
                 output: Some(OutputCx { workspace: label }),
                 widgets: &[],
                 tools: &[],
@@ -68,6 +69,8 @@ mod tests {
             monitors: &Default::default(),
             night: &Default::default(),
             plugins: &[],
+            kb_layout: &(0, Vec::new()),
+            input_devices: &[],
             };
             Workspace::new().widget("workspace", &cx).unwrap()
         };

@@ -9,6 +9,30 @@ use crate::config::action::Direction;
 
 pub type Rect = Rectangle<f64, Logical>;
 
+/// A split between tiles that can be dragged: which child it is at each level from the root
+/// (true: the first), whether its children sit side by side, and the area it divides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplitHandle {
+    pub path: Vec<bool>,
+    pub horizontal: bool,
+    pub rect: Rect,
+}
+
+impl SplitHandle {
+    /// Where the line between its children is now (an x for side by side, else a y), given the
+    /// gap between them.
+    pub fn line(&self, ratio: f64, gap: f64) -> f64 {
+        let (start, extent) = if self.horizontal { (self.rect.loc.x, self.rect.size.w) } else { (self.rect.loc.y, self.rect.size.h) };
+        start + ((extent - gap).max(0.0) * ratio).round() + gap / 2.0
+    }
+
+    /// The ratio that puts the line between its children at `line`.
+    pub fn ratio_for(&self, line: f64, gap: f64) -> f64 {
+        let (start, extent) = if self.horizontal { (self.rect.loc.x, self.rect.size.w) } else { (self.rect.loc.y, self.rect.size.h) };
+        ((line - start - gap / 2.0) / (extent - gap).max(1.0)).clamp(0.1, 0.9)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TileId(pub u64);
 
@@ -72,6 +96,31 @@ pub trait Tiling: std::fmt::Debug {
     /// Lays the tiles out as `cells` (a partition of `area` holding every tile) says. False
     /// when that can't be done (it isn't cut by straight lines all the way across).
     fn rebuild(&mut self, cells: &[(Cell, Rect)], area: Rect) -> bool;
+    /// The splits whose line is under `point`: within half of `grab` or of the gap (whichever is
+    /// wider) of the line between its children, so tiles without a gap between them can be
+    /// resized too. At most one each way (the innermost), two where lines cross.
+    fn splits_at(&self, _area: Rect, _gap: f64, _point: smithay::utils::Point<f64, Logical>, _grab: f64) -> Vec<SplitHandle> {
+        Vec::new()
+    }
+    /// The ratio of the split at `path`, and setting it (kept within 0.1–0.9).
+    fn ratio_at(&self, _path: &[bool]) -> Option<f64> {
+        None
+    }
+    fn set_ratio(&mut self, _path: &[bool], _ratio: f64) -> bool {
+        false
+    }
+    /// Moves the splits so each tile gets at least what `mins` says (its windows' minimum
+    /// sizes), where the space allows; where it doesn't, the space is shared by the minimums.
+    fn fit_minimums(&mut self, _area: Rect, _gap: f64, _mins: &dyn Fn(TileId) -> (f64, f64)) {}
+    /// Sets the split `tile` was made by so it gets `size` that way (its width beside the other
+    /// side, its height above or below it), kept within 0.1–0.9. False when it has no split.
+    fn fit_tile(&mut self, _tile: TileId, _size: (f64, f64), _area: Rect, _gap: f64) -> bool {
+        false
+    }
+    /// The tile on the other side of the split `tile` was made by, if that side is one tile.
+    fn sibling(&self, _tile: TileId) -> Option<TileId> {
+        None
+    }
 }
 
 pub fn new_tiling(name: &str) -> Box<dyn Tiling> {
@@ -147,6 +196,94 @@ impl Node {
                 a.arrange(ra, gap, out);
                 b.arrange(rb, gap, out);
             }
+        }
+    }
+
+    fn splits_at(&self, area: Rect, gap: f64, point: (f64, f64), grab: f64, path: &mut Vec<bool>, out: &mut Vec<SplitHandle>) {
+        let Node::Split { horizontal, ratio, a, b } = self else { return };
+        let (ra, rb) = split_rect(area, *horizontal, *ratio, gap);
+        let reach = gap.max(grab) / 2.0;
+        // Along the line (with some slack at its ends, where it meets a crossing line), and
+        // across it within reach. Splits beside an opened gap are moved by resizing instead.
+        let (along, across, line) = if *horizontal {
+            (point.1, point.0, (ra.loc.x + ra.size.w + rb.loc.x) / 2.0)
+        } else {
+            (point.0, point.1, (ra.loc.y + ra.size.h + rb.loc.y) / 2.0)
+        };
+        let (start, end) = if *horizontal { (area.loc.y, area.loc.y + area.size.h) } else { (area.loc.x, area.loc.x + area.size.w) };
+        let real = !matches!(**a, Node::Gap) && !matches!(**b, Node::Gap);
+        if real && along >= start - reach && along <= end + reach && (across - line).abs() <= reach {
+            out.retain(|h| h.horizontal != *horizontal);
+            out.push(SplitHandle { path: path.clone(), horizontal: *horizontal, rect: area });
+        }
+        path.push(true);
+        a.splits_at(ra, gap, point, grab, path, out);
+        path.pop();
+        path.push(false);
+        b.splits_at(rb, gap, point, grab, path, out);
+        path.pop();
+    }
+
+    /// The least a subtree can get each way: side by side the widths add up (with the gap),
+    /// stacked the heights do.
+    fn minimum(&self, gap: f64, mins: &dyn Fn(TileId) -> (f64, f64)) -> (f64, f64) {
+        match self {
+            Node::Leaf(id) => mins(*id),
+            Node::Gap => (0.0, 0.0),
+            Node::Split { horizontal, a, b, .. } => {
+                let (aw, ah) = a.minimum(gap, mins);
+                let (bw, bh) = b.minimum(gap, mins);
+                if *horizontal { (aw + bw + gap, ah.max(bh)) } else { (aw.max(bw), ah + bh + gap) }
+            }
+        }
+    }
+
+    fn fit_minimums(&mut self, area: Rect, gap: f64, mins: &dyn Fn(TileId) -> (f64, f64)) {
+        let Node::Split { horizontal, ratio, a, b } = self else { return };
+        let (need_a, need_b) = {
+            let (ma, mb) = (a.minimum(gap, mins), b.minimum(gap, mins));
+            if *horizontal { (ma.0, mb.0) } else { (ma.1, mb.1) }
+        };
+        let usable = (if *horizontal { area.size.w } else { area.size.h } - gap).max(1.0);
+        if need_a > 0.0 || need_b > 0.0 {
+            *ratio = if need_a + need_b <= usable {
+                let (lo, hi) = (need_a / usable, 1.0 - need_b / usable);
+                ratio.clamp(lo.min(hi), hi.max(lo))
+            } else {
+                need_a / (need_a + need_b)
+            };
+        }
+        let (ra, rb) = split_rect(area, *horizontal, *ratio, gap);
+        a.fit_minimums(ra, gap, mins);
+        b.fit_minimums(rb, gap, mins);
+    }
+
+    /// See `Tiling::fit_tile`.
+    fn fit_tile(&mut self, tile: TileId, size: (f64, f64), area: Rect, gap: f64) -> bool {
+        let Node::Split { horizontal, ratio, a, b } = self else { return false };
+        let (in_a, in_b) = (matches!(**a, Node::Leaf(t) if t == tile), matches!(**b, Node::Leaf(t) if t == tile));
+        if in_a || in_b {
+            let usable = (if *horizontal { area.size.w } else { area.size.h } - gap).max(1.0);
+            let share = (if *horizontal { size.0 } else { size.1 }) / usable;
+            *ratio = (if in_a { share } else { 1.0 - share }).clamp(0.1, 0.9);
+            return true;
+        }
+        let (ra, rb) = split_rect(area, *horizontal, *ratio, gap);
+        if a.contains(tile) {
+            a.fit_tile(tile, size, ra, gap)
+        } else {
+            b.fit_tile(tile, size, rb, gap)
+        }
+    }
+
+    /// See `Tiling::sibling`.
+    fn sibling(&self, tile: TileId) -> Option<TileId> {
+        let Node::Split { a, b, .. } = self else { return None };
+        match (a.as_ref(), b.as_ref()) {
+            (Node::Leaf(t), Node::Leaf(other)) | (Node::Leaf(other), Node::Leaf(t)) if *t == tile => Some(*other),
+            (Node::Leaf(t), _) | (_, Node::Leaf(t)) if *t == tile => None,
+            _ if a.contains(tile) => a.sibling(tile),
+            _ => b.sibling(tile),
         }
     }
 
@@ -312,6 +449,52 @@ impl Node {
 }
 
 impl Tiling for Dwindle {
+    fn splits_at(&self, area: Rect, gap: f64, point: smithay::utils::Point<f64, Logical>, grab: f64) -> Vec<SplitHandle> {
+        let mut out = Vec::new();
+        if let Some(root) = &self.root {
+            root.splits_at(area, gap, (point.x, point.y), grab, &mut Vec::new(), &mut out);
+        }
+        out
+    }
+
+    fn ratio_at(&self, path: &[bool]) -> Option<f64> {
+        let mut node = self.root.as_ref()?;
+        for &in_a in path {
+            let Node::Split { a, b, .. } = node else { return None };
+            node = if in_a { a } else { b };
+        }
+        match node {
+            Node::Split { ratio, .. } => Some(*ratio),
+            _ => None,
+        }
+    }
+
+    fn fit_minimums(&mut self, area: Rect, gap: f64, mins: &dyn Fn(TileId) -> (f64, f64)) {
+        if let Some(root) = self.root.as_mut() {
+            root.fit_minimums(area, gap, mins);
+        }
+    }
+
+    fn fit_tile(&mut self, tile: TileId, size: (f64, f64), area: Rect, gap: f64) -> bool {
+        self.root.as_mut().is_some_and(|root| root.fit_tile(tile, size, area, gap))
+    }
+
+    fn sibling(&self, tile: TileId) -> Option<TileId> {
+        self.root.as_ref().and_then(|root| root.sibling(tile))
+    }
+
+    fn set_ratio(&mut self, path: &[bool], ratio: f64) -> bool {
+        let Some(root) = self.root.as_mut() else { return false };
+        let (node, _) = root.at(path, Rectangle::default());
+        match node {
+            Node::Split { ratio: r, .. } => {
+                *r = ratio.clamp(0.1, 0.9);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn name(&self) -> &'static str {
         "dwindle"
     }
@@ -636,6 +819,36 @@ pub fn edge_tile<T: Copy>(rects: &[(T, Rect)], from_top: bool, near_x: Option<f6
 
 /// The tile (or window) in direction `dir` from `from`: the nearest one past that edge,
 /// preferring ones that overlap on the other axis.
+/// How far `to` lies from `from` going `dir`, by their centres: the distance that way plus twice
+/// the distance sideways; `None` unless its centre is that way within 60° (`cone`) — or just
+/// that way at all without it.
+pub fn toward_score(from: Rect, to: Rect, dir: Direction, cone: bool) -> Option<f64> {
+    let center = |r: Rect| (r.loc.x + r.size.w / 2.0, r.loc.y + r.size.h / 2.0);
+    let ((fx, fy), (tx, ty)) = (center(from), center(to));
+    let (ahead, aside) = match dir {
+        Direction::Left => (fx - tx, (ty - fy).abs()),
+        Direction::Right => (tx - fx, (ty - fy).abs()),
+        Direction::Up => (fy - ty, (tx - fx).abs()),
+        Direction::Down => (ty - fy, (tx - fx).abs()),
+    };
+    if ahead <= 0.5 || (cone && aside > ahead * 3f64.sqrt()) {
+        return None;
+    }
+    Some(ahead + 2.0 * aside)
+}
+
+/// The window that way of `from` with the best `toward_score` (within the cone): for windows
+/// that overlap, as floating ones do.
+pub fn toward<T: Copy + PartialEq>(rects: &[(T, Rect)], from: T, dir: Direction) -> Option<T> {
+    let (_, f) = rects.iter().find(|(id, _)| *id == from)?;
+    rects
+        .iter()
+        .filter(|(id, _)| *id != from)
+        .filter_map(|(id, r)| toward_score(*f, *r, dir, true).map(|s| (*id, s)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
 pub fn neighbor<T: Copy + PartialEq>(rects: &[(T, Rect)], from: T, dir: Direction) -> Option<T> {
     let (_, f) = rects.iter().find(|(id, _)| *id == from)?;
     let eps = 1.0;
@@ -689,6 +902,97 @@ mod tests {
 
     fn area() -> Rect {
         Rectangle::new((0.0, 0.0).into(), (1600.0, 1000.0).into())
+    }
+
+    /// Three tiles: one on the left, two stacked on the right.
+    fn three() -> Dwindle {
+        let mut d = Dwindle::default();
+        d.insert(TileId(1), None, area());
+        d.insert(TileId(2), Some(TileId(1)), area());
+        d.insert(TileId(3), Some(TileId(2)), area());
+        d
+    }
+
+    #[test]
+    fn splits_are_found_between_tiles_with_or_without_a_gap() {
+        let d = three();
+        for gap in [8.0, 0.0] {
+            let rects = d.arrange(area(), gap);
+            let (left, top) = (rect_of(&rects, TileId(1)), rect_of(&rects, TileId(2)));
+            let x = left.loc.x + left.size.w + gap / 2.0;
+            let at = |px: f64, py: f64| d.splits_at(area(), gap, (px, py).into(), 10.0);
+            let between = at(x, 300.0);
+            assert_eq!(between.len(), 1, "gap {gap}: the line between left and right");
+            assert!(between[0].horizontal && between[0].path.is_empty(), "the root split");
+            assert_eq!(at(x - 3.0, 300.0).len(), 1, "gap {gap}: just inside the left tile's edge");
+            assert_eq!(at(x + 3.0, 300.0).len(), 1, "gap {gap}: just inside the right tile's edge");
+            assert!(at(x - 20.0, 300.0).is_empty(), "gap {gap}: well inside a window");
+            let y = top.loc.y + top.size.h + gap / 2.0;
+            let stacked = at(1200.0, y);
+            assert_eq!(stacked.len(), 1);
+            assert!(!stacked[0].horizontal && stacked[0].path == [false], "the right side's split");
+            assert_eq!(at(x, y).len(), 2, "gap {gap}: where the lines meet, both");
+        }
+    }
+
+    #[test]
+    fn floating_windows_are_found_that_way() {
+        let r = |x: f64, y: f64, w: f64, h: f64| Rectangle::new((x, y).into(), (w, h).into());
+        let rects = [(1, r(0.0, 0.0, 800.0, 1000.0)), (2, r(900.0, 100.0, 300.0, 200.0)), (3, r(900.0, 800.0, 300.0, 200.0)), (4, r(100.0, 900.0, 100.0, 100.0))];
+        assert_eq!(toward(&rects, 1, Direction::Right), Some(2), "the nearer one that way, by its centre");
+        assert_eq!(toward(&rects, 2, Direction::Down), Some(3));
+        assert_eq!(toward(&rects, 3, Direction::Left), Some(4), "the small one at the bottom left, not the tile");
+        assert_eq!(toward(&rects, 2, Direction::Up), None, "nothing above");
+    }
+
+    #[test]
+    fn minimum_sizes_are_kept_where_they_fit() {
+        let mut d = Dwindle::default();
+        d.insert(TileId(1), None, area());
+        d.insert(TileId(2), Some(TileId(1)), area());
+        // The first won't get narrower than 1000 of 1600.
+        let mins = |t: TileId| if t == TileId(1) { (1000.0, 300.0) } else { (0.0, 0.0) };
+        d.fit_minimums(area(), 8.0, &mins);
+        let rects = d.arrange(area(), 8.0);
+        assert!(rect_of(&rects, TileId(1)).size.w >= 999.0, "{rects:?}");
+        // Both wanting more than there is: shared by what they want.
+        let both = |_: TileId| (1000.0, 300.0);
+        d.fit_minimums(area(), 8.0, &both);
+        let rects = d.arrange(area(), 8.0);
+        assert!((rect_of(&rects, TileId(1)).size.w - rect_of(&rects, TileId(2)).size.w).abs() <= 1.0);
+        // Nothing asked for: the split stays where it is.
+        d.set_ratio(&[], 0.3);
+        d.fit_minimums(area(), 8.0, &|_| (0.0, 0.0));
+        assert_eq!(d.ratio_at(&[]), Some(0.3));
+    }
+
+    #[test]
+    fn a_tile_fits_its_optimal_size() {
+        let mut d = Dwindle::default();
+        d.insert(TileId(1), None, area());
+        d.insert(TileId(2), Some(TileId(1)), area());
+        assert_eq!(d.sibling(TileId(2)), Some(TileId(1)));
+        assert!(d.fit_tile(TileId(2), (400.0, 900.0), area(), 8.0));
+        let rects = d.arrange(area(), 8.0);
+        assert!((rect_of(&rects, TileId(2)).size.w - 400.0).abs() <= 1.0, "{rects:?}");
+        assert!(d.fit_tile(TileId(1), (1200.0, 900.0), area(), 8.0));
+        assert!((rect_of(&d.arrange(area(), 8.0), TileId(1)).size.w - 1200.0).abs() <= 1.0);
+        let mut alone = Dwindle::default();
+        alone.insert(TileId(1), None, area());
+        assert!(!alone.fit_tile(TileId(1), (400.0, 400.0), area(), 8.0), "nothing to split");
+    }
+
+    #[test]
+    fn a_dragged_line_sets_its_ratio() {
+        let mut d = three();
+        let handle = d.splits_at(area(), 8.0, (800.0, 300.0).into(), 10.0).remove(0);
+        let ratio = handle.ratio_for(1200.0, 8.0);
+        assert!(d.set_ratio(&handle.path, ratio));
+        assert!((handle.line(d.ratio_at(&handle.path).unwrap(), 8.0) - 1200.0).abs() <= 1.0, "the line is where it was dragged");
+        let rects = d.arrange(area(), 8.0);
+        let left = rect_of(&rects, TileId(1));
+        assert!((left.size.w - 1196.0).abs() <= 1.0, "the left tile grew: {left:?}");
+        assert_eq!(handle.ratio_for(5000.0, 8.0), 0.9, "kept within bounds");
     }
 
     fn rect_of(rects: &[(TileId, Rect)], id: TileId) -> Rect {

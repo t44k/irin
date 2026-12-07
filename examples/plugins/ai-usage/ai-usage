@@ -702,7 +702,9 @@ class Usage:
         level = max((a[0] for a in alerts), default=0)
         view = None
         if level:
-            view = {"glyph": SPARKLES, "color": alert["critical_color"] if level == 2 else alert["warn_color"]}
+            # The worst one shows under the clock while the pointer rests on the icon.
+            hint = alerts[0][1] + (f" (and {len(alerts) - 1} more)" if len(alerts) > 1 else "")
+            view = {"glyph": SPARKLES, "color": alert["critical_color"] if level == 2 else alert["warn_color"], "hint": hint}
         self.send_changed("widget", {"type": "widget", "id": "alert", "view": view})
         if self.page_open:
             self.send_changed("page", {"type": "page", "node": self.page(alerts, alert)})

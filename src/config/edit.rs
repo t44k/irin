@@ -19,6 +19,8 @@ pub enum EditValue {
     Float(f64),
     Bool(bool),
     List(Vec<String>),
+    /// An array of values of any kind (`[900, "65%"]`).
+    Items(Vec<EditValue>),
 }
 
 /// One change: a dotted key path (`["menu", "top"]`) set to a value, or removed; or a key of one
@@ -33,6 +35,16 @@ pub enum ConfigEdit {
     /// The `[[array]]` entries whose `select.0` key is `select.1` taken out (the array too, once
     /// empty).
     RemoveIn { array: Vec<String>, select: (String, String) },
+    /// In the `[[array]]` entries whose `select.0` key is `select.1`, `key` taken out.
+    UnsetIn { array: Vec<String>, select: (String, String), key: String },
+    /// In the first `[[array]]` entry whose keys in `select` are all as given (`None`: the key
+    /// isn't there), `key` set to the value; a new entry with those keys is appended where none
+    /// is. A window rule is told apart by exactly its `app_id` and `title`.
+    SetWhere { array: Vec<String>, select: Vec<(String, Option<String>)>, key: String, value: EditValue },
+    /// In that entry, `key` taken out.
+    UnsetWhere { array: Vec<String>, select: Vec<(String, Option<String>)>, key: String },
+    /// That entry taken out (the array too, once empty).
+    RemoveWhere { array: Vec<String>, select: Vec<(String, Option<String>)> },
 }
 
 impl ConfigEdit {
@@ -46,6 +58,30 @@ impl ConfigEdit {
 
     pub fn remove_in(array: &[&str], select: (&str, &str)) -> ConfigEdit {
         ConfigEdit::RemoveIn { array: array.iter().map(|s| s.to_string()).collect(), select: (select.0.to_string(), select.1.to_string()) }
+    }
+
+    fn select_of(select: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+        select.iter().map(|(k, v)| (k.to_string(), v.map(str::to_string))).collect()
+    }
+
+    pub fn set_where(array: &[&str], select: &[(&str, Option<&str>)], key: &str, value: EditValue) -> ConfigEdit {
+        ConfigEdit::SetWhere { array: array.iter().map(|s| s.to_string()).collect(), select: Self::select_of(select), key: key.to_string(), value }
+    }
+
+    pub fn unset_where(array: &[&str], select: &[(&str, Option<&str>)], key: &str) -> ConfigEdit {
+        ConfigEdit::UnsetWhere { array: array.iter().map(|s| s.to_string()).collect(), select: Self::select_of(select), key: key.to_string() }
+    }
+
+    pub fn remove_where(array: &[&str], select: &[(&str, Option<&str>)]) -> ConfigEdit {
+        ConfigEdit::RemoveWhere { array: array.iter().map(|s| s.to_string()).collect(), select: Self::select_of(select) }
+    }
+
+    pub fn unset_in(array: &[&str], select: (&str, &str), key: &str) -> ConfigEdit {
+        ConfigEdit::UnsetIn {
+            array: array.iter().map(|s| s.to_string()).collect(),
+            select: (select.0.to_string(), select.1.to_string()),
+            key: key.to_string(),
+        }
     }
 
     pub fn set_in(array: &[&str], select: (&str, &str), key: &str, value: EditValue) -> ConfigEdit {
@@ -68,6 +104,13 @@ fn to_value(value: &EditValue) -> Value {
             let mut array = Array::new();
             for item in items {
                 array.push(item.as_str());
+            }
+            Value::Array(array)
+        }
+        EditValue::Items(items) => {
+            let mut array = Array::new();
+            for item in items {
+                array.push(to_value(item));
             }
             Value::Array(array)
         }
@@ -119,9 +162,66 @@ pub fn apply(text: &str, edits: &[ConfigEdit]) -> anyhow::Result<String> {
                     table.remove(name);
                 }
             }
+            ConfigEdit::SetWhere { array, select, key, value } => {
+                let (name, tables) = array.split_last().context("empty key path")?;
+                let table = table_at(doc.as_table_mut(), tables)?;
+                let item = table.entry(name).or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+                let Item::ArrayOfTables(entries) = item else {
+                    bail!("`{name}` is not written as [[{name}]] tables");
+                };
+                let found = entries.iter().position(|t| selected(t, select));
+                let index = match found {
+                    Some(index) => index,
+                    None => {
+                        let mut entry = Table::new();
+                        for (field, wanted) in select {
+                            if let Some(wanted) = wanted {
+                                entry.insert(field, Item::Value(Value::from(wanted.as_str())));
+                            }
+                        }
+                        entries.push(entry);
+                        entries.len() - 1
+                    }
+                };
+                set_value(entries.get_mut(index).context("array entry")?, key, value);
+            }
+            ConfigEdit::UnsetWhere { array, select, key } => {
+                let (name, tables) = array.split_last().context("empty key path")?;
+                let Some(table) = existing_table(doc.as_table_mut(), tables) else { continue };
+                let Some(Item::ArrayOfTables(entries)) = table.get_mut(name) else { continue };
+                if let Some(entry) = entries.iter_mut().find(|t| selected(t, select)) {
+                    entry.remove(key);
+                }
+            }
+            ConfigEdit::RemoveWhere { array, select } => {
+                let (name, tables) = array.split_last().context("empty key path")?;
+                let Some(table) = existing_table(doc.as_table_mut(), tables) else { continue };
+                let Some(Item::ArrayOfTables(entries)) = table.get_mut(name) else { continue };
+                let found = entries.iter().position(|t| selected(t, select));
+                if let Some(index) = found {
+                    entries.remove(index);
+                }
+                if entries.is_empty() {
+                    table.remove(name);
+                }
+            }
+            ConfigEdit::UnsetIn { array, select, key } => {
+                let (name, tables) = array.split_last().context("empty key path")?;
+                let Some(table) = existing_table(doc.as_table_mut(), tables) else { continue };
+                let Some(Item::ArrayOfTables(entries)) = table.get_mut(name) else { continue };
+                let (field, wanted) = select;
+                for entry in entries.iter_mut().filter(|t| t.get(field).and_then(|v| v.as_str()) == Some(wanted.as_str())) {
+                    entry.remove(key);
+                }
+            }
         }
     }
     Ok(doc.to_string())
+}
+
+/// Whether an array entry has exactly the keys `select` asks for (`None`: without that key).
+fn selected(table: &Table, select: &[(String, Option<String>)]) -> bool {
+    select.iter().all(|(field, wanted)| table.get(field).and_then(|v| v.as_str()) == wanted.as_deref())
 }
 
 /// Sets `key` in `table`, keeping an existing value's comments and spacing.
@@ -256,6 +356,31 @@ mod tests {
     use super::*;
 
     const TEXT: &str = "# my config\n\n[menu]\n# the lanes\ntop = [\"workspace\"]   # keep this\nheight = 64\n\n[lock]\nidle_timeout = 300\n";
+
+    #[test]
+    fn a_rule_is_edited_by_its_exact_selector() {
+        let text = "# rules\n[[window_rule]]\napp_id = \"^foo$\"\nworkspace = \"special\"   # mine\n\n[[window_rule]]\napp_id = \"^foo$\"\ntitle = \"Settings\"\n\n[[window_rule]]\ntitle = \"^Bar$\"\n";
+        let rules = ["window_rule"];
+        let both = [("app_id", Some("^foo$")), ("title", Some("Settings"))];
+        let out = apply(text, &[ConfigEdit::set_where(&rules, &both, "floating", EditValue::Bool(true))]).unwrap();
+        assert!(out.contains("title = \"Settings\"\nfloating = true"), "the second rule, not the first with the same app id: {out}");
+        let only_app = [("app_id", Some("^foo$")), ("title", None)];
+        let out = apply(&out, &[ConfigEdit::set_where(&rules, &only_app, "size", EditValue::List(vec!["900".into(), "600".into()]))]).unwrap();
+        assert!(out.contains("workspace = \"special\"   # mine\nsize"), "the first one, comments kept: {out}");
+        let title_only = [("app_id", None), ("title", Some("^Bar$"))];
+        let out = apply(&out, &[ConfigEdit::unset_where(&rules, &only_app, "size"), ConfigEdit::remove_where(&rules, &title_only)]).unwrap();
+        assert!(!out.contains("^Bar$") && !out.contains("size"), "{out}");
+        let new = [("app_id", Some("^new$")), ("title", None)];
+        let out = apply(&out, &[ConfigEdit::set_where(&rules, &new, "floating", EditValue::Bool(true))]).unwrap();
+        assert!(out.ends_with("[[window_rule]]\napp_id = \"^new$\"\nfloating = true\n"), "appended: {out}");
+    }
+
+    #[test]
+    fn keys_in_array_entries_are_removed() {
+        let text = "[[input.device]]\nname = \"Mouse A\"\nnatural_scroll = true  # mine\noutput = \"eDP-1\"\n\n[[input.device]]\nname = \"B\"\nnatural_scroll = true\n";
+        let out = apply(text, &[ConfigEdit::unset_in(&["input", "device"], ("name", "Mouse A"), "natural_scroll")]).unwrap();
+        assert_eq!(out, "[[input.device]]\nname = \"Mouse A\"\noutput = \"eDP-1\"\n\n[[input.device]]\nname = \"B\"\nnatural_scroll = true\n");
+    }
 
     #[test]
     fn array_entries_are_removed() {

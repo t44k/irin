@@ -10,7 +10,8 @@
 A small Wayland compositor built on [smithay](https://github.com/Smithay/smithay), centred on
 **boards**. Windows live on boards: the current board is tiled on the **canvas** (dwindle,
 with tab groups), and every board has a live, cover-flow tilted preview in the **board rail**
-on the left, which always ends with an empty board. oppas draws its own shell: the **menu
+on the left (or the right: `[layout.rail] side`, per monitor `[[output]] rail_side`), which
+always ends with an empty board. oppas draws its own shell: the **menu
 island** above the rail, whose widgets come from plugins (oppmenu), with a toolbar folding out
 under it on hover and notification pop-ups, and the **hub** (session
 buttons, power, Wi-Fi, Bluetooth, media, weather, notifications, settings); **opplaunch** (the
@@ -23,24 +24,26 @@ still work through the usual protocols.
 | Area | State |
 |---|---|
 | Expanding a tile over its neighbours (Mod+Alt+Shift+arrows): its cover grows a window at a time while held (cutting off what a window reaching past it has there, halfway into one it would cover whole), or where it can't, shrinks toward that side and the windows behind take the space; the opposite arrow steps back, letting go re-tiles in one go (shrink one way and grow another to turn tiles around); any layout cut by straight lines all the way across | done, unit-tested, verified headless |
-| Boards on the canvas: dwindle tiling, tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it, the pointer going into it) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute with the workspace under it, as far from the screen's edge as from the windows, shown full over the canvas while hovered) or hidden (shown while the pointer touches the left screen edge), per output (`rail`, Mod+M) | done, unit-tested, verified visually (headless) |
+| Boards on the canvas: dwindle tiling (a window alone on the canvas goes out to the screen's edges without a border, keeping its margin on the rail's side: `[layout] smart_gaps`), tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it; the pointer stays where it was clicked) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute with the workspace under it, as far from the screen's edge as from the windows, shown full over the canvas while hovered) or hidden (shown while the pointer touches the screen's edge on its side), per output (`rail`, Mod+M), on the left or the right (`[layout.rail] side`, per output `rail_side`, or the Settings page) | done, unit-tested, verified visually (headless) |
 | Alt+Tab: every window in a row over the blurred screen, by when each was last used on purpose (a click, a touch or a key typed into it, not focus that only passed by), the focused one on the left and the one before picked (older ones on to the right); Tab with Alt held goes on, letting go switches (workspace, board and tab), Escape stays; titles, icons and workspaces under live pictures, also of windows out of sight; hover, click and touch pick. Mod+Tab: every workspace as a column of its boards (pinned ones leading each), the boards up in the middle row; Up/Down slide the picked column, Left/Right/Tab pick another, letting go brings the board up. While open, no app has the keyboard | done, unit-tested, verified headless (`key`, `pointer` and `touch` test actions, a client's keyboard events traced) |
 | The menu island (oppmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator (resting the pointer on it, or tapping it, lists the workspaces with windows on them and the one shown, with their apps' icons; a click goes to one, a special one coming up over the workspace shown); the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week; a refresh button, and a failed fetch, as just after waking up, tried again after 30 s, then less often), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
-| The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) with the tray icons in a row under it (StatusNotifierItem: oppas is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by oppas and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
+| The menu island's toolbar (folds out on hover: apps, screenshot, Wi-Fi, Bluetooth, keep-awake, notifications, settings, session) then what's playing while a player is active (the album cover, the title and artist rolling when they don't fit, previous, play/pause and next; the title opens the Media page), with the tray icons in a row under it (StatusNotifierItem: oppas is the watcher unless another runs; left click activates, middle is the secondary action, right opens the app's menu, drawn by oppas and usable with the keys; the tooltip shows on hover) and steady widget widths | done, verified headless |
 | Notifications: a server (org.freedesktop.Notifications, queued behind any other; ids that survive its restarts, the right close reasons, no signal for unknown ids), pop-ups under the menu island (a card per app, "+N more from Slack" opening the stack, progress bars, the origin), four ways to show them chosen per app with the gear on a notification or by rules on app and content (mute, temporary, normal under the bell, stationary until dismissed), opening an app reads its waiting ones, the page grouped by app with a history kept on disk without a limit (`notification-history.jsonl`, a "Keep history" switch, paging, "Clear history"), the bell and the stationary ones' icons under the clock of an icons-only island (they fold into it after their moment), do not disturb (holding stationary ones until it ends), sounds, answers typed in place (inline-reply) | done, verified headless over a private bus with notify-send and gdbus |
 | Bluetooth pairing with a PIN, passkey or confirmation (our own BlueZ agent, the default one while oppas's session is in front, so devices that start pairing ask here too); Wi-Fi scanning | done; pairing to be confirmed on hardware |
 | Fingerprint unlock on the lock screen (fprintd) | done, verified against a stand-in fprintd; to be confirmed on hardware |
-| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/oppas/clipboard.json`), the latest under the menu island for a minute after a copy (the rail moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; oppas holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
+| Clipboard manager: every copy kept with the app it came from and the apps it was pasted into (saved in `~/.local/state/oppas/clipboard.json`), the latest under the menu island for 5 s after a copy (`[clipboard] show_seconds`; the rail moves out of its way), Mod+B to pick an older one with the keys (with a formatted peek at it; the list floats over the rail), a Clipboard page; HTML, XML and JSON show as what they are (a page's title or text, markup indented, JSON pretty-printed) and what looks like a password, a token or a key shows as dots; oppas holds the clipboard so copies outlive their apps; password-manager copies left alone | done, verified headless with wl-copy/wl-paste, Alacritty and a GTK app |
 | Mod+C/X/V copy, cut and paste in any app: Ctrl+Shift+C/V in terminals (recognised by their .desktop files), Ctrl+C/X/V elsewhere | done, verified headless (Alacritty, zenity) |
 | Blur behind translucent windows and bars that ask for it (ext-background-effect-v1 and KDE's org_kde_kwin_blur, e.g. kitty's `background_blur`): a smithay framebuffer effect behind the window copies what's under it on the GPU (a halving blit) and blurs it with the same dual-Kawase passes, only when what's behind changed (a terminal redrawing itself costs nothing; a recompute is under 1 ms for a 2340×1773 window); rounded like the window, in screenshots and screencasts too; `[decoration] window_blur` | done, verified headless with kitty |
 | Blur behind special workspaces (dual Kawase on the GPU: the scene at a quarter of the width, the passes in one submission; about 1 ms a changed frame at 2880×1800, nothing when nothing changed; `OPPAS_BLUR_TIMING=<frames>` measures it) | done |
 | External plugins: programs speaking JSON lines that add widgets, toolbar buttons, a hub page, a home tile and notifications (buttons in colours of their own, progress bars, updates in place for timers, answers typed in place, every event back to the plugin); installed as folders in `~/.local/share/oppas/plugins`, found but off until switched on in Settings → Plugins, which shows each one's state and why one isn't running ([docs/plugins.md](docs/plugins.md); writing one: [docs/plugin-development.md](docs/plugin-development.md)) | done, unit-tested, verified headless with the examples (fans, demo, desk with a fake helper, ai-usage) |
 | Theme: a Material You palette from the wallpaper (or the GTK/KDE accent, or a seed), for borders, the menu island, the launcher, tab bars and the lock screen | done |
-| Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), the lid (panel off, lock), lock before sleep | done; to be confirmed on hardware |
+| Power: idle lock/screen-off/sleep, keep-awake levels (with a battery level to sleep at anyway, `[idle] battery_sleep`), media and calls keeping the screen on (video) or the machine up (audio, calls; apps' D-Bus requests, idle inhibitors, PipeWire), the lid (panel off, lock), lock before sleep | done, holds verified headless; to be confirmed on hardware |
 | opplaunch, wallpaper, built-in lock screen | done; lock screen PAM check to be confirmed on hardware |
 | Workspaces, the scratchboard and other special workspaces (with their own `autostart` apps, whose windows open there out of sight, and a `label` of your choosing in the workspace indicator, "~" for a console), floating windows, fullscreen, maximize | done |
 | Protocols for shells: layer-shell, ext-workspace, wlr-foreign-toplevel, session lock, idle, clipboard, gamma (night light), output management, screenshots (ext-image-copy-capture) | done, checked against noctalia 5.4 |
 | Rounded corners and borders, animations (window moves, rail↔canvas morphs, boards moving along the rail, workspace and scratchboard slides) | done |
+| Windows by mouse: a dragged window (Mod+drag) or line between tiles follows the pointer exactly, without easing; the line between two tiles resizes both (with or without a gap: `[layout] resize_grab`), with a resize cursor, both lines where they cross; floating windows resize from just outside their edges and corners; Mod+right-drag resizes a floating window from its nearest corner or a tile by the lines beside it. Floating windows: Mod+arrows reach them (by their centres), Mod+Alt+T / Mod+Alt+Shift+T make one more or less see-through while it isn't focused (focused, it's opaque). Window rules get `opacity`, and `size` is the optimal size a window gets whenever it floats (Mod+T, dragged out) and its tile's width or height when it tiles (or when a window opens beside it); `[layout] respect_min_size` keeps tiles at least as big as their apps can get. Mod+I: the window settings view over the canvas, its rule on the left (app id and title regexes, always float, optimal size or "use the current size", opacity, pinned), every window the rule picks live on the right, saved straight into config.toml | done, unit-tested, verified headless (drags, gaps with and without, edges, opacity, focus, the view and the config it writes); the feel with a real mouse to be confirmed |
+| Input: the hub's Input page for the keyboard (several layouts, added by searching xkb's list, switched with Mod+Shift+Space and shown in the menu island; Caps Lock as the Compose key for accents; key repeat delay and speed; Num Lock at the start; the backlight's level through UPower, off after a while idle and back with the next key), the mouse and the touchpad (speed, acceleration, scroll speed and natural scrolling each for up-down and sideways, left-handed, middle click, tapping, palm rejection, how to right-click, off while a mouse is plugged in) and the devices plugged in, where one with settings of its own can go back to the general ones; changes reach libinput at once. Fans (hwmon) on the System page, with a `fans` widget | done, unit-tested, verified headless (the page, layouts, the config it writes, the backlight read from UPower); libinput changes, per-axis scrolling and the backlight keys to be confirmed on hardware |
 | Night light: warmer colours through each monitor's gamma table, by hand, from sunset to sunrise (worked out from the weather's place or `[night]` latitude and longitude), between two times or always, fading in and out; a warmth slider previewed live; per monitor; an app that sets colours itself (noctalia) goes first and night light comes back after it; the hub's Monitors page, a toolbar button and a home tile | done, unit-tested (sun times, schedules), verified headless (where there's no gamma table); the colours to be confirmed on hardware |
 | Touchscreens: fingers go to apps as touch (wl_touch, several at once), on the monitor the touchscreen is on (`[[input.device]] output`, else the built-in panel) and turned with it; on oppas's own things (rail, menu island, toolbar, hub, launcher, tab bars) and app popup menus a finger acts as the mouse, and dragging scrolls the hub and the launcher; three-finger swipes; touch can be turned off per monitor; the pointer hides while touch is used; a touch that wakes the screens is swallowed | done, verified headless with `touch` actions and a GTK app; to be confirmed on a touchscreen |
 | Sharing screens and single windows (WebRTC in browsers, OBS) through xdg-desktop-portal-wlr: oppas's own picker (`oppas share-pick`, every screen and window as a live picture over the blurred screen, the last choice picked again when a browser asks twice); frames only when something changed, with their damage, in GPU buffers (dmabuf) without the compositor waiting on the GPU; a shared window keeps streaming out of sight, with the cursor over it, renegotiated when it's resized, held while the screen is locked; sandboxed (Flatpak) apps see none of the capture or window-list protocols and go through the portal | done, verified headless end to end (a private PipeWire, the portal and Chromium's getDisplayMedia: a screen and a hidden window, at 60 fps in dmabuf) |
@@ -140,7 +143,8 @@ Actions:
   `lock`, `volume <up|down> [step]`, `volume set <percent>`, `volume mute`, `mic-mute`,
   `brightness <up|down|set> …`, `player <play-pause|play|pause|next|previous|stop>`,
   `weather <refresh|place <name>>`, `plugin <id> <args…>`, `notifications <dnd [on|off|toggle]|
-  clear|dismiss [id]|invoke <id> [action]|take-over>`, `clipboard <paste|copy|remove> [n]`
+  clear|dismiss [id]|invoke <id> [action]|pick [toggle|close|up|down|left|right|select|dismiss]|
+  take-over>` (`pick`: the waiting notifications under the menu island), `clipboard <paste|copy|remove> [n]`
   (the n-th newest copy), `clipboard clear`, `clipboard pick [toggle|close|up|down|select|paste|remove]`
   (the history under the menu island, with the keyboard).
 - **Power:** `session <lock|logout|suspend|reboot|poweroff>`, `keep-awake
@@ -166,7 +170,7 @@ Actions:
   `toggle-scratchboard [name]`, `move-to-scratchboard [name]` (other special workspaces by name), `focus-output <dir|next|name>`,
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`, `keys [toggle|open|close]` (the keys sheet).
 
-The default binds: Mod+/ every bind in words (sorted: select, move, resize, …), Mod+Space launcher, Mod+Shift+L lock, Mod+N the notifications, Mod+Shift+X the hub
+The default binds: Mod+/ every bind in words (sorted: select, move, resize, …), Mod+Space launcher, Mod+Shift+L lock, Mod+N the waiting notifications under the island, Mod+Shift+N the notifications page, Mod+Shift+X the hub
 (Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Shift+1–9 move
 the window there, Mod+Shift+S to the scratchboard and Mod+Shift+~ to the console, staying where
 you are; Mod+Ctrl+Shift+1–9 move it and follow), Mod+Alt+1–9 bring up a board
@@ -187,7 +191,7 @@ and control the playing media player.
 The menu island's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
 right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme
 (`[theme]`), the idle times (`[idle]`) and plugins (`[plugins.<id>]`) are in the default config
-with comments; the hub's Settings, Power and Monitors pages change them and write them back
+with comments; the hub's Settings, Power, Monitors and Input pages change them and write them back
 into `config.toml`, comments and all (a backup is kept as `config.toml.bak-oppas`).
 
 Night light (`[night]`) warms the white point through the monitors' gamma tables (so screenshots
@@ -210,6 +214,19 @@ Keep-awake has four levels: **off**; **monitors** (screens stay on: no lock, scr
 sleep); **machine** (the screen may lock and turn off, the machine doesn't sleep); **lid**
 (keeps running with the lid closed). It starts at `[idle] keep_awake` (off) on every start.
 
+Media and calls keep the session awake by themselves. A video playing or a video call keeps the
+screen on (no lock, screen-off or sleep); audio playing or a call without video keeps only the
+machine up (the screen locks and goes off as usual). oppas serves the D-Bus requests browsers and
+Electron apps make for this (`org.freedesktop.ScreenSaver`, `org.freedesktop.PowerManagement`:
+Chromium's "Playing video", "Playing audio", "WebRTC has active PeerConnections") and honours
+Wayland idle inhibitors; when a stage comes due it also asks PipeWire about apps that don't ask
+(the camera in use, an app recording the microphone, one playing sound). A call is a video call
+while the camera is on or the calling app's window shows moving video. The keep-awake slot in
+the menu island then shows a note, a phone, a screen or a camera (hover it for who); once it ends,
+the idle times count from then. None of this holds the lid: closing it sleeps as usual. Unlocking
+(a fingerprint too) counts as being back, so screen-off and sleep start over. `oppas msg idle`
+shows what holds.
+
 `pin` shows a window on every board, and it goes along when its output shows another workspace.
 A tiled window gets a band along the canvas edge it's nearest to, as wide as it is and at most
 half the canvas (more if the app needs it); it keeps its own height (or width) in it where it
@@ -221,10 +238,23 @@ onto that edge. Maximized windows stop at the band; fullscreen ones cover it. A 
 floats where it is, above every board. `pin` again, `toggle-floating`, or moving the window to a
 board or workspace puts it back onto the current board.
 
-`board toggle-pin` (Mod+Shift+P) pins a whole board: it leads every workspace's rail, upright,
-with the other boards fitting (and tilting) below it. It lives in one workspace at a time;
-bringing it up from another workspace's rail brings it, and its windows, over there. A pinned
-board that empties is unpinned. Pinned windows and the windows of pinned boards have borders of
+`board toggle-pin` (Mod+Shift+P) pins a whole board: it shows at the bottom of the menu island
+(in a compact or hidden rail, while it peeks out), belonging to every workspace. It lives in one
+workspace at a time; bringing it up from another workspace (a click, the board keys, `focus-or-board`,
+a three-finger swipe or the overview) brings it, and its windows, over there, and unpinning
+leaves it in the workspace it's in. A pinned board that empties is unpinned.
+
+The rail never goes under the menu island: it keeps clear of the menubar, the pinned boards, the
+toolbar and tray folding out while the pointer is on the island, and one item under it (the first
+notification pop-up, or the latest copy), following the island as it grows and shrinks. Lists
+opened with the keys (Mod+B, Mod+N) and further pop-ups float over the rail instead, the pinned
+boards moving down with the island. The island is outlined, with what's behind it blurred
+(`[decoration] window_blur`).
+
+Mod+N opens the waiting notifications under the island like the clipboard list: Up/Down choose
+one, Left/Right what to do with it (open it, one of its buttons, reply, dismiss), Enter does it.
+A reply is typed right there (Enter sends it, Escape goes back); Backspace dismisses, Escape or a
+click elsewhere closes. Mod+Shift+N opens the hub's notifications page. Pinned windows and the windows of pinned boards have borders of
 their own (`[decoration] pinned_active_border` / `pinned_inactive_border`, the theme's tertiary
 colours by default).
 

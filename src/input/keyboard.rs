@@ -8,7 +8,7 @@ use smithay::wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat
 
 use super::KeyRepeat;
 use crate::config::Action;
-use crate::config::action::{ClipAction, PickCmd, Shortcut};
+use crate::config::action::{ClipAction, NotifyAction, NotifyPickCmd, PickCmd, Shortcut};
 use crate::config::keys::Mods;
 use crate::oppmenu::panel::{MenuCmd, PanelKey};
 use crate::state::{Oppas, State};
@@ -42,7 +42,12 @@ impl State {
             state.oppas.filter_key(keycode, key_state, mods, &handle)
         });
         // Holding the `place` binds' modifiers shows where the next window opens.
-        let mods = crate::config::keys::Mods::from_state(&keyboard.modifier_state());
+        let modifiers = keyboard.modifier_state();
+        let mods = crate::config::keys::Mods::from_state(&modifiers);
+        // xkb's own options (`grp:…`) can switch the layout too: the island follows.
+        if modifiers.serialized.layout_effective as usize != self.oppas.kb_layout.0 {
+            self.oppas.refresh_kb_layout();
+        }
         let allowed = !self.oppas.is_locked() && !self.oppas.shortcuts_inhibited();
         self.oppas.placing_mods(mods, allowed);
         // Letting go of the modifiers that opened Alt+Tab's or Super+Tab's overlay goes to what
@@ -94,6 +99,7 @@ impl State {
         if let Err(err) = keyboard.set_xkb_config(self, config) {
             tracing::warn!("failed to restore keymap: {err:?}");
         }
+        self.apply_numlock();
     }
 
     fn start_key_repeat(&mut self, keycode: Keycode, action: Action) {
@@ -253,6 +259,7 @@ impl Oppas {
                 Some(OverlayKind::Switcher { .. }) => OverlayKeys::Switcher,
                 Some(OverlayKind::Share { .. }) => OverlayKeys::Share,
                 Some(OverlayKind::Keys { .. }) => OverlayKeys::Keys,
+                Some(OverlayKind::Quit { .. }) => OverlayKeys::Quit,
                 _ => OverlayKeys::Overview,
             };
             return FilterResult::Intercept(overlay_key(sym, mods.shift, kind).map(|(action, repeat)| KeyAction::Bind { action, repeat }));
@@ -270,6 +277,7 @@ impl Oppas {
             && (self.launcher.output.is_some()
                 || self.tray_menu_open()
                 || self.clipboard.picker.is_some()
+                || self.notify_popups.pick.is_some()
                 || self.oppmenu.panel.is_open());
         // Screenshot and media keys (Print, the XF86 ones) reach their binds past those, so a
         // shot can show them.
@@ -316,6 +324,43 @@ impl Oppas {
             return FilterResult::Intercept(cmd.map(|cmd| KeyAction::Bind {
                 action: Action::Clipboard(ClipAction::Pick(cmd)),
                 repeat: matches!(cmd, PickCmd::Up | PickCmd::Down),
+            }));
+        }
+
+        // So does the notification list (Mod+N): ↑↓ a notification, ←→ what to do with it, Enter
+        // does it. A reply being written takes the typing, straight in (never an action, which
+        // would be logged).
+        if self.notify_popups.pick.is_some() && !self.is_locked() && !mods.logo && !grab {
+            self.suppressed_keys.insert(keycode);
+            let sym = handle.modified_sym();
+            let replying = self.notify_popups.pick.as_ref().is_some_and(|p| p.reply.is_some());
+            if replying {
+                match sym {
+                    Keysym::Return | Keysym::KP_Enter => self.notify_pick_send(),
+                    Keysym::BackSpace => self.notify_pick_backspace(),
+                    Keysym::Escape => self.notify_pick_cmd(NotifyPickCmd::Close),
+                    _ if !(mods.ctrl || mods.alt) => {
+                        if let Some(ch) = sym.key_char().filter(|c| !c.is_control()) {
+                            self.notify_pick_type(&ch.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+                return FilterResult::Intercept(None);
+            }
+            let cmd = match sym {
+                Keysym::Up | Keysym::KP_Up => Some(NotifyPickCmd::Up),
+                Keysym::Down | Keysym::KP_Down => Some(NotifyPickCmd::Down),
+                Keysym::Left | Keysym::KP_Left => Some(NotifyPickCmd::Left),
+                Keysym::Right | Keysym::KP_Right => Some(NotifyPickCmd::Right),
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => Some(NotifyPickCmd::Select),
+                Keysym::BackSpace | Keysym::Delete => Some(NotifyPickCmd::Dismiss),
+                Keysym::Escape => Some(NotifyPickCmd::Close),
+                _ => None,
+            };
+            return FilterResult::Intercept(cmd.map(|cmd| KeyAction::Bind {
+                action: Action::Notifications(NotifyAction::Pick(cmd)),
+                repeat: matches!(cmd, NotifyPickCmd::Up | NotifyPickCmd::Down | NotifyPickCmd::Left | NotifyPickCmd::Right),
             }));
         }
 
@@ -401,10 +446,20 @@ enum OverlayKeys {
     Overview,
     Share,
     Keys,
+    Quit,
 }
 
 fn overlay_key(sym: Keysym, shift: bool, kind: OverlayKeys) -> Option<(Action, bool)> {
     use crate::config::action::{KeysCmd, OverviewCmd as O, ShareCmd as P, SwitcherCmd as S};
+    // "Quit oppas?": yes or no.
+    if kind == OverlayKeys::Quit {
+        use crate::config::action::QuitCmd;
+        return match sym {
+            Keysym::y | Keysym::Y | Keysym::Return | Keysym::KP_Enter => Some((Action::Quit(QuitCmd::Now), false)),
+            Keysym::n | Keysym::N | Keysym::Escape => Some((Action::Quit(QuitCmd::Cancel), false)),
+            _ => None,
+        };
+    }
     if kind == OverlayKeys::Keys {
         return matches!(sym, Keysym::Escape | Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::q | Keysym::slash)
             .then_some((Action::Keys(KeysCmd::Close), false));

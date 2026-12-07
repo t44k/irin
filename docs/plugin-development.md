@@ -258,6 +258,7 @@ A widget is declared in `hello` and drawn from the last `widget` message:
 | `bar` | The bar's [colour](#colours) (the accent by default). |
 | `boxed` | Drawn in a rounded box (as the workspace number is). |
 | `reserve` | The widest text you expect (`"100%"`, `"8.8k"`): its width is kept, so the widgets beside it don't move as the text changes. Numbers keep the widest width they've had anyway. |
+| `hint` | What shows under the clock while the pointer rests on the widget (`"Claude: 92% of the 5-hour window"`), up to 200 characters. |
 
 All fields are optional; `"view": null` hides the widget. The user places widgets in Settings
 or in the `[menu]` lanes of `config.toml`, by the name `<plugin>:<widget>`:

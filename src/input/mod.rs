@@ -3,8 +3,9 @@
 mod actions;
 pub mod grabs;
 mod keyboard;
-mod pointer;
+pub mod pointer;
 pub mod touch;
+pub mod xkb;
 
 use smithay::backend::input::{
     Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent,
@@ -23,6 +24,50 @@ pub use pointer::{HitOwner, PointerHit};
 
 use crate::config::action::Direction;
 use crate::state::State;
+
+/// What an input device is, as the Input page lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceKind {
+    Keyboard,
+    Mouse,
+    Touchpad,
+}
+
+/// A keyboard, mouse or touchpad plugged in.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InputDevice {
+    pub id: String,
+    pub name: String,
+    pub kind: DeviceKind,
+}
+
+/// What a device with these capabilities is: a pointer that also does gestures is a touchpad
+/// (libinput gives only those gestures), one that doesn't a mouse; else a keyboard, if it is one.
+pub fn device_kind(keyboard: bool, pointer: bool, gesture: bool) -> Option<DeviceKind> {
+    match (pointer, gesture, keyboard) {
+        (true, true, _) => Some(DeviceKind::Touchpad),
+        (true, false, _) => Some(DeviceKind::Mouse),
+        (false, _, true) => Some(DeviceKind::Keyboard),
+        _ => None,
+    }
+}
+
+impl State {
+    /// Keyboards, mice and touchpads coming and going, for the Input page.
+    fn input_device_changed<B: InputBackend>(&mut self, device: &B::Device, added: bool) {
+        use smithay::backend::input::{Device, DeviceCapability as C};
+        let id = device.id();
+        self.oppas.input_devices.retain(|d| d.id != id);
+        if added {
+            let kind = device_kind(device.has_capability(C::Keyboard), device.has_capability(C::Pointer), device.has_capability(C::Gesture));
+            if let Some(kind) = kind {
+                self.oppas.input_devices.push(InputDevice { id, name: device.name(), kind });
+            }
+        }
+        self.oppas.refresh_panel();
+    }
+}
 
 pub struct KeyRepeat {
     pub keycode: Keycode,
@@ -64,8 +109,9 @@ impl State {
         );
         let screens_were_off = !self.oppas.monitors_active;
         if is_activity {
-            self.oppas.idle_notifier_state.notify_activity(&self.oppas.seat);
-            self.oppas.last_activity = std::time::Instant::now();
+            self.oppas.note_activity();
+            // Someone at the keyboard (not an app saying so): its backlight comes back.
+            self.oppas.kbd_backlight_wake();
             self.wake_monitors();
         }
 
@@ -129,8 +175,14 @@ impl State {
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time()),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::TouchCancel { .. } => self.touch_cancel(),
-            InputEvent::DeviceAdded { device } => self.touch_device_changed::<B>(&device, true),
-            InputEvent::DeviceRemoved { device } => self.touch_device_changed::<B>(&device, false),
+            InputEvent::DeviceAdded { device } => {
+                self.input_device_changed::<B>(&device, true);
+                self.touch_device_changed::<B>(&device, true);
+            }
+            InputEvent::DeviceRemoved { device } => {
+                self.input_device_changed::<B>(&device, false);
+                self.touch_device_changed::<B>(&device, false);
+            }
             InputEvent::SwitchToggle { event } => {
                 use smithay::backend::input::{Switch, SwitchState, SwitchToggleEvent};
                 if event.switch() == Some(Switch::Lid) {

@@ -207,6 +207,29 @@ pub struct Oppas {
     /// The idle timer, re-armed when its inputs change (see `rearm_idle_timer`).
     pub idle_timer: Option<smithay::reexports::calloop::RegistrationToken>,
     pub keep_awake: crate::power::KeepAwake,
+    /// Media and calls keeping the session awake.
+    pub awake: crate::power::awake::AwakeState,
+    /// The input settings changed: libinput's devices get them on the next loop.
+    pub input_changed: bool,
+    /// A window or a gap between tiles being dragged by hand, on this workspace.
+    pub dragging: Option<crate::input::grabs::Dragging>,
+    /// A workspace to arrange once the events of this pass are in (a drag's many motions
+    /// make one arrange, one configure).
+    pub drag_arrange: Option<WorkspaceId>,
+    /// The cursor oppas shows itself, over the client's (resizing, moving).
+    pub cursor_override: Option<smithay::input::pointer::CursorIcon>,
+    /// A window whose opacity just changed, shown at it for a moment though it's focused.
+    pub opacity_preview: Option<(WindowId, std::time::Instant)>,
+    /// The cursor where the pointer rests (a floating window's edge, the line between tiles).
+    pub hover_cursor: Option<smithay::input::pointer::CursorIcon>,
+    /// The keyboard's layouts (xkb names) and which one is in use.
+    pub kb_layout: (usize, Vec<String>),
+    /// Keyboards, mice and touchpads plugged in, for the Input page.
+    pub input_devices: Vec<crate::input::InputDevice>,
+    /// The keyboard backlight's level before it went off for being idle.
+    pub kbd_dimmed: Option<i32>,
+    /// Its last level other than off (where its key turns it back on to).
+    pub kbd_last_on: i32,
     /// A swipe moving the workspaces or the boards under the fingers.
     pub swipe: Option<crate::wm::swipe::Swipe>,
     /// The screens held still for a screenshot, and how many times they were.
@@ -310,6 +333,12 @@ impl State {
     /// Runs after every event-loop dispatch: housekeeping, then at most one redraw per output.
     pub fn refresh_and_flush(&mut self) {
         self.oppas.refresh();
+        if std::mem::take(&mut self.oppas.input_changed) {
+            self.backend.input_changed(&self.oppas.config);
+        }
+        if let Some(ws) = self.oppas.drag_arrange.take() {
+            self.oppas.arrange_workspace(ws);
+        }
         self.output_management_poll();
         self.apply_pending_focus();
         self.apply_pending_warp();
@@ -352,6 +381,8 @@ impl State {
         let mut result = RenderResult::Skipped;
         if lit && self.backend.is_active() {
             self.oppas.animations.advance(target);
+            // The island's size this frame: the rail follows it, its pinned boards go with it.
+            self.oppas.follow_island(output);
             result = self.backend.render(&mut self.oppas, output, target);
         }
 
@@ -494,6 +525,11 @@ impl Oppas {
             seat.add_keyboard(XkbConfig::default(), kb.repeat_delay, kb.repeat_rate)
                 .expect("default keymap");
         }
+        // Num Lock as configured, and the layouts for the island, once the loop runs.
+        loop_handle.insert_idle(|state| {
+            state.apply_numlock();
+            state.oppas.refresh_kb_layout();
+        });
 
         let cursor = CursorManager::new(&config.general.cursor_theme, config.general.cursor_size);
         let config_keep_awake = config.idle.keep_awake;
@@ -604,6 +640,17 @@ impl Oppas {
             last_activity: std::time::Instant::now(),
             idle_timer: None,
             keep_awake: config_keep_awake,
+            awake: Default::default(),
+            input_changed: false,
+            dragging: None,
+            drag_arrange: None,
+            cursor_override: None,
+            hover_cursor: None,
+            opacity_preview: None,
+            kb_layout: (0, Vec::new()),
+            input_devices: Vec::new(),
+            kbd_dimmed: None,
+            kbd_last_on: 0,
             swipe: None,
             freeze: None,
             freeze_generation: 0,
@@ -683,9 +730,13 @@ impl Oppas {
         let before = self.idle_inhibitors.len();
         self.idle_inhibitors.retain(|s| s.is_alive());
         if self.idle_inhibitors.len() != before {
+            self.refresh_awake();
             self.rearm_idle_timer();
         }
-        let inhibited = !self.idle_inhibitors.is_empty() || self.keep_awake.holds_display();
+        // Idle-notify clients (other lockers) hold off while the screen is kept on.
+        let inhibited = !self.idle_inhibitors.is_empty()
+            || self.keep_awake.holds_display()
+            || self.awake.hold.as_ref().is_some_and(|h| h.kind.holds_display());
         self.idle_notifier_state.set_is_inhibited(inhibited);
         self.sync_locked_hint();
         if let CursorImageStatus::Surface(surface) = &self.cursor_status
@@ -1053,10 +1104,24 @@ impl Oppas {
         if notify.app != before.app || notify.rule != before.rule {
             self.reapply_modes();
         }
+        // Mice and touchpads get changed settings once the loop gets to it (the backend has them).
+        if self.config.input != old.input {
+            self.input_changed = true;
+        }
         let kb = &self.config.input.keyboard;
-        if kb != &old.input.keyboard
+        let was = &old.input.keyboard;
+        // Only a different keymap is made again (it starts over on the first layout).
+        let keymap_changed = (&kb.rules, &kb.model, &kb.layout, &kb.variant, &kb.options)
+            != (&was.rules, &was.model, &was.layout, &was.variant, &was.options);
+        if (kb.repeat_rate, kb.repeat_delay) != (was.repeat_rate, was.repeat_delay)
             && let Some(keyboard) = self.seat.get_keyboard()
         {
+            keyboard.change_repeat_info(kb.repeat_rate, kb.repeat_delay);
+        }
+        if kb.numlock && !was.numlock {
+            self.loop_handle.insert_idle(|state| state.apply_numlock());
+        }
+        if keymap_changed && self.seat.get_keyboard().is_some() {
             let xkb = XkbConfig {
                 rules: &kb.rules,
                 model: &kb.model,
@@ -1064,7 +1129,6 @@ impl Oppas {
                 variant: &kb.variant,
                 options: (!kb.options.is_empty()).then(|| kb.options.clone()),
             };
-            let (delay, rate) = (kb.repeat_delay, kb.repeat_rate);
             // `set_xkb_config` needs `&mut State`; defer it to an idle callback.
             let xkb_owned = (
                 xkb.rules.to_string(),
@@ -1073,7 +1137,6 @@ impl Oppas {
                 xkb.variant.to_string(),
                 xkb.options.clone(),
             );
-            keyboard.change_repeat_info(rate, delay);
             self.loop_handle.insert_idle(move |state| {
                 let Some(keyboard) = state.oppas.seat.get_keyboard() else { return };
                 let config = XkbConfig {
@@ -1083,9 +1146,16 @@ impl Oppas {
                     variant: &xkb_owned.3,
                     options: xkb_owned.4.clone(),
                 };
+                let (active, layouts) = state.oppas.kb_layout.clone();
                 if let Err(err) = keyboard.set_xkb_config(state, config) {
                     warn!("bad keyboard config: {err:?}");
                 }
+                state.apply_numlock();
+                // The same layouts (an option changed, say): the one in use stays in use.
+                if active > 0 && crate::input::xkb::configured_layouts(&xkb_owned.2) == layouts {
+                    state.keyboard_layout(crate::config::action::LayoutCmd::Index(active as u32));
+                }
+                state.oppas.refresh_kb_layout();
             });
         }
         if self.config.general.cursor_theme != old.general.cursor_theme

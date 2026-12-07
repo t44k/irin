@@ -248,12 +248,21 @@ pub struct PlayerState {
     pub can_control: bool,
 }
 
+/// The keyboard's backlight: its level, 0 (off) to `max`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KbdBacklightState {
+    pub level: i32,
+    pub max: i32,
+}
+
 /// Everything known about the services; `None` while a service hasn't reported (or is down).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServicesState {
     pub notifications: NotifyState,
     pub battery: Option<BatteryState>,
+    /// The keyboard's backlight, when UPower has one.
+    pub kbd_backlight: Option<KbdBacklightState>,
     pub profiles: Option<ProfilesState>,
     pub logind: Option<LogindState>,
     pub wifi: Option<WifiState>,
