@@ -250,7 +250,7 @@ sound_theme = "freedesktop"
 # [plugins.mine]                   # or a program run straight from here
 # exec = "~/bin/my-plugin"
 
-# The built-in lock screen (Mod+Shift+L, `irin msg lock`). Lockers that use
+# The built-in lock screen (Mod+L, `irin msg lock`). Lockers that use
 # ext-session-lock keep working.
 [lock]
 pam_service = "login"
@@ -339,10 +339,17 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 
 # Mod+/ shows every bind below, sorted and said in words (the ones that work). A bind can say
 # what it does in its own words there: "Mod+E" = { action = "spawn thunderbird", desc = "Mail" }.
+#
+# The binds follow a few rules:
+#   Mod + a key    goes there, opens or toggles it (Mod+arrows: focus)
+#   ... + Shift    moves the focused window along (with PgUp/PgDn: the board itself)
+#   ... + Ctrl     changes a size
+#   ... + Alt      changes how windows are laid out (where the next one opens, tab groups)
+# and Shift goes the other way in Alt+Tab, Mod+Tab and the see-through pair (Mod+Alt+T).
 [binds]
 "Mod+Return" = "spawn alacritty"
 "Mod+Space" = "launcher"
-"Mod+Shift+L" = "lock"
+"Mod+L" = "lock"
 "Mod+slash" = "keys"
 "Mod+Shift+Space" = "keyboard-layout next"
 # The hub: its home page (session buttons), settings and the notifications page (the arrows walk
@@ -362,7 +369,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # The menu island and rail: full, compact (icons, hour over minute, the workspace), hidden, and
 # round again; hovering a compact rail or a hidden one's screen edge shows it full for a moment.
 "Mod+M" = "rail cycle"
-"Mod+Shift+M" = "maximize"
+"Mod+Ctrl+F" = "maximize"
 "Mod+T" = "toggle-floating"
 # A floating window more or less see-through while it isn't focused (it shows the change for a
 # moment); Mod+I: the focused window's settings (its rule, saved here).
@@ -384,46 +391,34 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 
 # Screenshots (grim, slurp): `screenshot [screen|region|all] [edit]` saves the focused screen
 # (or a region, or every screen) and copies it; with `edit` the picture goes to
-# `[screenshot] editor` instead. Print and the XF86 keys work over the launcher and the hub too.
-"Print" = "screenshot"
-"Shift+Print" = "screenshot region edit"
+# `[screenshot] editor` instead. Print picks an area, saved and copied; Mod+Print picks one for
+# the editor; Shift+Print takes the whole screen. Laptops' snip key (Fn+F10 on many) does as
+# Print. They work over the launcher and the hub too.
+"Print" = "screenshot region"
+"Mod+Print" = "screenshot region edit"
+"Shift+Print" = "screenshot"
+"XF86SelectiveScreenshot" = "screenshot region"
+"Mod+XF86SelectiveScreenshot" = "screenshot region edit"
 
-# The board rail: walk it (the tiles of a board, then on to the board above or below), jump
-# back to the last board, reorder it, start a new board.
+# The board rail: walk it (Mod+Up/Down: the tiles of a board, then on to the board above or
+# below; Mod+PgUp/PgDn: straight to the next board), jump back to the last board, reorder it
+# (Mod+Shift+PgUp/PgDn). Mod+= opens a blank board right after this one, Mod+Shift+= takes the
+# window there.
 "Mod+Up" = "focus-or-board up"
 "Mod+Down" = "focus-or-board down"
-"Mod+Shift+J" = "board toggle-last"
-"Mod+Page_Up" = "board-move up"
-"Mod+Page_Down" = "board-move down"
-# The workspace shown, one place back or on among the others (it swaps numbers with that one).
-"Mod+Ctrl+Page_Up" = "workspace-move prev"
-"Mod+Ctrl+Page_Down" = "workspace-move next"
-"Mod+equal" = "move-to-board new"
-# Boards by position on Mod+Alt; Mod+Alt+Shift moves the window there (and follows).
-"Mod+Alt+1" = "board select 1"
-"Mod+Alt+2" = "board select 2"
-"Mod+Alt+3" = "board select 3"
-"Mod+Alt+4" = "board select 4"
-"Mod+Alt+5" = "board select 5"
-"Mod+Alt+6" = "board select 6"
-"Mod+Alt+7" = "board select 7"
-"Mod+Alt+8" = "board select 8"
-"Mod+Alt+9" = "board select 9"
-"Mod+Alt+Shift+1" = "move-to-board 1"
-"Mod+Alt+Shift+2" = "move-to-board 2"
-"Mod+Alt+Shift+3" = "move-to-board 3"
-"Mod+Alt+Shift+4" = "move-to-board 4"
-"Mod+Alt+Shift+5" = "move-to-board 5"
-"Mod+Alt+Shift+6" = "move-to-board 6"
-"Mod+Alt+Shift+7" = "move-to-board 7"
-"Mod+Alt+Shift+8" = "move-to-board 8"
-"Mod+Alt+Shift+9" = "move-to-board 9"
+"Mod+Page_Up" = "board prev"
+"Mod+Page_Down" = "board next"
+"Mod+BackSpace" = "board toggle-last"
+"Mod+Shift+Page_Up" = "board-move up"
+"Mod+Shift+Page_Down" = "board-move down"
+"Mod+equal" = "board new"
+"Mod+Shift+equal" = "move-to-board new"
 
 # Tiles of the current board. Past the last tile, focus moves on to the next output.
 "Mod+Left" = "focus left"
 "Mod+Right" = "focus right"
 # Mod+Shift+Up/Down swap tiles, and past the board's edge take the window to the board above
-# or below; Mod+= takes it to a new board right after this one.
+# or below; Mod+Shift+= takes it to a new board right after this one.
 "Mod+Shift+Left" = "move left"
 "Mod+Shift+Right" = "move right"
 "Mod+Shift+Up" = "move-or-board up"
@@ -443,27 +438,27 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # The launcher with the spot still marked: what it opens goes there.
 "Mod+Alt+Space" = "launcher"
 
-# Grow the focused tile over its neighbours: hold Mod+Alt+Shift (its cover shows), and each
+# Grow the focused tile over its neighbours: hold Mod+Ctrl+Shift (its cover shows), and each
 # arrow pushes that edge over the next window: a window reaching past the tile's side loses
 # that part, one that would be covered whole gives up half. Where it can't grow that way, it
 # shrinks toward it and the windows behind take the space (Up then Right turns two side by
 # side into one over the other). The same arrow again goes on, the opposite one steps back;
 # letting go applies it, Escape drops it.
-"Mod+Alt+Shift+Left" = "expand left"
-"Mod+Alt+Shift+Right" = "expand right"
-"Mod+Alt+Shift+Up" = "expand up"
-"Mod+Alt+Shift+Down" = "expand down"
+"Mod+Ctrl+Shift+Left" = "expand left"
+"Mod+Ctrl+Shift+Right" = "expand right"
+"Mod+Ctrl+Shift+Up" = "expand up"
+"Mod+Ctrl+Shift+Down" = "expand down"
 
-# Tab groups: group or ungroup, pop a tab out, switch tabs. Mod+Ctrl+Shift+arrows join the
-# neighbour's group that way, or (in a group) leave it to that side.
+# Tab groups: Mod+G makes the window a group (new windows join it), or takes it out of the
+# group it's in (`group dissolve` breaks a whole group up); Mod+[ and Mod+] switch tabs.
+# Mod+Alt+Shift+arrows join the neighbour's group that way, or (in a group) leave it to that side.
 "Mod+G" = "group toggle"
-"Mod+Ctrl+G" = "group pop"
 "Mod+bracketright" = "group next"
 "Mod+bracketleft" = "group prev"
-"Mod+Ctrl+Shift+Left" = "group left"
-"Mod+Ctrl+Shift+Right" = "group right"
-"Mod+Ctrl+Shift+Up" = "group up"
-"Mod+Ctrl+Shift+Down" = "group down"
+"Mod+Alt+Shift+Left" = "group left"
+"Mod+Alt+Shift+Right" = "group right"
+"Mod+Alt+Shift+Up" = "group up"
+"Mod+Alt+Shift+Down" = "group down"
 
 # Alt+Tab: every window, the one used last (clicked, touched or typed into) on the left and
 # the one before it picked; Tab with Alt held goes right to older ones (Shift+Tab back, or the
@@ -483,7 +478,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Shift+grave" = "move-to-special qconsole"
 
 # Workspaces by number on Mod; Shift moves the window there (you stay; Shift+S and Shift+~ move
-# it to the scratchboard and the console), Ctrl+Shift moves it there and follows.
+# it to the scratchboard and the console). Mod+Ctrl+Tab goes back to the last workspace.
 "Mod+1" = "workspace 1"
 "Mod+2" = "workspace 2"
 "Mod+3" = "workspace 3"
@@ -502,15 +497,6 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 "Mod+Shift+7" = "move-to-workspace 7 silent"
 "Mod+Shift+8" = "move-to-workspace 8 silent"
 "Mod+Shift+9" = "move-to-workspace 9 silent"
-"Mod+Ctrl+Shift+1" = "move-to-workspace 1"
-"Mod+Ctrl+Shift+2" = "move-to-workspace 2"
-"Mod+Ctrl+Shift+3" = "move-to-workspace 3"
-"Mod+Ctrl+Shift+4" = "move-to-workspace 4"
-"Mod+Ctrl+Shift+5" = "move-to-workspace 5"
-"Mod+Ctrl+Shift+6" = "move-to-workspace 6"
-"Mod+Ctrl+Shift+7" = "move-to-workspace 7"
-"Mod+Ctrl+Shift+8" = "move-to-workspace 8"
-"Mod+Ctrl+Shift+9" = "move-to-workspace 9"
 "Mod+Ctrl+Tab" = "workspace back"
 
 # Media keys work on the lock screen too; the value shows in the menu island.

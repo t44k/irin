@@ -83,7 +83,7 @@ impl CompositorHandler for State {
             if let Some(output) = self
                 .irin
                 .output_for_root(&root)
-                .or_else(|| self.irin.playing_window_output(&root))
+                .or_else(|| self.irin.media_window_output(&root))
                 .or_else(|| self.irin.captured_window_output(&root))
                 .or_else(|| self.irin.window_for_surface(&root).and_then(|id| self.irin.overlay_output_for(id)))
             {

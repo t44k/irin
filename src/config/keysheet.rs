@@ -156,6 +156,7 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
         Action::Stage(StageCmd::CycleNext) => one(Select, 31, "Show the next board".into()),
         Action::Stage(StageCmd::CyclePrev) => one(Select, 31, "Show the previous board".into()),
         Action::Stage(StageCmd::ToggleLast) => one(Select, 32, "Back to the last board".into()),
+        Action::Stage(StageCmd::New) => one(Select, 33, "A new board after this one".into()),
         Action::Workspace(WorkspaceTarget::Index(n)) => {
             series(Select, 40, format!("Go to workspace {n}"), "workspace", "Go to workspace {n}", Step::Number(*n))
         }
@@ -274,7 +275,8 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
         Action::Place(PlaceCmd::Show) => one(Arrange, 32, "Show where the next window opens".into()),
         Action::ToggleSplit => one(Arrange, 40, "Turn the split around".into()),
         Action::Layout(name) => one(Arrange, 41, format!("The {name} layout")),
-        Action::Group(GroupCmd::Toggle) => one(Arrange, 50, "Group the tile, or ungroup it".into()),
+        Action::Group(GroupCmd::Toggle) => one(Arrange, 50, "Group the window, or take it out of its group".into()),
+        Action::Group(GroupCmd::Dissolve) => one(Arrange, 52, "Break the group up".into()),
         Action::Group(GroupCmd::Pop(_)) => one(Arrange, 51, "Take the window out of its group".into()),
         Action::Stage(StageCmd::Pin(None)) => one(Arrange, 60, "Pin the board to every workspace, or unpin it".into()),
         Action::Stage(StageCmd::Pin(Some(pin))) => {

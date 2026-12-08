@@ -187,6 +187,8 @@ fn draw_card_label(
 
 /// What the keys sheet says under its title.
 const KEYS_HINT: &str = "From your config  ·  Esc or a click closes  ·  pressing a bind runs it";
+/// The rules the default binds follow, for a newcomer to guess the rest by.
+const KEYS_RULES: &str = "With the arrows and more: + Shift moves the window  ·  + Ctrl sizes  ·  + Alt arranges";
 
 /// Sizes in the keys sheet at a scale `s` (smaller when it doesn't fit).
 struct SheetMetrics {
@@ -310,7 +312,8 @@ fn draw_key_sheet(
 ) {
     let title = layout_on(cr, &fonts.scaled(1.45, true), "Keys", None, false);
     let hint = layout_on(cr, &fonts.body, KEYS_HINT, Some(w - 2.0 * MARGIN), false);
-    let title_h = layout_size(&title).1 + 4.0 + layout_size(&hint).1;
+    let rules = layout_on(cr, &fonts.body, KEYS_RULES, Some(w - 2.0 * MARGIN), false);
+    let title_h = layout_size(&title).1 + 4.0 + layout_size(&hint).1 + 2.0 + layout_size(&rules).1;
     let avail_w = (w - 2.0 * MARGIN).max(100.0);
     let avail_h = (h - 2.0 * MARGIN - title_h - 24.0).max(100.0);
 
@@ -361,10 +364,14 @@ fn draw_key_sheet(
     cr.move_to((w - tw) / 2.0, top);
     set_color(cr, colors.fg);
     pangocairo::functions::show_layout(cr, &title);
-    let (hw, _) = layout_size(&hint);
-    cr.move_to((w - hw) / 2.0, top + layout_size(&title).1 + 4.0);
+    let (hw, hh) = layout_size(&hint);
+    let hint_top = top + layout_size(&title).1 + 4.0;
+    cr.move_to((w - hw) / 2.0, hint_top);
     set_color(cr, colors.dim);
     pangocairo::functions::show_layout(cr, &hint);
+    let (rw, _) = layout_size(&rules);
+    cr.move_to((w - rw) / 2.0, hint_top + hh + 2.0);
+    pangocairo::functions::show_layout(cr, &rules);
     let grid_top = top + title_h + 24.0;
     for (section, &(col, y, height)) in sections.iter().zip(&fit.places) {
         let x = left + col as f64 * (fit.col_w + fit.gap);

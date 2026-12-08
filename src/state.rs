@@ -878,9 +878,9 @@ impl Irin {
         let thumbnail_interval =
             Duration::from_secs_f64(1.0 / f64::from(self.config.layout.stage.thumbnail_fps.max(1)));
         let thumb_send = |surface: &WlSurface, states: &SurfaceData| throttle(output, sequence, surface, states, &released);
-        // Windows of an app playing media get one every refresh wherever they are (in the strip,
-        // a hidden tab, another workspace), so their video keeps going.
-        let playing = self.playing_pids();
+        // Windows of an app playing media or in a call get one every refresh wherever they are
+        // (in the strip, a hidden tab, another workspace), so their video keeps going.
+        let playing = self.media_pids();
         // Windows a capture waits for a frame of get one every refresh too, wherever they are.
         let captured = self.capture_pending_windows();
 
@@ -918,8 +918,8 @@ impl Irin {
                     mapped.window.send_frame(output, now, None, should_send);
                 }
             }
-            // Workspaces of this output that aren't shown: only windows playing media, and ones a
-            // capture waits for.
+            // Workspaces of this output that aren't shown: only windows playing media or in a
+            // call, and ones a capture waits for.
             let hidden: Vec<WindowId> = self
                 .windows
                 .iter()

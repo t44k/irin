@@ -421,12 +421,16 @@ impl IdleNotifierHandler for State {
 
 impl IdleInhibitHandler for State {
     fn inhibit(&mut self, surface: WlSurface) {
+        let media = self.irin.media_pids();
         self.irin.idle_inhibitors.insert(surface);
+        self.irin.media_maybe_changed(media);
         self.irin.rearm_idle_timer();
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
+        let media = self.irin.media_pids();
         self.irin.idle_inhibitors.remove(&surface);
+        self.irin.media_maybe_changed(media);
         self.irin.rearm_idle_timer();
     }
 }
@@ -510,12 +514,12 @@ impl crate::state::Irin {
         }
     }
 
-    /// The output of a hidden window whose app plays media: it gets frame callbacks there all the
-    /// same, and its commits must keep that output's frame clock going.
-    pub fn playing_window_output(&self, root: &WlSurface) -> Option<Output> {
+    /// The output of a hidden window whose app plays media or is in a call: it gets frame
+    /// callbacks there all the same, and its commits must keep that output's frame clock going.
+    pub fn media_window_output(&self, root: &WlSurface) -> Option<Output> {
         let mapped = self.window(self.window_for_surface(root)?)?;
         let pid = mapped.pid?;
-        if !self.playing_pids().contains(&pid) {
+        if !self.media_pids().contains(&pid) {
             return None;
         }
         self.workspace_output(mapped.workspace)

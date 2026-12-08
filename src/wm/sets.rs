@@ -61,6 +61,17 @@ impl Irin {
                     self.select_rail_entry(ws, to);
                 }
             }
+            // A blank board right after this one (already on an empty one: that's it). Left
+            // empty, it goes again once another board comes up.
+            StageCmd::New => {
+                let Some(strip) = self.workspace_mut(ws).map(|w| &mut w.strip) else { return };
+                if strip.current().is_empty() {
+                    return;
+                }
+                let index = strip.insert_board(strip.current + 1);
+                strip.select(index);
+                self.after_set_change(ws);
+            }
         }
     }
 
@@ -412,6 +423,7 @@ impl Irin {
         let set = workspace.set_mut();
         let changed = match cmd {
             GroupCmd::Toggle => set.toggle_group(stage),
+            GroupCmd::Dissolve => set.dissolve_group(stage),
             GroupCmd::Pop(side) => set.pop_from_group(stage, side),
             GroupCmd::Side(dir) => set.group_side(dir, stage, gap),
             GroupCmd::Next => set.cycle_tab(true).is_some(),

@@ -27,7 +27,7 @@ still work through the usual protocols.
 
 | Area | State |
 |---|---|
-| Expanding a tile over its neighbours (Mod+Alt+Shift+arrows): its cover grows a window at a time while held (cutting off what a window reaching past it has there, halfway into one it would cover whole), or where it can't, shrinks toward that side and the windows behind take the space; the opposite arrow steps back, letting go re-tiles in one go (shrink one way and grow another to turn tiles around); any layout cut by straight lines all the way across | done, unit-tested, verified headless |
+| Expanding a tile over its neighbours (Mod+Ctrl+Shift+arrows): its cover grows a window at a time while held (cutting off what a window reaching past it has there, halfway into one it would cover whole), or where it can't, shrinks toward that side and the windows behind take the space; the opposite arrow steps back, letting go re-tiles in one go (shrink one way and grow another to turn tiles around); any layout cut by straight lines all the way across | done, unit-tested, verified headless |
 | Boards on the canvas: dwindle tiling (a window alone on the canvas goes out to the screen's edges without a border, keeping its margin on the rail's side: `[layout] smart_gaps`), tab groups with tab bars, the board rail of composed board previews with an empty board (squeezed into a thin bar with a "+" first when the rail runs out of room), click to bring up a board (with the window last focused on it; the pointer stays where it was clicked) or, on the board that's up, a window; each board remembers the windows it focused, so closing or moving one away gives the focus back to the one before; the menu island and rail full, compact (an icon per board, the clock as hour over minute with the workspace under it, as far from the screen's edge as from the windows, shown full over the canvas while hovered) or hidden (shown while the pointer touches the screen's edge on its side), per output (`rail`, Mod+M), on the left or the right (`[layout.rail] side`, per output `rail_side`, or the Settings page) | done, unit-tested, verified visually (headless) |
 | Alt+Tab: every window in a row over the blurred screen, by when each was last used on purpose (a click, a touch or a key typed into it, not focus that only passed by), the focused one on the left and the one before picked (older ones on to the right); Tab with Alt held goes on, letting go switches (workspace, board and tab), Escape stays; titles, icons and workspaces under live pictures, also of windows out of sight; hover, click and touch pick. Mod+Tab: every workspace as a column of its boards (pinned ones leading each), the boards up in the middle row; Up/Down slide the picked column, Left/Right/Tab pick another, letting go brings the board up. While open, no app has the keyboard | done, unit-tested, verified headless (`key`, `pointer` and `touch` test actions, a client's keyboard events traced) |
 | The menu island (irinmenu): plugin widgets in two lanes, temporary widgets, the workspace indicator (resting the pointer on it, or tapping it, lists the workspaces with windows on them and the one shown, with their apps' icons; a click goes to one, a special one coming up over the workspace shown); the hub with home (session buttons with a countdown), power (profiles, battery, keep-awake, idle times), Wi-Fi, Bluetooth, media (with a mixer: which output and input are used, each device's volume and mute, through PipeWire's `wpctl`/`pw-dump`), weather (16 days from Open-Meteo: every hour in a strip scrolled sideways, and the week; a refresh button, and a failed fetch, as just after waking up, tried again after 30 s, then less often), system (CPU, GPU and memory load over the last three minutes as graphs; the GPU's from the driver's idle counters: xe, i915 or amdgpu) and settings (saved into the config) | done, verified headless (with fixtures) and against the real D-Bus services read-only; acting on hardware to be confirmed on a TTY |
@@ -143,11 +143,12 @@ on first start. Changes apply on save; `irin validate` checks a file. Binds take
 string or `{ action, repeat, locked }`, and `Mod` stands for `general.mod`.
 
 Actions:
-- **Boards:** `board <next|prev|toggle-last|select N|pin|unpin|toggle-pin>` (N past the end
-  picks the empty board; N counts pinned boards first), `move-to-board <N|next|prev|new> [silent]` (`new`: a new board right after the current one),
+- **Boards:** `board <next|prev|toggle-last|select N|new|pin|unpin|toggle-pin>` (N past the end
+  picks the empty board; N counts pinned boards first; `new`: a blank board right after the
+  current one, brought up, gone again once it's left empty), `move-to-board <N|next|prev|new> [silent]` (`new`: a new board right after the current one),
   `move-or-board <up|down>` (the tile swapped that way; past the board's edge the window goes to
-  the board above or below), `board-move <up|down>` (Mod+PgUp/PgDn; a pinned board moves among
-  the pinned ones), `workspace-move <prev|next>` (Mod+Ctrl+PgUp/PgDn: the workspace swaps numbers
+  the board above or below), `board-move <up|down>` (Mod+Shift+PgUp/PgDn; a pinned board moves among
+  the pinned ones), `workspace-move <prev|next>` (the workspace swaps numbers
   with the one there, its windows and boards staying). The old names
   (`stage`, `move-to-set`, `set-move`, `focus-or-set`, `menu`, `toggle-special`) still work.
 - **Swipes:** three fingers on a touchpad or a touchscreen walk the boards (up: the next one,
@@ -184,7 +185,9 @@ Actions:
   combined. Letting go of
   the modifiers applies it in one go; Escape or `cancel` drops it, and started from
   `irin msg` it waits for `commit`).
-- **Tab groups:** `group <toggle|pop [dir]|next|prev|add <dir>|dir>`; `group <dir>` joins the
+- **Tab groups:** `group <toggle|dissolve|pop [dir]|next|prev|add <dir>|dir>`; `group toggle`
+  makes the focused window a group or takes it out of the group it's in (the others stay
+  grouped), `group dissolve` breaks the whole group up; `group <dir>` joins the
   neighbour's group that way or, from a group, takes the window out of it to that side; new
   windows join a focused group.
 - **Switching windows (Alt+Tab):** `switcher <next|prev|commit|cancel>`. The windows of every
@@ -236,23 +239,31 @@ Actions:
   `toggle-scratchboard [name]`, `move-to-scratchboard [name]` (other special workspaces by name), `focus-output <dir|next|name>`,
   `move-to-output <…>`, `send-shortcut <copy|cut|paste>`, `dpms <on|off|toggle>`, `keys [toggle|open|close]` (the keys sheet).
 
-The default binds: Mod+/ every bind in words (sorted: select, move, resize, …), Mod+Space launcher, Mod+Shift+L lock, Mod+N the waiting notifications under the island, Mod+Shift+N the notifications page, Mod+Shift+X the hub
-(Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces (Mod+Shift+1–9 move
-the window there, Mod+Shift+S to the scratchboard and Mod+Shift+~ to the console, staying where
-you are; Mod+Ctrl+Shift+1–9 move it and follow), Mod+Alt+1–9 bring up a board
-(Mod+Alt+Shift+1–9 move the window there and follow), Mod+Up/Down walk the tiles and on through the rail's
-boards, Mod+Shift+J back to the last board, Mod+= moves the window to a new board right after this one, Mod+Left/Right
-focus and Mod+Shift+arrows swap tiles (Mod+Shift+Up/Down past the board's edge move the window to
-the board above or below), Mod+Ctrl+arrows resize, Mod+Alt+Shift+arrows (held) grow the
-tile over its neighbours, Mod+G groups and Mod+Ctrl+G pops a tab, Mod+Ctrl+Shift+arrows join
-the neighbour's group or leave it that way, Mod+] and Mod+[ switch tabs, Alt+Tab switches windows, Mod+Tab
-shows every workspace's boards, Mod+Alt+arrows choose where the next
-window opens (Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in
-the accent colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the
-window to every board, Mod+M cycles the menu island and rail (full, compact, hidden;
-Mod+Shift+M maximizes), Mod+B picks from the clipboard history (Up/Down, Enter pastes, Shift+Enter
-only copies, Backspace removes it, Escape closes), and the media keys change volume and brightness
-and control the playing media player.
+The default binds follow a few rules: **Mod** with a key goes there or opens it (Mod+arrows
+focus), adding **Shift** moves the focused window along (with PgUp/PgDn: the board itself),
+**Ctrl** changes a size, and **Alt** changes how windows are laid out; Shift goes the other way
+in Alt+Tab, Mod+Tab and Mod+Alt+T.
+
+Mod+/ every bind in words (sorted: select, move, resize, …), Mod+Space launcher, Mod+L lock,
+Mod+N the waiting notifications under the island, Mod+Shift+N the notifications page,
+Mod+Shift+X the hub (Mod+Alt+C its home page, Mod+Z settings), Mod+1–9 switch workspaces
+(Mod+Shift+1–9 move the window there, Mod+Shift+S to the scratchboard and Mod+Shift+~ to the
+console, staying where you are; Mod+Ctrl+Tab back to the last workspace), Mod+Up/Down walk the
+tiles and on through the rail's boards, Mod+PgUp/PgDn go straight to the board above or below
+(Mod+Shift+PgUp/PgDn move the board), Mod+BackSpace back to the last board, Mod+= a blank board
+right after this one (Mod+Shift+= takes the window there), Mod+Left/Right focus and
+Mod+Shift+arrows swap tiles (Mod+Shift+Up/Down past the board's edge move the window to the board
+above or below), Mod+Ctrl+arrows resize, Mod+Ctrl+Shift+arrows (held) grow the tile over its
+neighbours, Mod+G groups the window or takes it out of its group, Mod+Alt+Shift+arrows join the
+neighbour's group or leave it that way, Mod+] and Mod+[ switch tabs, Alt+Tab switches windows,
+Mod+Tab shows every workspace's boards, Mod+Alt+arrows choose where the next window opens
+(Mod+Alt+BackSpace back to automatic; holding Mod+Alt shows the spot, blurred in the accent
+colour, and Mod+Alt+Space opens the launcher with it still marked), Mod+P pins the window to
+every board, Mod+F fullscreen, Mod+Ctrl+F maximize, Mod+M cycles the menu island and rail (full,
+compact, hidden), Mod+B picks from the clipboard history (Up/Down, Enter pastes, Shift+Enter only
+copies, Backspace removes it, Escape closes), Print picks an area, saved and copied (Mod+Print
+picks one for `[screenshot] editor`, Shift+Print takes the whole screen), and the media keys
+change volume and brightness and control the playing media player.
 
 The menu island's widgets and their places (`[menu] top`, `bottom`, `temporary`; each lane is
 right-aligned beside the clock or the date, the workspace number in the middle of its row), the theme
@@ -336,8 +347,11 @@ focus from the keyboard, or by opening or closing; a click leaves it where it is
 
 Windows only seen in the rail get few frame callbacks (at most `thumbnail_fps` a second, and
 only when their output redraws anyway), hidden ones none, so apps hardly draw what nobody sees.
-The windows of an app playing media (MPRIS, matched by process) get one every refresh wherever
-they are, so their video keeps going.
+The windows of an app playing media or in a call get one every refresh wherever they are, so
+their video keeps going and their rail previews move: a playing MPRIS player, an app that asked
+over D-Bus to keep the screen on or said it's in a call ("WebRTC has active PeerConnections"),
+one recording the microphone, or a window holding an idle inhibitor (matched by process, a
+browser's helper process to the browser's windows). `irin msg idle` lists them as `live_pids`.
 
 `send-shortcut` sends Ctrl+C/X/V, or Ctrl+Shift+C/V to terminals (by their .desktop files, the
 usual app ids and `clipboard.terminals`; cut copies there), which gives macOS-style Mod+C/X/V

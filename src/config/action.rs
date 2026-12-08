@@ -76,12 +76,17 @@ pub enum StageCmd {
     Select(usize),
     /// Pins the board up to every workspace's rail, unpins it, or (`None`) toggles.
     Pin(Option<bool>),
+    /// A new empty board right after the current one, brought up (it goes again once it's left
+    /// empty).
+    New,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupCmd {
-    /// Turn the focused tile into a group, or split a group into one tile per window.
+    /// Turn the focused tile into a group, or take the focused window out of its group.
     Toggle,
+    /// Split the focused tile's group into one tile per window.
+    Dissolve,
     /// Take the focused window out of its group (to that side of it).
     Pop(Option<Direction>),
     Next,
@@ -600,12 +605,13 @@ impl Action {
             }
             "group" => Action::Group(match need(0)? {
                 "toggle" => GroupCmd::Toggle,
+                "dissolve" | "ungroup" => GroupCmd::Dissolve,
                 "pop" => GroupCmd::Pop(arg(1).map(Direction::parse).transpose()?),
                 "next" => GroupCmd::Next,
                 "prev" | "previous" => GroupCmd::Prev,
                 "add" => GroupCmd::Add(Direction::parse(need(1)?)?),
                 other => GroupCmd::Side(Direction::parse(other).map_err(|_| {
-                    anyhow::anyhow!("unknown group command `{other}` (toggle, pop [dir], next, prev, add <dir>, <dir>)")
+                    anyhow::anyhow!("unknown group command `{other}` (toggle, dissolve, pop [dir], next, prev, add <dir>, <dir>)")
                 })?),
             }),
             "expand" => Action::Expand(match need(0)? {
@@ -681,7 +687,8 @@ impl Action {
                 "pin" => StageCmd::Pin(Some(true)),
                 "unpin" => StageCmd::Pin(Some(false)),
                 "toggle-pin" => StageCmd::Pin(None),
-                other => bail!("unknown `{verb}` command `{other}` (next, prev, toggle-last, select N, pin, unpin, toggle-pin)"),
+                "new" => StageCmd::New,
+                other => bail!("unknown `{verb}` command `{other}` (next, prev, toggle-last, select N, new, pin, unpin, toggle-pin)"),
             }),
             "fullscreen" => {
                 no_args()?;
@@ -1079,6 +1086,9 @@ mod tests {
         assert_eq!(Action::parse("stage togglelast").unwrap(), Action::Stage(StageCmd::ToggleLast));
         assert_eq!(Action::parse("stage select 4").unwrap(), Action::Stage(StageCmd::Select(4)));
         assert!(Action::parse("stage select 0").is_err());
+        assert_eq!(Action::parse("board new").unwrap(), Action::Stage(StageCmd::New));
+        assert_eq!(Action::parse("group dissolve").unwrap(), Action::Group(GroupCmd::Dissolve));
+        assert_eq!(Action::parse("group toggle").unwrap(), Action::Group(GroupCmd::Toggle));
     }
 
     #[test]

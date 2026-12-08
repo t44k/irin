@@ -252,13 +252,28 @@ impl Set {
         w
     }
 
-    /// Groups the focused tile, or splits a group back into one tile per window.
+    /// `group toggle`: a window alone in its tile makes it a group (new windows join it) or, a
+    /// group of one already, a plain tile again; a window in a group with others leaves it for a
+    /// tile of its own, the others staying grouped.
     pub fn toggle_group(&mut self, area: Rect) -> bool {
         let Some(id) = self.focused_tile() else { return false };
         let tile = self.tile_mut(id).unwrap();
         if tile.windows.len() <= 1 {
             tile.grouped = !tile.grouped;
             return true;
+        }
+        self.pop_from_group(area, None)
+    }
+
+    /// `group dissolve`: splits the focused tile's group into one tile per window (a group of
+    /// one becomes a plain tile).
+    pub fn dissolve_group(&mut self, area: Rect) -> bool {
+        let Some(id) = self.focused_tile() else { return false };
+        let tile = self.tile_mut(id).unwrap();
+        if tile.windows.len() <= 1 {
+            let was = tile.grouped;
+            tile.grouped = false;
+            return was;
         }
         let active = tile.active_window();
         let rest: Vec<WindowId> = tile.windows.iter().copied().filter(|w| Some(*w) != active).collect();
@@ -641,9 +656,49 @@ mod tests {
         assert_eq!(set.tiling.tiles().len(), 1);
         set.focus = Some(WindowId(2));
         assert_eq!(set.cycle_tab(true), Some(WindowId(1)));
-        // Ungroup: one tile per window.
+        // Again: the focused window leaves for a tile of its own.
         assert!(set.toggle_group(area()));
         assert_eq!(set.tiling.tiles().len(), 2);
+        assert_ne!(set.tile_of(WindowId(1)), Some(t));
+    }
+
+    #[test]
+    fn toggling_in_a_group_takes_only_the_focused_window_out() {
+        let mut set = Set::new("dwindle");
+        let t = set.add_tiled(WindowId(1), area(), true);
+        set.focus = Some(WindowId(1));
+        assert!(set.toggle_group(area()));
+        set.add_tiled(WindowId(2), area(), true);
+        set.add_tiled(WindowId(3), area(), true);
+        assert_eq!(set.tile(t).unwrap().windows.len(), 3);
+        set.focus = Some(WindowId(2));
+        assert!(set.toggle_group(area()));
+        // Window 2 has a tile of its own; 1 and 3 are still a group.
+        assert_eq!(set.tiles.len(), 2);
+        assert_eq!(set.focus, Some(WindowId(2)));
+        assert_ne!(set.tile_of(WindowId(2)), Some(t));
+        assert_eq!(set.tile(t).unwrap().windows, vec![WindowId(1), WindowId(3)]);
+        assert!(set.tile(t).unwrap().grouped);
+        // A window alone in its tile: grouped, then plain again.
+        assert!(set.toggle_group(area()));
+        assert!(set.tile(set.tile_of(WindowId(2)).unwrap()).unwrap().grouped);
+        assert!(set.toggle_group(area()));
+        assert!(!set.tile(set.tile_of(WindowId(2)).unwrap()).unwrap().grouped);
+    }
+
+    #[test]
+    fn dissolving_splits_the_whole_group() {
+        let mut set = Set::new("dwindle");
+        set.add_tiled(WindowId(1), area(), true);
+        set.focus = Some(WindowId(1));
+        assert!(set.toggle_group(area()));
+        set.add_tiled(WindowId(2), area(), true);
+        set.add_tiled(WindowId(3), area(), true);
+        assert!(set.dissolve_group(area()));
+        assert_eq!(set.tiles.len(), 3);
+        assert!(set.tiles.iter().all(|tile| !tile.grouped && tile.windows.len() == 1));
+        // Nothing grouped any more: nothing to do.
+        assert!(!set.dissolve_group(area()));
     }
 
     #[test]

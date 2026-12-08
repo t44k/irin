@@ -1,5 +1,5 @@
-//! A toolbar button for screenshots (the `screenshot` action): the screen it's on, saved and
-//! copied (left click), or a region for `[screenshot] editor` (right click).
+//! A toolbar button for screenshots (the `screenshot` action), as Print and Mod+Print: an area,
+//! saved and copied (left click), or an area for `[screenshot] editor` (right click).
 
 use crate::config::Action;
 use crate::config::action::ShotTarget;
@@ -35,9 +35,7 @@ impl Plugin for Screenshot {
 
     fn tool_input(&mut self, _id: &str, input: WidgetInput, _cx: &Cx<'_>, out: &mut Vec<Effect>) {
         let WidgetInput::Click { button } = input;
-        // The screen it's on, saved and copied; a right click picks a region for the editor.
-        let region = button == BTN_RIGHT;
-        let target = if region { ShotTarget::Region } else { ShotTarget::Screen };
-        out.push(Effect::Action(Action::Screenshot { target, edit: region }));
+        // An area, saved and copied; a right click picks one for the editor.
+        out.push(Effect::Action(Action::Screenshot { target: ShotTarget::Region, edit: button == BTN_RIGHT }));
     }
 }

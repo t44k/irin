@@ -1,4 +1,4 @@
-//! `expand <dir>` (Mod+Alt+Shift+arrows): the focused tile's cover grows over its neighbours,
+//! `expand <dir>` (Mod+Ctrl+Shift+arrows): the focused tile's cover grows over its neighbours,
 //! a step per press (`layout::expand` has the rules), shown by the placement indicator while
 //! the keys are held. Letting go of them applies it: the tile takes the cover's place, the
 //! neighbours keep what's left of them. Escape (or `expand cancel`) drops it.

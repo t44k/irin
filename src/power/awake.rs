@@ -10,8 +10,12 @@
 //! Audio and calls keep only the machine up: the screen locks and goes off as ever. A call is a
 //! video call when the camera is in use or the calling app's window shows moving video. None of
 //! it takes a logind inhibitor: closing the lid sleeps as ever.
+//!
+//! The same knowledge keeps pictures live: windows of apps showing video or in a call get a
+//! frame callback every refresh wherever they are (`media_pids`), so a call on a board that isn't
+//! up moves in its rail preview as a video does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -235,6 +239,11 @@ pub struct AwakeState {
     /// Windows' commit counts at the last look, and their frames a second since.
     samples: HashMap<WindowId, (Instant, u64)>,
     rates: HashMap<WindowId, f64>,
+    /// The process families (a process and its parents) of apps' video and call requests, and of
+    /// what recorded the microphone at PipeWire's last look: worked out when those change, so
+    /// /proc isn't read every frame.
+    request_families: Vec<Vec<u32>>,
+    recording_families: Vec<Vec<u32>>,
 }
 
 impl AwakeState {
@@ -250,6 +259,40 @@ impl AwakeState {
         let requested = self.requests.values().any(|r| r.app == hold.app && request_kind(r.display, &r.reason) <= hold.kind);
         !requested || matches!(hold.kind, HoldKind::Call | HoldKind::VideoCall)
     }
+
+    /// The families of processes showing video or in a call: apps' requests, and what records
+    /// the microphone while PipeWire's look is fresh.
+    pub fn media_families(&self) -> impl Iterator<Item = &Vec<u32>> {
+        let recording: &[Vec<u32>] = if self.fresh_activity().is_some() { &self.recording_families } else { &[] };
+        self.request_families.iter().chain(recording)
+    }
+
+    /// Works out `request_families` again (the requests changed).
+    fn requests_changed(&mut self) {
+        self.request_families = self
+            .requests
+            .values()
+            .filter(|r| matches!(request_kind(r.display, &r.reason), HoldKind::Video | HoldKind::Call))
+            .filter_map(|r| r.pid)
+            .map(process_family)
+            .collect();
+    }
+}
+
+/// The processes whose windows count as showing media: the `playing` ones (MPRIS), in each of
+/// `families` the nearest process with windows (the asking one, else its closest parent that has
+/// some: a browser's helper process asks, its main process has the windows; the terminal that
+/// started the browser doesn't count), and the `inhibiting` ones (a window holds an idle
+/// inhibitor).
+pub fn media_pids<'a>(
+    playing: impl IntoIterator<Item = u32>,
+    families: impl IntoIterator<Item = &'a Vec<u32>>,
+    window_pids: &HashSet<u32>,
+    inhibiting: impl IntoIterator<Item = u32>,
+) -> HashSet<u32> {
+    let mut pids: HashSet<u32> = playing.into_iter().chain(inhibiting).collect();
+    pids.extend(families.into_iter().filter_map(|family| family.iter().copied().find(|pid| window_pids.contains(pid))));
+    pids
 }
 
 /// A process and its parents (Chromium plays sound from a child of the process with the
@@ -276,7 +319,10 @@ fn process_family(pid: u32) -> Vec<u32> {
 impl Irin {
     /// An app asked to keep the screen on or the machine up.
     pub fn app_inhibited(&mut self, inhibition: Inhibition) {
+        let media = self.media_pids();
         self.awake.requests.insert(inhibition.cookie, inhibition);
+        self.awake.requests_changed();
+        self.media_maybe_changed(media);
         self.refresh_awake();
         self.rearm_idle_timer();
     }
@@ -284,6 +330,9 @@ impl Irin {
     /// It let go, or went away.
     pub fn app_uninhibited(&mut self, cookie: u32) {
         if self.awake.requests.remove(&cookie).is_some() {
+            let media = self.media_pids();
+            self.awake.requests_changed();
+            self.media_maybe_changed(media);
             self.refresh_awake();
             self.rearm_idle_timer();
         }
@@ -291,8 +340,11 @@ impl Irin {
 
     /// PipeWire's answer came.
     pub fn activity_read(&mut self, activity: Activity) {
+        let media = self.media_pids();
         self.awake.asked = None;
+        self.awake.recording_families = activity.recording.iter().filter_map(|(_, pid)| *pid).map(process_family).collect();
         self.awake.activity = Some((Instant::now(), activity));
+        self.media_maybe_changed(media);
         self.refresh_awake();
         self.rearm_idle_timer();
     }
@@ -343,6 +395,23 @@ impl Irin {
         }
     }
 
+    /// The processes whose windows get a frame callback every refresh wherever they are (out of
+    /// sight, on a board that isn't up, in a hidden tab), so their pictures stay live: media
+    /// players playing, apps showing video or in a call, windows holding an idle inhibitor.
+    pub fn media_pids(&self) -> HashSet<u32> {
+        let window_pids: HashSet<u32> = self.windows.iter().filter_map(|w| w.pid).collect();
+        let inhibiting = self.idle_inhibitors.iter().filter_map(|surface| self.window(self.window_for_surface(surface)?)?.pid);
+        media_pids(self.playing_pids(), self.awake.media_families(), &window_pids, inhibiting)
+    }
+
+    /// After something `media_pids` reads changed, from `before`: a window that just started
+    /// showing media out of sight waits for a frame callback, and a redraw sends it.
+    pub fn media_maybe_changed(&mut self, before: HashSet<u32>) {
+        if self.media_pids() != before {
+            self.queue_redraw_all();
+        }
+    }
+
     /// Notes each window's commits, for its frames a second.
     fn sample_motion(&mut self, now: Instant) {
         let awake = &mut self.awake;
@@ -384,6 +453,9 @@ impl Irin {
         use serde_json::json;
         let t = self.config.idle_timeouts();
         let secs = |d: Option<Duration>| d.map(|d| d.as_secs());
+        // Processes whose windows get every frame wherever they are (media, calls).
+        let mut live_pids: Vec<u32> = self.media_pids().into_iter().collect();
+        live_pids.sort_unstable();
         json!({
             "idle_for": self.last_activity.elapsed().as_secs(),
             "timeouts": { "lock": secs(t.lock), "screen_off": secs(t.screen_off), "sleep": secs(t.sleep) },
@@ -397,6 +469,7 @@ impl Irin {
                 "app": r.app, "reason": r.reason, "screen": r.display, "pid": r.pid,
             })).collect::<Vec<_>>(),
             "idle_inhibitors": self.idle_inhibitors.len(),
+            "live_pids": live_pids,
             "pipewire": self.awake.activity.as_ref().map(|(at, a)| json!({ "seconds_ago": at.elapsed().as_secs(), "seen": a })),
         })
     }
@@ -405,6 +478,23 @@ impl Irin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_pids_take_the_nearest_process_with_windows() {
+        // Windows: a browser (100), the terminal that started it (50), a video player (300).
+        let windows: HashSet<u32> = [100, 50, 300].into();
+        // The browser's helper (101) is in a call: its parent 100 has the windows, not the
+        // terminal further up. A family without windows adds nothing.
+        let call = vec![101, 100, 50];
+        let lost = vec![900, 901];
+        let pids = media_pids([300], [&call, &lost], &windows, []);
+        assert_eq!(pids, [300, 100].into());
+        // The asking process itself has windows: that's the one.
+        let direct = vec![50, 1];
+        assert_eq!(media_pids([], [&direct], &windows, []), [50].into());
+        // A window holding an idle inhibitor counts too.
+        assert_eq!(media_pids([], [], &windows, [300]), [300].into());
+    }
 
     fn request(kind: HoldKind, app: &str, pid: u32) -> Request {
         Request { kind, app: app.into(), pid: Some(pid) }
