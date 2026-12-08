@@ -189,6 +189,12 @@ pub struct Irin {
     pub theme_worker: crate::theme::worker::ThemeWorker,
     pub wallpapers: crate::render::wallpaper::Wallpapers,
     pub sysinfo: crate::ui::sysinfo::SysInfo,
+    /// The apps behind a System page graph, read while its flyout shows (`watch_procs`).
+    pub procs: crate::ui::procs::Procs,
+    /// The thread reading them: there only while a flyout shows them.
+    pub procs_worker: Option<std::sync::mpsc::Sender<crate::ui::procs::ProcView>>,
+    /// Which start of that thread readings belong to (a stopped one's are dropped).
+    pub procs_generation: u64,
     pub launcher: crate::ui::launcher::Launcher,
     /// The indicator of where the next window opens.
     pub placing: crate::wm::placing::Placing,
@@ -628,6 +634,9 @@ impl Irin {
             theme_worker,
             wallpapers,
             sysinfo: Default::default(),
+            procs: Default::default(),
+            procs_worker: None,
+            procs_generation: 0,
             launcher: Default::default(),
             placing: Default::default(),
             tray_images: Default::default(),

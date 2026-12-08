@@ -196,6 +196,10 @@ impl Irin {
         let Some(idx) = self.outputs.iter().position(|o| &o.output == output) else {
             return;
         };
+        // The hub can't stay open on a screen that's gone (nor read what its flyout shows).
+        if self.irinmenu.panel.output.as_ref() == Some(output) {
+            self.close_panel();
+        }
         let removed = self.outputs.remove(idx);
         let target = self.outputs.first().map(|o| o.output.clone());
         for ws in &mut self.workspaces {

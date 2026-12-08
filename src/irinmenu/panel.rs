@@ -31,6 +31,12 @@ const FADE: Duration = Duration::from_millis(140);
 /// How far a wheel step moves a slider.
 const SLIDER_STEP: f32 = 0.05;
 const PAGE_SCROLL: &str = "panel/page";
+/// The flyout beside the hub: its scroll id, width (less where the screen has less room, none
+/// below the least) and the gap between them.
+const FLYOUT_SCROLL: &str = "panel/flyout";
+const FLYOUT_W: f64 = 560.0;
+const FLYOUT_MIN_W: f64 = 320.0;
+const FLYOUT_GAP: f64 = 8.0;
 
 /// Keys the panel acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +120,11 @@ pub struct Panel {
     rect: Option<Rectangle<f64, Logical>>,
     /// The window settings view (Mod+I): the panel over the canvas for one window's rule.
     pub inspect: Option<super::inspect::Inspect>,
+    /// The page's flyout beside the hub: where it was last drawn (global logical), when it
+    /// appeared, and its pixels.
+    flyout_rect: Option<Rectangle<f64, Logical>>,
+    flyout_opened: Instant,
+    flyout_buffer: UiBuffer,
 }
 
 impl Default for Panel {
@@ -135,6 +146,9 @@ impl Default for Panel {
             tabs: Vec::new(),
             rect: None,
             inspect: None,
+            flyout_rect: None,
+            flyout_opened: Instant::now(),
+            flyout_buffer: UiBuffer::default(),
         }
     }
 }
@@ -185,6 +199,12 @@ impl Panel {
         self.drafts.clear();
         self.drag = None;
         self.error = None;
+        self.flyout_rect = None;
+    }
+
+    /// Whether a flyout shows beside the hub.
+    pub fn flyout_open(&self) -> bool {
+        self.flyout_rect.is_some()
     }
 }
 
@@ -221,6 +241,7 @@ fn namespace(node: &mut Node, plugin: &str) {
         | Node::Slider { id, .. }
         | Node::Stepper { id, .. }
         | Node::Input { id, .. } => prefix(id),
+        Node::Graph { id: Some(id), .. } => prefix(id),
         Node::List { id, items } => {
             prefix(id);
             for item in items {
@@ -263,6 +284,7 @@ macro_rules! cx {
             now: chrono::Local::now(),
             config: &$lb.config,
             sysinfo: &$lb.sysinfo,
+            procs: &$lb.procs,
             levels: &$lb.irinmenu.levels,
             services: &$lb.services_state,
             keep_awake: $lb.keep_awake,
@@ -371,6 +393,7 @@ impl Irin {
             }
             self.irinmenu.panel.page = page.clone();
             self.irinmenu.panel.focus = None;
+            self.irinmenu.panel.flyout_rect = None;
             self.irinmenu.panel.scroll.remove(PAGE_SCROLL);
             self.page_visible(&page, true);
         }
@@ -383,7 +406,25 @@ impl Irin {
         let page = self.irinmenu.panel.page.clone();
         self.irinmenu.panel.reset();
         self.page_visible(&page, false);
+        // Nothing shows the processes now (whatever the page's plugin does with its effects).
+        self.watch_procs(None);
         self.queue_redraw(&output);
+    }
+
+    /// Closes the page's flyout (Escape); false when there is none.
+    fn close_flyout(&mut self) -> bool {
+        if !self.irinmenu.panel.flyout_open() {
+            return false;
+        }
+        let page = self.irinmenu.panel.page.clone();
+        let Some(index) = self.irinmenu.index_of(&page) else { return false };
+        let mut effects = Vec::new();
+        let cx = cx!(self, None);
+        guarded(&mut self.irinmenu.plugins[index], |p| p.close_flyout(&cx, &mut effects));
+        self.pending_effects.extend(effects.into_iter().map(|e| (Some(index), e)));
+        self.irinmenu.panel.flyout_rect = None;
+        self.refresh_panel();
+        true
     }
 
     pub fn toggle_panel(&mut self, page: Option<String>) {
@@ -493,8 +534,100 @@ impl Irin {
         tree
     }
 
-    /// The panel, drawn for `output` if it's open there.
-    pub fn panel_element(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64) -> Option<UiElement> {
+    /// The page's flyout, namespaced: none on home and in the window settings view.
+    fn flyout_tree(&mut self) -> Option<Node> {
+        let page = self.irinmenu.panel.page.clone();
+        if page == "home" || self.irinmenu.panel.inspect.is_some() {
+            return None;
+        }
+        let index = self.irinmenu.index_of(&page)?;
+        let cx = cx!(self, None);
+        let mut node = guarded(&mut self.irinmenu.plugins[index], |p| p.flyout(&cx)).flatten()?;
+        namespace(&mut node, &page);
+        Some(node)
+    }
+
+    /// Where the flyout may go beside the hub at `hub`: toward the canvas (right of it for a
+    /// rail on the left), from the hub's top down to the screen's margin. None without room.
+    fn flyout_area(&self, output: &Output, hub: Rectangle<f64, Logical>) -> Option<Rectangle<f64, Logical>> {
+        let geo = output_geometry(output).to_f64();
+        let margin = self.config.layout.stage.strip_margin;
+        let (x, w) = if self.rail_side(output) == crate::config::RailSide::Right {
+            let w = FLYOUT_W.min(hub.loc.x - FLYOUT_GAP - (geo.loc.x + margin));
+            (hub.loc.x - FLYOUT_GAP - w, w)
+        } else {
+            let left = hub.loc.x + hub.size.w + FLYOUT_GAP;
+            (left, FLYOUT_W.min(geo.loc.x + geo.size.w - margin - left))
+        };
+        if w < FLYOUT_MIN_W {
+            return None;
+        }
+        let h = (geo.loc.y + geo.size.h - margin - hub.loc.y).max(160.0);
+        Some(Rectangle::new((x, hub.loc.y).into(), (w, h).into()))
+    }
+
+    /// The flyout beside the hub drawn at `hub` (`hub_px`: its pixels, `hub_alpha`: its fade),
+    /// if the page has one. It is laid out in the hub's coordinates, so its regions join the
+    /// page's and every click, hover, wheel and key works on it as on the page.
+    fn flyout_element(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64, hub: Rectangle<f64, Logical>, hub_px: Rectangle<i32, Physical>, hub_alpha: f32) -> Option<UiElement> {
+        let was_open = self.irinmenu.panel.flyout_rect.take().is_some();
+        let tree = self.flyout_tree()?;
+        let area = self.flyout_area(output, hub)?;
+        if !was_open {
+            self.irinmenu.panel.flyout_opened = Instant::now();
+            self.irinmenu.panel.scroll.remove(FLYOUT_SCROLL);
+        }
+        let fonts = Fonts::new(&self.config.ui);
+        let panel = &mut self.irinmenu.panel;
+        let view = Node::Scroll { id: FLYOUT_SCROLL.into(), max_height: Num((area.size.h - 2.0 * PAD).max(40.0) as f32), child: Box::new(tree) };
+        let (fx, fy) = (area.loc.x - hub.loc.x, area.loc.y - hub.loc.y);
+        let measure = panel.measure.get_or_insert_with(PangoMeasure::new);
+        let laid = layout(&view, fx + PAD, fy + PAD, (area.size.w - 2.0 * PAD).max(40.0), &mut LayoutCx { measure, fonts: &fonts, scroll: &panel.scroll });
+        let rect = Rectangle::new(area.loc, (area.size.w, (laid.bounds.h + 2.0 * PAD).min(area.size.h)).into());
+        let found = crate::ui::node::hit::regions(&laid);
+        panel.regions.regions.extend(found.regions);
+        panel.regions.all.extend(found.all);
+        panel.regions.scrollables.extend(found.scrollables);
+        panel.flyout_rect = Some(rect);
+
+        let output_loc = output_geometry(output).loc.to_f64();
+        let geometry: Rectangle<i32, Physical> = Rectangle::new(rect.loc - output_loc, rect.size).to_physical_precise_round(scale);
+        // Drawn on the hub's pixel grid: hub coordinates shifted by the two buffers' offset.
+        let (dx, dy) = (f64::from(hub_px.loc.x - geometry.loc.x) / scale, f64::from(hub_px.loc.y - geometry.loc.y) / scale);
+        let offset = panel.scroll.get(FLYOUT_SCROLL).copied().unwrap_or(0.0).to_bits();
+        let key = crate::ui::key_of((
+            (&view, &panel.hover, &panel.pressed, offset),
+            (geometry.size.w, geometry.size.h, dx.to_bits(), dy.to_bits(), scale.to_bits(), self.theme.generation, crate::ui::style_key(&self.config.ui)),
+        ));
+        let look = Look { palette: &self.theme.palette, colors: &self.theme.colors, fonts: &fonts, radius: self.config.ui.radius };
+        let ia = Interaction { hover: panel.hover.as_deref(), pressed: panel.pressed.as_deref(), ..Interaction::default() };
+        let (w, h) = (rect.size.w, rect.size.h);
+        panel.flyout_buffer.update(renderer, key, geometry.size, |cr| {
+            cr.scale(scale, scale);
+            let mut bg = look.colors.bg;
+            bg.0[3] = bg.0[3].max(0.97);
+            rounded_rect(cr, 0.0, 0.0, w, h, [look.radius; 4]);
+            set_color(cr, bg);
+            let _ = cr.fill_preserve();
+            set_color(cr, look.colors.highlight);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+            cr.translate(dx, dy);
+            crate::ui::node::draw::draw(cr, &laid, &look, &ia);
+        });
+        // Fades in sliding out from under the hub's side.
+        let t = (panel.flyout_opened.elapsed().as_secs_f64() / FADE.as_secs_f64()).min(1.0);
+        let toward = if fx < 0.0 { 1.0 } else { -1.0 };
+        let slide = ((1.0 - t) * 8.0 * scale * toward).round() as i32;
+        if t < 1.0 {
+            self.queue_redraw(output);
+        }
+        let panel = &mut self.irinmenu.panel;
+        panel.flyout_buffer.element(Point::from((geometry.loc.x + slide, geometry.loc.y)), (t as f32).min(hub_alpha))
+    }
+
+    /// The panel and its page's flyout, drawn for `output` if it's open there.
+    pub fn panel_element(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64) -> Option<(UiElement, Option<UiElement>)> {
         if self.irinmenu.panel.output.as_ref() != Some(output) {
             return None;
         }
@@ -742,12 +875,23 @@ impl Irin {
         }
         let panel = &mut self.irinmenu.panel;
         let loc = Point::<i32, Physical>::from((geometry.loc.x, geometry.loc.y - slide));
-        panel.buffer.element(loc, t as f32)
+        let element = panel.buffer.element(loc, t as f32)?;
+        let flyout = self.flyout_element(renderer, output, scale, rect, geometry, t as f32);
+        Some((element, flyout))
     }
 
-    /// Whether `pos` (global) is over the open panel.
+    /// Whether `pos` (global) is over the open panel or its flyout (or the gap between them).
     pub fn panel_hit(&self, pos: Point<f64, Logical>) -> bool {
-        self.irinmenu.panel.is_open() && self.irinmenu.panel.rect.is_some_and(|r| r.contains(pos))
+        let panel = &self.irinmenu.panel;
+        if !panel.is_open() {
+            return false;
+        }
+        let flyout = panel.flyout_rect.map(|r| {
+            let left_of_hub = panel.rect.is_some_and(|hub| r.loc.x < hub.loc.x);
+            let x = if left_of_hub { r.loc.x } else { r.loc.x - FLYOUT_GAP };
+            Rectangle::<f64, Logical>::new((x, r.loc.y).into(), (r.size.w + FLYOUT_GAP, r.size.h).into())
+        });
+        panel.rect.is_some_and(|r| r.contains(pos)) || flyout.is_some_and(|r| r.contains(pos))
     }
 
     fn panel_local(&self, pos: Point<f64, Logical>) -> Option<(f64, f64)> {
@@ -971,7 +1115,12 @@ impl Irin {
             return;
         }
         match key {
-            PanelKey::Escape => self.close_panel(),
+            // The flyout first, then the hub.
+            PanelKey::Escape => {
+                if !self.close_flyout() {
+                    self.close_panel();
+                }
+            }
             PanelKey::Enter | PanelKey::Space => {
                 if let Some(hover) = self.irinmenu.panel.hover.clone() {
                     match hover.strip_prefix("tab:") {
@@ -1067,9 +1216,12 @@ impl Irin {
         let panel = &mut self.irinmenu.panel;
         let Some(region) = panel.regions.all.iter().filter(|r| r.enabled).nth(index) else { return };
         let (key, bounds) = (region.target.key(), region.bounds);
-        if let Some(page) = panel.regions.scrollables.iter().find(|s| s.id == PAGE_SCROLL) {
+        // The page's scroll, or the flyout's: the one the region is in.
+        let centre = bounds.x + bounds.w / 2.0;
+        let area = panel.regions.scrollables.iter().find(|s| (s.id == PAGE_SCROLL || s.id == FLYOUT_SCROLL) && centre >= s.viewport.x && centre < s.viewport.x + s.viewport.w);
+        if let Some(page) = area {
             let (top, bottom) = (page.viewport.y, page.viewport.y + page.viewport.h);
-            let offset = panel.scroll.entry(PAGE_SCROLL.into()).or_insert(0.0);
+            let offset = panel.scroll.entry(page.id.clone()).or_insert(0.0);
             if bounds.y < top {
                 *offset -= top - bounds.y + 8.0;
             } else if bounds.y + bounds.h > bottom {
@@ -1123,6 +1275,7 @@ impl Irin {
             "hover": panel.hover,
             "tabs": panel.tabs.iter().map(|(_, id)| id).collect::<Vec<_>>(),
             "regions": panel.regions.all.iter().filter(|r| r.enabled).map(|r| r.target.key()).collect::<Vec<_>>(),
+            "flyout": panel.flyout_rect.map(|r| serde_json::json!({ "x": r.loc.x, "y": r.loc.y, "w": r.size.w, "h": r.size.h })),
         })
     }
 }
@@ -1236,6 +1389,10 @@ mod tests {
         let Node::List { id, items } = &children[1] else { panic!() };
         assert_eq!(id, "wifi/nets");
         assert!(matches!(items[0].expanded.as_deref(), Some(Node::Input { id, .. }) if id == "wifi/pw"));
+        // A clickable graph's id too (the System page's).
+        let mut graph = Node::Graph { values: vec![], color: None, height: None, span: None, id: Some("graph-cpu".into()), active: false };
+        namespace(&mut graph, "system");
+        assert!(matches!(&graph, Node::Graph { id: Some(id), .. } if id == "system/graph-cpu"));
         assert_eq!(strip_event(UiEvent::Click { id: "wifi/connect".into() }, "wifi"), UiEvent::Click { id: "connect".into() });
         assert_eq!(split_id("wifi/connect"), Some(("wifi", "connect")));
     }

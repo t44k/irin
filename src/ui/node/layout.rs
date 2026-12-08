@@ -29,6 +29,10 @@ pub const ITEM_SUB_H: f64 = 50.0;
 pub const INPUT_H: f64 = 36.0;
 pub const SEPARATOR_H: f64 = 9.0;
 pub const INDENT: f64 = 16.0;
+/// Space between a table's columns, and inside its rows' ends.
+pub const TABLE_GAP: f64 = 8.0;
+/// Above a table's first dim row (its line goes there).
+pub const TABLE_RULE: f64 = 7.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Bounds {
@@ -106,6 +110,7 @@ fn grows(node: &Node) -> bool {
             | Node::Slider { .. }
             | Node::Progress { .. }
             | Node::Graph { .. }
+            | Node::Table { .. }
             | Node::Input { .. }
             | Node::Column { .. }
             | Node::List { .. }
@@ -121,9 +126,39 @@ fn min_width(node: &Node) -> f64 {
         Node::Slider { .. } => 80.0,
         Node::Progress { .. } => 40.0,
         Node::Graph { .. } => 80.0,
+        Node::Table { .. } => 200.0,
         Node::Input { .. } => 120.0,
         _ => 0.0,
     }
+}
+
+/// A table: its columns' boxes (over the header) in `parts` first, then each row's.
+fn lay_table<'a>(node: &'a Node, columns: &[super::TableColumn], rows: &[super::TableRow], x: f64, y: f64, w: f64, cx: &mut LayoutCx<'_>) -> Laid<'a> {
+    let fonts = cx.fonts;
+    let line = |cx: &mut LayoutCx<'_>, font: &str| text_size(cx, font, "Xg", None, false).1;
+    let head_h = line(cx, &fonts.small).ceil() + 8.0;
+    let row_h = line(cx, &fonts.body).max(line(cx, &fonts.mono(0.85))).ceil() + 8.0;
+    // Fixed columns take their width; the others share what's left.
+    let inner = (w - 2.0 * TABLE_GAP - TABLE_GAP * columns.len().saturating_sub(1) as f64).max(1.0);
+    let fixed: f64 = columns.iter().filter_map(|c| c.width.map(|w| w.get().max(0.0))).sum();
+    let flexible = columns.iter().filter(|c| c.width.is_none()).count();
+    let share = if flexible > 0 { ((inner - fixed) / flexible as f64).max(24.0) } else { 0.0 };
+    let mut parts = Vec::with_capacity(columns.len() + rows.len());
+    let mut col_x = x + TABLE_GAP;
+    for column in columns {
+        let cw = column.width.map_or(share, |w| w.get().max(0.0));
+        parts.push(Bounds::new(col_x, y, cw, head_h));
+        col_x += cw + TABLE_GAP;
+    }
+    let mut cy = y + head_h;
+    for (i, row) in rows.iter().enumerate() {
+        if row.dim && i > 0 && !rows[i - 1].dim {
+            cy += TABLE_RULE;
+        }
+        parts.push(Bounds::new(x, cy, w, row_h));
+        cy += row_h;
+    }
+    Laid { node, bounds: Bounds::new(x, y, w, cy - y), children: Vec::new(), parts }
 }
 
 fn text_size(cx: &mut LayoutCx<'_>, font: &str, text: &str, max: Option<f64>, wrap: bool) -> (f64, f64) {
@@ -319,6 +354,7 @@ fn lay<'a>(node: &'a Node, x: f64, y: f64, w: f64, fit: bool, cx: &mut LayoutCx<
         Node::Input { .. } => leaf(node, x, y, if fit { w.min(200.0) } else { w }, INPUT_H),
         Node::Separator => leaf(node, x, y, w, SEPARATOR_H),
         Node::Graph { height, .. } => leaf(node, x, y, w, height.map_or(GRAPH_H, |h| f64::from(h.get()).max(8.0))),
+        Node::Table { columns, rows, .. } => lay_table(node, columns, rows, x, y, w, cx),
         Node::Spacer { size } => {
             let s = size.map_or(0.0, |s| s.get());
             leaf(node, x, y, if fit { s } else { w }, s)
@@ -488,5 +524,31 @@ mod tests {
         let laid = run(&scroll, 300.0);
         assert_eq!(laid.bounds.h, 100.0);
         assert!(laid.parts[0].h > 100.0);
+    }
+
+    #[test]
+    fn tables_share_the_width_and_rule_off_their_totals() {
+        use super::super::{TableColumn, TableRow};
+        let col = |title: &str, width: Option<f32>| TableColumn { title: title.into(), width: width.map(Num), align: Align::Default };
+        let row = |name: &str, dim: bool| TableRow { cells: vec![name.into(), "1".into(), "2".into()], bar: None, dim };
+        let table = Node::Table {
+            columns: vec![col("Name", None), col("A", Some(40.0)), col("B", Some(60.0))],
+            rows: vec![row("x", false), row("y", false), row("other", true), row("all", true)],
+            color: None,
+        };
+        let laid = run(&table, 300.0);
+        // Three columns, then four rows.
+        assert_eq!(laid.parts.len(), 7);
+        // The name takes what the fixed columns and the gaps leave.
+        assert_eq!(laid.parts[0].x, TABLE_GAP);
+        assert_eq!(laid.parts[0].w, 300.0 - 4.0 * TABLE_GAP - 100.0);
+        assert_eq!(laid.parts[2].x + laid.parts[2].w, 300.0 - TABLE_GAP);
+        // FixedMeasure's lines are 14 px: rows of 22 under a 22 px header, a rule before "other".
+        let rows = &laid.parts[3..];
+        assert_eq!(rows[0].y, 22.0);
+        assert_eq!(rows[1].y, 44.0);
+        assert_eq!(rows[2].y, 66.0 + TABLE_RULE);
+        assert_eq!(rows[3].y, 88.0 + TABLE_RULE);
+        assert_eq!(laid.bounds.h, 22.0 * 5.0 + TABLE_RULE);
     }
 }

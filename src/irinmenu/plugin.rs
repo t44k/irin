@@ -205,6 +205,8 @@ pub struct Cx<'a> {
     pub now: chrono::DateTime<chrono::Local>,
     pub config: &'a Config,
     pub sysinfo: &'a SysInfo,
+    /// The apps behind a System page graph, while its flyout shows them.
+    pub procs: &'a crate::ui::procs::Procs,
     pub levels: &'a Levels,
     pub services: &'a ServicesState,
     pub keep_awake: crate::power::KeepAwake,
@@ -281,6 +283,8 @@ pub enum Effect {
     WakeIn(Duration),
     /// The plugin's own state changed: redraw its page.
     Changed,
+    /// Reads the processes for a view of them (`None`: stops reading them).
+    WatchProcs(Option<crate::ui::procs::ProcView>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -336,6 +340,15 @@ pub trait Plugin {
     fn card(&self, _cx: &Cx<'_>) -> Option<Node> {
         None
     }
+
+    /// A panel beside the hub, next to its page (the System page's process list), while the
+    /// page shows; the hub places it and hands its events to `event` like the page's.
+    fn flyout(&self, _cx: &Cx<'_>) -> Option<Node> {
+        None
+    }
+
+    /// Escape on the hub while the flyout shows: it should go.
+    fn close_flyout(&mut self, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
 
     fn event(&mut self, _event: UiEvent, _cx: &Cx<'_>, _out: &mut Vec<Effect>) {}
 

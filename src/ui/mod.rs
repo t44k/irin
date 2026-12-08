@@ -12,6 +12,7 @@ pub mod lock;
 pub mod logo;
 pub mod media;
 pub mod node;
+pub mod procs;
 pub mod sysinfo;
 pub mod titlebar;
 

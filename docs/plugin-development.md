@@ -324,7 +324,7 @@ A `tile` message puts a node on the hub's home page, beside the built-in tiles (
 
 | Kind | From | Fields |
 |---|---|---|
-| `click` | `button`, `tile`, toolbar buttons | `button` for toolbar buttons |
+| `click` | `button`, `tile`, `graph` with an `id`, toolbar buttons | `button` for toolbar buttons |
 | `toggle` | `toggle` | `value`: the new state |
 | `select` | `segmented` | `index` |
 | `slide` | `slider` | `value` (0–1), `done`: the drag ended (or a single click or wheel step) |
@@ -364,7 +364,8 @@ them).
 | `glyph` | `glyph`; optional `size`, `color` | A Nerd Font glyph. |
 | `image` | `src`, `size`; optional `round` | A picture `size` square: `file:<path>` (`~` works), `icon:<name>` (from the icon theme) or `url:<https…>` (downloaded once and cached). `round` makes it a circle. |
 | `progress` | `value` (0–1); optional `color` | A bar. |
-| `graph` | `values` (each 0–1, oldest first); optional `color`, `height` (64 by default), `span` | A filled line of recent values, the newest at the right; `span` values fill the width (all of them by default). |
+| `graph` | `values` (each 0–1, oldest first); optional `color`, `height` (64 by default), `span`, `id`, `active` | A filled line of recent values, the newest at the right; `span` values fill the width (all of them by default). With an `id` it can be clicked (a `click` with that id); `active` rings it in its colour. |
+| `table` | `columns`, `rows`; optional `color` | Rows of text in columns under a header. Each column: `title`; optional `width` (without one it takes what the others leave, as a name column does) and `align` (`end` for figures, drawn in a monospace font so they line up). Each row: `cells` (a text per column); optional `bar` (0–1, a faint bar behind the row in `color`, the accent by default) and `dim` (secondary, as totals are; a line goes above the first one). Each row counts as a node toward the limit. |
 | `list` | `id`, `items` | Rows; clicking one sends `item` with its `key`. Each item: `key`, `title`; optional `subtitle`, `glyph`, `trailing` (text at its end), `active` (highlighted), `expanded` (a node shown under it). |
 | `tile` | `id`, `glyph`, `label`; optional `detail`, `active` | A large button with a glyph badge, as on the home page; `active` lights it. |
 

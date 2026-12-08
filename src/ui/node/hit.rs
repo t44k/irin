@@ -138,6 +138,8 @@ fn collect(laid: &Laid<'_>, clip: Option<Bounds>, out: &mut Regions) {
             }
         }
         Node::Input { id, secret, .. } => push(out, clip, b, Target::Input { id: id.clone(), secret: *secret }, true),
+        // A graph with an id is a button.
+        Node::Graph { id: Some(id), .. } => push(out, clip, b, Target::Button { id: id.clone() }, true),
         Node::Scroll { id, .. } => {
             let viewport = match clip {
                 Some(clip) => b.intersect(&clip).unwrap_or(Bounds::new(b.x, b.y, 0.0, 0.0)),
@@ -206,5 +208,19 @@ mod tests {
         let found = regions(&laid);
         let first = found.regions.iter().find(|r| matches!(r.target, Target::Item { .. })).unwrap();
         assert_eq!(first.target, Target::Item { list: "wifi".into(), key: "5".into() });
+    }
+
+    #[test]
+    fn graphs_with_an_id_are_buttons() {
+        let graph = |id: Option<&str>| Node::Graph { values: vec![], color: None, height: None, span: None, id: id.map(str::to_string), active: false };
+        let page = Node::column(vec![graph(None), graph(Some("cpu"))]);
+        let fonts = Fonts::new(&UiConfig::default());
+        let scroll = HashMap::new();
+        let mut measure = FixedMeasure;
+        let laid = layout(&page, 0.0, 0.0, 300.0, &mut LayoutCx { measure: &mut measure, fonts: &fonts, scroll: &scroll });
+        let found = regions(&laid);
+        assert_eq!(found.all.len(), 1);
+        assert_eq!(found.at(10.0, 64.0 + 8.0 + 10.0).unwrap().target, Target::Button { id: "cpu".into() });
+        assert!(found.at(10.0, 10.0).is_none());
     }
 }

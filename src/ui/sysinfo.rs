@@ -312,7 +312,7 @@ pub fn parse_iw_link(text: &str) -> Option<i32> {
 }
 
 /// A `/proc/meminfo` field in bytes.
-fn meminfo_field(text: &str, name: &str) -> Option<u64> {
+pub(crate) fn meminfo_field(text: &str, name: &str) -> Option<u64> {
     let line = text.lines().find(|l| l.starts_with(name))?;
     let kib: u64 = line[name.len()..].trim().trim_end_matches("kB").trim().parse().ok()?;
     Some(kib * 1024)

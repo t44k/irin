@@ -3,7 +3,7 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use super::layout::{Bounds, Laid};
+use super::layout::{Bounds, Laid, TABLE_GAP, TABLE_RULE};
 use super::text::{Fonts, layout_on};
 use super::{Node, TextStyle, Variant};
 use crate::config::Color;
@@ -328,11 +328,21 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
                 let _ = cr.fill();
             }
         }
-        Node::Graph { values, color, span, .. } => {
+        Node::Graph { values, color, span, id, active, .. } => {
             let r = look.radius.min(b.h / 4.0);
             rounded_rect(cr, b.x, b.y, b.w, b.h, [r; 4]);
             set_color(cr, look.role(Role::SurfaceContainerHighest));
             let _ = cr.fill();
+            // Clickable: the state layer under the line, and a ring while what it opened shows.
+            if let Some(id) = id {
+                state_layer(cr, b, r, look.colors.fg, ia.layer(&format!("button:{id}")));
+            }
+            if *active {
+                rounded_rect(cr, b.x + 0.75, b.y + 0.75, b.w - 1.5, b.h - 1.5, [(r - 0.75).max(0.0); 4]);
+                set_color(cr, look.paint(color.as_ref(), look.colors.accent));
+                cr.set_line_width(1.5);
+                let _ = cr.stroke();
+            }
             // Quarter lines.
             set_color(cr, look.colors.fg.with_alpha(0.08));
             cr.set_line_width(1.0);
@@ -370,6 +380,7 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
                 let _ = cr.restore();
             }
         }
+        Node::Table { columns, rows, color } => draw_table(cr, laid, columns, rows, color.as_ref(), look),
         Node::List { id, items } => {
             for (item, row) in items.iter().zip(&laid.parts) {
                 let key = format!("item:{id}:{}", item.key);
@@ -455,6 +466,43 @@ pub fn draw(cr: &cairo::Context, laid: &Laid<'_>, look: &Look<'_>, ia: &Interact
     }
     for child in &laid.children {
         draw(cr, child, look, ia);
+    }
+}
+
+/// A table: the header in small dim text, each row over its bar, figures (end-aligned columns)
+/// in a monospace font so they line up; a line above the first dim row.
+fn draw_table(cr: &cairo::Context, laid: &Laid<'_>, columns: &[super::TableColumn], rows: &[super::TableRow], color: Option<&String>, look: &Look<'_>) {
+    let n = columns.len();
+    let (heads, boxes) = laid.parts.split_at(n.min(laid.parts.len()));
+    let bar = look.paint(color, look.colors.accent);
+    let mono = look.fonts.mono(0.85);
+    let cell = |cr: &cairo::Context, text: &str, font: &str, column: &Bounds, end: bool, y: f64, h: f64, ink: Color| {
+        let layout = layout_on(cr, font, text, Some(column.w.max(1.0)), false);
+        let (tw, th) = layout_size(&layout);
+        let x = if end { column.x + column.w - tw } else { column.x };
+        cr.move_to(x, y + (h - th) / 2.0);
+        set_color(cr, ink);
+        pangocairo::functions::show_layout(cr, &layout);
+    };
+    for (column, head) in columns.iter().zip(heads) {
+        cell(cr, &column.title, &look.fonts.small, head, column.align == super::Align::End, head.y, head.h, look.colors.dim);
+    }
+    for (i, (row, b)) in rows.iter().zip(boxes).enumerate() {
+        if row.dim && i > 0 && !rows[i - 1].dim {
+            cr.rectangle(b.x + TABLE_GAP, (b.y - TABLE_RULE / 2.0).floor(), b.w - 2.0 * TABLE_GAP, 1.0);
+            set_color(cr, look.role(Role::OutlineVariant));
+            let _ = cr.fill();
+        }
+        if let Some(share) = row.bar.map(|v| v.get().clamp(0.0, 1.0)).filter(|v| *v > 0.0) {
+            rounded_rect(cr, b.x, b.y + 2.0, (b.w * share).max(4.0), b.h - 4.0, [6.0; 4]);
+            set_color(cr, bar.with_alpha(0.18));
+            let _ = cr.fill();
+        }
+        let ink = if row.dim { look.colors.dim } else { look.colors.fg };
+        for ((column, head), text) in columns.iter().zip(heads).zip(&row.cells) {
+            let end = column.align == super::Align::End;
+            cell(cr, text, if end { &mono } else { &look.fonts.body }, head, end, b.y, b.h, ink);
+        }
     }
 }
 

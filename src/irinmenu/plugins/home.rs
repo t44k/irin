@@ -295,6 +295,7 @@ mod tests {
             now: chrono::Local::now(),
             config: &config,
             sysinfo: &sysinfo,
+            procs: &Default::default(),
             levels: &levels,
             services: &services,
             keep_awake: Default::default(),

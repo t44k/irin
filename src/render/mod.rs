@@ -326,10 +326,11 @@ impl Irin {
         if let Some(launcher) = self.launcher_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(launcher));
         }
-        if let Some(panel) = self.panel_element(renderer, output, scale) {
+        if let Some((panel, flyout)) = self.panel_element(renderer, output, scale) {
             // The window settings view's live pictures go over it.
             self.inspect_elements(renderer, shaders, output, scale, elements);
             elements.push(OutputElements::Ui(panel));
+            elements.extend(flyout.map(OutputElements::Ui));
         }
         if let Some(menu) = self.tray_menu_element(renderer, output, scale) {
             elements.push(OutputElements::Ui(menu));

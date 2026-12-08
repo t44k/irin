@@ -944,6 +944,7 @@ impl State {
                         lb.refresh_panel();
                         lb.refresh_menu();
                     }
+                    Effect::WatchProcs(view) => lb.watch_procs(view),
                 }
             }
         }
@@ -1013,6 +1014,7 @@ mod tests {
             now: chrono::Local::now(),
             config: &config,
             sysinfo: &sysinfo,
+            procs: &Default::default(),
             levels: &levels,
             services: &services,
             keep_awake: Default::default(),

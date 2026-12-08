@@ -102,6 +102,29 @@ fn yes() -> bool {
     true
 }
 
+/// A column of a [`Node::Table`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TableColumn {
+    pub title: String,
+    /// Logical pixels; without one the column takes what the others leave (the first, usually).
+    pub width: Option<Num>,
+    /// `end` for numbers; `start` by default.
+    pub align: Align,
+}
+
+/// A row of a [`Node::Table`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TableRow {
+    /// One text per column.
+    pub cells: Vec<String>,
+    /// 0..1: a faint bar behind the row, its share of something.
+    pub bar: Option<Num>,
+    /// Secondary (a total, the rest), with a line above the first such row.
+    pub dim: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Node {
@@ -251,6 +274,20 @@ pub enum Node {
         height: Option<Num>,
         #[serde(default)]
         span: Option<u32>,
+        /// Makes it clickable: a click sends `UiEvent::Click` with this id.
+        #[serde(default)]
+        id: Option<String>,
+        /// Ringed in its colour (what it opened is showing).
+        #[serde(default)]
+        active: bool,
+    },
+    /// Rows of text in columns under a header: names, then figures lined up at the end.
+    Table {
+        columns: Vec<TableColumn>,
+        rows: Vec<TableRow>,
+        /// The rows' bars (the accent by default).
+        #[serde(default)]
+        color: Option<String>,
     },
     List { id: String, items: Vec<Item> },
     /// A text field; its text lives in the panel and arrives with `UiEvent::Submit`.
@@ -326,9 +363,13 @@ impl Node {
         Node::Spacer { size: None }
     }
 
-    /// Number of nodes in the tree, for limits on plugin input.
+    /// Number of nodes in the tree, for limits on plugin input (a table's rows count too).
     pub fn count(&self) -> usize {
-        1 + self.children().map(Node::count).sum::<usize>()
+        let own = match self {
+            Node::Table { rows, .. } => 1 + rows.len(),
+            _ => 1,
+        };
+        own + self.children().map(Node::count).sum::<usize>()
     }
 
     pub fn depth(&self) -> usize {
@@ -360,13 +401,23 @@ mod tests {
               {"type":"spacer"},{"type":"toggle","id":"auto","label":"Auto","value":true}]},
             {"type":"slider","id":"speed","value":0.4},
             {"type":"hologram","id":"from-the-future"},
-            {"type":"list","id":"sensors","items":[{"key":"cpu","title":"CPU","trailing":"61 °C"}]}]}"#;
+            {"type":"list","id":"sensors","items":[{"key":"cpu","title":"CPU","trailing":"61 °C"}]},
+            {"type":"graph","values":[0.1,0.5],"id":"load","active":true},
+            {"type":"table","columns":[{"title":"Name"},{"title":"CPU","width":48,"align":"end"}],
+              "rows":[{"cells":["firefox","12%"],"bar":0.4},{"cells":["all","30%"],"dim":true}]}]}"#;
         let node: Node = serde_json::from_str(json).unwrap();
         let Node::Column { gap, children, .. } = &node else { panic!() };
         assert_eq!(*gap, Some(Num(8.0)));
         assert_eq!(children[3], Node::Unknown);
         assert!(matches!(&children[1], Node::Row { children, .. } if matches!(children[3], Node::Toggle { value: true, enabled: true, .. })));
-        assert_eq!(node.count(), 10);
+        assert!(matches!(&children[5], Node::Graph { id: Some(id), active: true, .. } if id == "load"));
+        let Node::Table { columns, rows, .. } = &children[6] else { panic!() };
+        assert_eq!(columns[1].align, Align::End);
+        assert_eq!(columns[0].width, None);
+        assert_eq!(rows[0].bar, Some(Num(0.4)));
+        assert!(rows[1].dim);
+        // The table's two rows count as nodes.
+        assert_eq!(node.count(), 14);
         assert_eq!(node.depth(), 3);
         // Round trip.
         let again: Node = serde_json::from_str(&serde_json::to_string(&node).unwrap()).unwrap();
