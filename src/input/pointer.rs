@@ -211,6 +211,10 @@ impl Irin {
         if let Some(hit) = self.peek_hit(&output, pos) {
             return hit;
         }
+        // And a hidden rail's strip on the screen's edge.
+        if let Some(hit) = self.strip_hit(&output, pos) {
+            return hit;
+        }
 
         for (i, &ws) in workspaces.iter().enumerate() {
             let Some(workspace) = self.workspace(ws) else { continue };
@@ -322,6 +326,21 @@ impl Irin {
 
     /// The strip slot under `pos` on a workspace (its exact projected shape), with the window of
     /// its preview under the point.
+    /// What's under `pos` on a hidden rail's strip on `output` (while the peek over it is less
+    /// than half out): a board's icon brings the board up; the rest of the boards' island keeps
+    /// clicks off the windows under it. The clock island is the menu island's.
+    fn strip_hit(&self, output: &smithay::output::Output, pos: Point<f64, Logical>) -> Option<PointerHit> {
+        if self.peek_progress(output) >= 0.5 {
+            return None;
+        }
+        let strip = self.edge_strip(output)?;
+        let ws = self.rail_workspace(output)?;
+        if let Some(index) = strip.tiles.iter().position(|t| t.contains(pos)) {
+            return Some(PointerHit::Slot { workspace: ws, index, window: None });
+        }
+        strip.boards.filter(|b| b.contains(pos)).map(|_| PointerHit::Blocked)
+    }
+
     /// What's under `pos` in a rail peeking out on `output` (once it's mostly out): a board's
     /// slot (and the window there), or the column itself, which keeps clicks off the canvas.
     fn peek_hit(&self, output: &smithay::output::Output, pos: Point<f64, Logical>) -> Option<PointerHit> {

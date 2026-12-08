@@ -184,7 +184,9 @@ void main() {
 
 /// A surface's blurred backdrop (unit 1), through `blur_map` (element to copy coordinates),
 /// cut to rounded corners: `radii` in pixels of what's drawn, top-left, top-right, bottom-right,
-/// bottom-left.
+/// bottom-left. With a `notch` (x: -1 the screen's left edge, 1 its right, 0 none; y: the curve's
+/// radius in pixels) it's an island growing out of that edge: the rounded body between `notch.y`
+/// from the top and the bottom, and above and below it the concave curves where it meets the edge.
 const BLUR_BEHIND: &str = r#"
 precision highp float;
 varying vec2 v_coords;
@@ -193,13 +195,33 @@ uniform float alpha;
 uniform sampler2D src_tex;
 uniform mat3 blur_map;
 uniform vec4 radii;
+uniform vec2 notch;
+
+float rounded(vec2 p, vec2 box) {
+    vec2 c = p - box * 0.5;
+    float r = c.x < 0.0 ? (c.y < 0.0 ? radii.x : radii.w) : (c.y < 0.0 ? radii.y : radii.z);
+    vec2 q = abs(c) - (box * 0.5 - vec2(r));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    return clamp(0.5 - d, 0.0, 1.0);
+}
 
 void main() {
-    vec2 c = v_coords * size - size * 0.5;
-    float r = c.x < 0.0 ? (c.y < 0.0 ? radii.x : radii.w) : (c.y < 0.0 ? radii.y : radii.z);
-    vec2 q = abs(c) - (size * 0.5 - vec2(r));
-    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-    float clip = clamp(0.5 - d, 0.0, 1.0);
+    vec2 p = v_coords * size;
+    float f = notch.y;
+    float clip;
+    if (notch.x == 0.0 || f <= 0.0) {
+        clip = rounded(p, size);
+    } else {
+        // How far from the screen's edge, and how far above or below the body.
+        float ex = notch.x < 0.0 ? p.x : size.x - p.x;
+        float beyond = max(f - p.y, p.y - (size.y - f));
+        if (beyond > 0.0) {
+            float d = length(vec2(ex - f, beyond - f));
+            clip = ex < f ? clamp(d - f + 0.5, 0.0, 1.0) : 0.0;
+        } else {
+            clip = rounded(p - vec2(0.0, f), vec2(size.x, size.y - 2.0 * f));
+        }
+    }
     vec2 tc = (blur_map * vec3(v_coords, 1.0)).xy;
     gl_FragColor = texture2D(src_tex, tc) * (alpha * clip);
 }
@@ -257,6 +279,7 @@ impl Shaders {
                 UniformName::new("src_tex", UniformType::_1i),
                 UniformName::new("blur_map", UniformType::Matrix3x3),
                 UniformName::new("radii", UniformType::_4f),
+                UniformName::new("notch", UniformType::_2f),
             ],
         )?;
         Ok(Shaders { thumbnail, border, clipped_surface, blur_show, blur_behind })

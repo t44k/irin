@@ -285,6 +285,13 @@ impl Plugin for Settings {
             // The island and the rail under it, on the screen's left or right (every monitor;
             // `[[output]] rail_side` for one).
             choice_row("Side", "rail-side", &["Left", "Right"], usize::from(config.layout.stage.side == crate::config::RailSide::Right)),
+            // Hidden (Mod+M) keeps the clock and the boards' icons on the screen's edge.
+            Node::Toggle {
+                id: "rail-strip".into(),
+                label: Some("Slim strip when hidden".into()),
+                value: config.layout.stage.hidden_strip,
+                enabled: true,
+            },
         ];
         menubar.extend(widgets.iter().map(|w| widget_row(config, w)));
         let mut toolbar = vec![
@@ -419,6 +426,7 @@ impl Plugin for Settings {
                 }
             }
             UiEvent::Toggle { id, value } if id == "clock" => out.push(set(&["menu", "clock"], EditValue::Bool(value))),
+            UiEvent::Toggle { id, value } if id == "rail-strip" => out.push(set(&["layout", "rail", "hidden_strip"], EditValue::Bool(value))),
             UiEvent::Step { id, delta } if id == "scheme" => {
                 let current = SCHEMES.iter().position(|(s, _, _)| *s == config.theme.scheme).unwrap_or(0) as isize;
                 let next = (current + isize::from(delta)).rem_euclid(SCHEMES.len() as isize) as usize;
@@ -489,6 +497,15 @@ mod tests {
         assert_eq!(top, vec!["cpu".to_string(), "workspace".into()]);
         assert!(reordered(&config, "workspace", -1).is_none());
         assert!(reordered(&config, "volume", 1).is_none());
+    }
+
+    #[test]
+    fn the_strip_switch_writes_the_rail_table() {
+        let edits = [ConfigEdit::set(&["layout", "rail", "hidden_strip"], EditValue::Bool(false))];
+        let text = crate::config::edit::apply(crate::config::DEFAULT_CONFIG, &edits).unwrap();
+        let config = Config::parse(&text, None).unwrap();
+        assert!(!config.layout.stage.hidden_strip);
+        assert_eq!(text.matches("hidden_strip").count(), 1, "set in place, not added again");
     }
 
     #[test]

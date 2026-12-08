@@ -1,5 +1,6 @@
-//! The compact rail (an icon tile per board) and the peek: the full rail drawn over the canvas
-//! while a compact or hidden rail is hovered.
+//! The compact rail (an icon tile per board), the hidden rail's strip on the screen's edge (a
+//! smaller one per board, under the clock island) and the peek: the full rail drawn over the
+//! canvas while a compact or hidden rail is hovered.
 
 use std::collections::HashMap;
 
@@ -15,6 +16,7 @@ use super::thumbnail::{Fill, PlaneParams};
 use super::{OutputElements, PlaneKey, SlotBlur, plane_element};
 use crate::config::{Color, RailMode};
 use crate::layout::SlotView;
+use crate::layout::set::SetId;
 use crate::layout::tiling::Rect;
 use crate::state::Irin;
 use crate::ui::{key_of, rounded_rect, set_color};
@@ -69,97 +71,31 @@ impl Irin {
         for slot in &workspace.slots {
             let owner = slot.ghost.unwrap_or(ws);
             let Some(set) = self.workspace(owner).and_then(|w| w.strip.index_of(slot.set).map(|i| &w.strip.sets[i])) else { continue };
-            // Where its windows are on the board, bottom to top: this workspace's own boards
-            // from their placements, a pinned one from elsewhere from its preview.
-            let rects: Vec<(WindowId, Rect)> = match slot.ghost {
-                None => workspace
-                    .placements
-                    .iter()
-                    .filter_map(|p| p.strip().filter(|v| v.set == slot.set).map(|v| (p.id, v.sub)))
-                    .collect(),
-                Some(_) => workspace.ghosts.iter().find(|g| g.set == slot.set).map(|g| g.previews.clone()).unwrap_or_default(),
-            };
-            let windows = rects
-                .into_iter()
-                .map(|(id, r)| {
-                    let app_id = self.window(id).map(|w| w.app_id.clone()).filter(|a| !a.is_empty());
-                    let icon = app_id.as_deref().and_then(|a| self.launcher.index.find(a).and_then(|app| app.icon.clone()).or_else(|| Some(a.to_lowercase())));
-                    let initial = app_id.and_then(|a| a.rsplit('.').next().and_then(|s| s.chars().next())).map(|c| c.to_ascii_uppercase());
-                    Mini { rect: [r.loc.x, r.loc.y, r.size.w, r.size.h].map(f64::to_bits), icon, initial }
-                })
-                .collect();
             let r = slot.slot;
             tiles.push(Tile {
                 rect: [r.loc.x - bounds.loc.x, r.loc.y - bounds.loc.y, r.size.w, r.size.h].map(f64::to_bits),
-                windows,
+                windows: self.board_minis(ws, slot.set, slot.ghost),
                 count: set.windows().count(),
                 current: slot.current,
                 empty: slot.empty,
                 pinned: slot.pinned,
             });
         }
-        let side = first.slot.size.w.min(first.slot.size.h);
-        let px = ((side * 0.62) * scale).round().max(1.0) as u32;
-        let theme = self.config.ui.icon_theme.clone();
-        let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
-        for name in tiles.iter().flat_map(|t| t.windows.iter().filter_map(|m| m.icon.clone())) {
-            if let Some(image) = self.icons.get(&name, px, &theme) {
-                images.insert(name, image.clone());
-            }
-        }
+        let images = self.tile_images(&tiles, first.slot.size.w.min(first.slot.size.h), scale);
         let mut ready: Vec<&String> = images.keys().collect();
         ready.sort();
         let local = Rectangle::new(origin - output_loc, bounds.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
         let key = key_of(((geometry.size.w, geometry.size.h, scale.to_bits()), &tiles, ready, self.theme.generation));
-        let colors = self.theme.colors.clone();
+        let colors = self.theme.colors;
         let font = crate::ui::node::text::Fonts::new(&self.config.ui);
+        let bg = colors.bg.0;
+        let plates = (Color([bg[0], bg[1], bg[2], bg[3] * 0.85]), Color([bg[0], bg[1], bg[2], bg[3] * 0.55]));
         let buffer = self.renderables.rails.entry(output.name()).or_default();
         buffer.update(renderer, key, geometry.size, |cr| {
             cr.scale(scale, scale);
             for tile in &tiles {
-                let [x, y, w, h] = tile.rect.map(f64::from_bits);
-                let r = 8.0f64.min(w / 3.0);
-                rounded_rect(cr, x, y, w, h, [r; 4]);
-                let bg = colors.bg.0;
-                set_color(cr, Color([bg[0], bg[1], bg[2], bg[3] * if tile.empty { 0.55 } else { 0.85 }]));
-                let _ = cr.fill();
-                let (cx, cy, s) = (x + w / 2.0, y + h / 2.0, w.min(h));
-                if tile.empty {
-                    set_color(cr, colors.inactive);
-                    cr.set_line_width(2.0);
-                    cr.move_to(cx - s * 0.18, cy);
-                    cr.line_to(cx + s * 0.18, cy);
-                    cr.move_to(cx, cy - s * 0.18);
-                    cr.line_to(cx, cy + s * 0.18);
-                    let _ = cr.stroke();
-                } else {
-                    draw_board_map(cr, (x, y, w, h), &tile.windows, &images, &colors, &font);
-                }
-                // Tabs behind others don't show on the map: how many windows the board has.
-                if tile.count > tile.windows.len() && tile.count > 1 && !tile.empty {
-                    let (bx, by, br) = (x + w - 7.0, y + h - 7.0, 7.0);
-                    cr.arc(bx, by, br, 0.0, std::f64::consts::TAU);
-                    set_color(cr, colors.accent);
-                    let _ = cr.fill();
-                    let layout = crate::ui::node::text::layout_on(cr, &font.scaled(0.7, true), &tile.count.min(99).to_string(), None, false);
-                    let (tw, th) = crate::ui::layout_size(&layout);
-                    cr.move_to(bx - tw / 2.0, by - th / 2.0);
-                    set_color(cr, colors.on_accent);
-                    pangocairo::functions::show_layout(cr, &layout);
-                }
-                let ring = match (tile.current, tile.pinned) {
-                    (true, true) => Some((colors.pinned, 2.0)),
-                    (true, false) => Some((colors.accent, 2.0)),
-                    (false, true) => Some((colors.pinned_inactive, 1.5)),
-                    (false, false) => None,
-                };
-                if let Some((color, width)) = ring {
-                    rounded_rect(cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, [r; 4]);
-                    set_color(cr, color);
-                    cr.set_line_width(width);
-                    let _ = cr.stroke();
-                }
+                draw_tile(cr, tile, plates, &images, &colors, &font);
             }
         });
         if let Some(element) = buffer.element(geometry.loc, 1.0) {
@@ -167,8 +103,123 @@ impl Irin {
         }
     }
 
-    /// The peek: the full rail growing out of the compact one (or in from the screen's edge on
-    /// its side) over the canvas, on the panel colour over a blur of the windows behind.
+    /// The hidden rail's strip on `output`, under its clock island (the menu island's): the
+    /// boards' island growing out of the screen's edge, a small tile per board as the compact
+    /// rail has them, over a blur of what's behind; fading as the peek comes out over it.
+    pub(super) fn strip_elements(&mut self, renderer: &mut GlesRenderer, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
+        let Some(strip) = self.edge_strip(output) else { return };
+        let Some(island) = strip.boards else { return };
+        let alpha = 1.0 - self.peek_progress(output);
+        if alpha <= 0.0 {
+            return;
+        }
+        let Some(ws) = self.rail_workspace(output) else { return };
+        if self.launcher.index.apps.is_empty() {
+            self.launcher.index.refresh();
+        }
+        let Some(current) = self.workspace(ws).map(|w| w.strip.current) else { return };
+        let output_loc = output_geometry(output).loc.to_f64();
+        let body: Rectangle<i32, Physical> = Rectangle::new(island.loc - output_loc, island.size).to_physical_precise_round(scale);
+        let fillet = (crate::wm::rail::STRIP_FILLET * scale).round() as i32;
+        let geometry: Rectangle<i32, Physical> =
+            Rectangle::new((body.loc.x, body.loc.y - fillet).into(), (body.size.w, body.size.h + 2 * fillet).into());
+        let f = f64::from(fillet) / scale;
+        let mut tiles = Vec::new();
+        for (entry, rect) in self.rail_entries(ws).iter().zip(&strip.tiles) {
+            let ghost = (entry.owner != ws).then_some(entry.owner);
+            let Some(set) = self.workspace(entry.owner).and_then(|w| w.strip.sets.get(entry.index)) else { continue };
+            let (count, empty) = (set.windows().count(), set.is_empty());
+            tiles.push(Tile {
+                rect: [rect.loc.x - island.loc.x, rect.loc.y - island.loc.y + f, rect.size.w, rect.size.h].map(f64::to_bits),
+                windows: self.board_minis(ws, entry.set, ghost),
+                count,
+                current: ghost.is_none() && entry.index == current,
+                empty,
+                pinned: entry.pinned,
+            });
+        }
+        let images = self.tile_images(&tiles, strip.tiles.first().map_or(1.0, |t| t.size.w), scale);
+        let mut ready: Vec<&String> = images.keys().collect();
+        ready.sort();
+        let side = strip.side;
+        let key = key_of(((geometry.size.w, geometry.size.h, scale.to_bits()), side.name(), &tiles, ready, self.theme.generation));
+        let colors = self.theme.colors;
+        let palette = self.theme.palette.clone();
+        let font = crate::ui::node::text::Fonts::new(&self.config.ui);
+        let radius = self.config.ui.radius.min(island.size.w / 3.0);
+        // On the island's own colour the tiles are just a shade lighter.
+        let hl = colors.highlight.0;
+        let plates = (colors.highlight, Color([hl[0], hl[1], hl[2], hl[3] * 0.5]));
+        let buffer = self.renderables.strips.entry(output.name()).or_default();
+        buffer.update(renderer, key, geometry.size, |cr| {
+            cr.scale(scale, scale);
+            let (w, h) = (island.size.w, island.size.h);
+            crate::ui::edge_island(cr, side, (0.0, f, w, h), radius, f, true);
+            set_color(cr, colors.bg);
+            let _ = cr.fill();
+            crate::irinmenu::menubar::stroke_edge_border(cr, side, (w, h), radius, f, &palette);
+            for tile in &tiles {
+                draw_tile(cr, tile, plates, &images, &colors, &font);
+            }
+        });
+        if let Some(element) = buffer.element(geometry.loc, alpha as f32) {
+            out.push(OutputElements::Ui(element));
+        }
+        if let Some(blurring) = self.renderables.blurring.clone() {
+            let shape = super::edge_blur_shape(geometry, side, fillet, (radius * scale) as f32);
+            let entry = self
+                .renderables
+                .strip_blurs
+                .entry(output.name())
+                .or_insert_with(|| SlotBlur { id: Id::new(), commit: CommitCounter::default(), shape: Default::default() });
+            if entry.shape != shape {
+                entry.shape = shape;
+                entry.commit.increment();
+            }
+            let (area, radii) = (entry.shape.0, entry.shape.2);
+            let element = blurring
+                .area_element(entry.id.clone(), entry.commit, area, entry.shape.1.clone(), radii, alpha as f32)
+                .with_notch(side == crate::config::RailSide::Left, fillet as f32);
+            out.push(OutputElements::Backdrop(element));
+        }
+    }
+
+    /// A board's windows as its tile maps them, bottom to top: where each is on the board, with
+    /// its app's icon (or initial). This workspace's own boards go by their placements, a pinned
+    /// one from elsewhere (`ghost`) by its preview.
+    fn board_minis(&self, ws: WorkspaceId, set: SetId, ghost: Option<WorkspaceId>) -> Vec<Mini> {
+        let Some(workspace) = self.workspace(ws) else { return Vec::new() };
+        let rects: Vec<(WindowId, Rect)> = match ghost {
+            None => workspace.placements.iter().filter_map(|p| p.strip().filter(|v| v.set == set).map(|v| (p.id, v.sub))).collect(),
+            Some(_) => workspace.ghosts.iter().find(|g| g.set == set).map(|g| g.previews.clone()).unwrap_or_default(),
+        };
+        rects
+            .into_iter()
+            .map(|(id, r)| {
+                let app_id = self.window(id).map(|w| w.app_id.clone()).filter(|a| !a.is_empty());
+                let icon = app_id.as_deref().and_then(|a| self.launcher.index.find(a).and_then(|app| app.icon.clone()).or_else(|| Some(a.to_lowercase())));
+                let initial = app_id.and_then(|a| a.rsplit('.').next().and_then(|s| s.chars().next())).map(|c| c.to_ascii_uppercase());
+                Mini { rect: [r.loc.x, r.loc.y, r.size.w, r.size.h].map(f64::to_bits), icon, initial }
+            })
+            .collect()
+    }
+
+    /// The app icons `tiles` show, for tiles `side` wide, by name (those loaded so far).
+    fn tile_images(&mut self, tiles: &[Tile], side: f64, scale: f64) -> HashMap<String, cairo::ImageSurface> {
+        let px = ((side * 0.62) * scale).round().max(1.0) as u32;
+        let theme = self.config.ui.icon_theme.clone();
+        let mut images = HashMap::new();
+        for name in tiles.iter().flat_map(|t| t.windows.iter().filter_map(|m| m.icon.clone())) {
+            if let Some(image) = self.icons.get(&name, px, &theme) {
+                images.insert(name, image.clone());
+            }
+        }
+        images
+    }
+
+    /// The peek: the full rail growing out of the compact one or the hidden one's strip (or in
+    /// from the screen's edge on its side) over the canvas, on the panel colour over a blur of the
+    /// windows behind.
     pub(super) fn peek_elements(&mut self, shaders: &Shaders, output: &Output, scale: f64, out: &mut Vec<OutputElements>) {
         let p = self.peek_progress(output);
         if p <= 0.0 {
@@ -182,6 +233,8 @@ impl Irin {
         }
         let full = self.full_strip_layout(ws, output);
         let mode = self.rail_mode(output);
+        // A hidden rail's strip: the peek grows out of it as out of the compact rail.
+        let strip = self.edge_strip(output);
         let geo = output_geometry(output).to_f64();
         let right = self.rail_side(output) == crate::config::RailSide::Right;
         let geo_right = geo.loc.x + geo.size.w;
@@ -196,8 +249,10 @@ impl Irin {
             .filter(|(_, entry)| !(entry.pinned && self.config.menu.enabled))
             .filter_map(|(position, entry)| {
                 let target = full.slots.get(position)?;
-                let start = match mode {
-                    RailMode::Compact => workspace.slots.get(position).map_or(target.rect, |s| s.slot),
+                let tile = strip.as_ref().and_then(|s| s.tiles.get(position)).copied();
+                let start = match (mode, tile) {
+                    (RailMode::Compact, _) => workspace.slots.get(position).map_or(target.rect, |s| s.slot),
+                    (_, Some(tile)) => tile,
                     _ => {
                         let x = if right { target.rect.loc.x + away } else { target.rect.loc.x - away };
                         Rectangle::new((x, target.rect.loc.y).into(), target.rect.size)
@@ -225,6 +280,7 @@ impl Irin {
         let start_w = match (mode, right) {
             (RailMode::Compact, false) => full.column.loc.x - geo.loc.x + self.compact_width(),
             (RailMode::Compact, true) => geo_right - (full.column.loc.x + full.column.size.w) + self.compact_width(),
+            _ if strip.is_some() => crate::wm::rail::STRIP_W,
             _ => 0.0,
         };
         let width = (start_w + (away - start_w) * p).max(1.0);
@@ -269,6 +325,66 @@ impl Irin {
             let element = blurring.area_element(entry.id.clone(), entry.commit, area, entry.shape.1.clone(), radii, p as f32);
             out.push(OutputElements::Backdrop(element));
         }
+    }
+}
+
+/// A board's tile: on a plate (`plates`: a board's, the empty one's), its windows' map, the empty
+/// board's "+", a count when tabs hide windows (a dot on a small tile), and a ring for the current
+/// and pinned boards.
+fn draw_tile(
+    cr: &cairo::Context,
+    tile: &Tile,
+    plates: (Color, Color),
+    images: &HashMap<String, cairo::ImageSurface>,
+    colors: &crate::theme::Colors,
+    font: &crate::ui::node::text::Fonts,
+) {
+    let [x, y, w, h] = tile.rect.map(f64::from_bits);
+    let r = 8.0f64.min(w / 4.0);
+    rounded_rect(cr, x, y, w, h, [r; 4]);
+    set_color(cr, if tile.empty { plates.1 } else { plates.0 });
+    let _ = cr.fill();
+    let (cx, cy, s) = (x + w / 2.0, y + h / 2.0, w.min(h));
+    if tile.empty {
+        set_color(cr, colors.inactive);
+        cr.set_line_width(if s < 36.0 { 1.5 } else { 2.0 });
+        cr.move_to(cx - s * 0.18, cy);
+        cr.line_to(cx + s * 0.18, cy);
+        cr.move_to(cx, cy - s * 0.18);
+        cr.line_to(cx, cy + s * 0.18);
+        let _ = cr.stroke();
+    } else {
+        draw_board_map(cr, (x, y, w, h), &tile.windows, images, colors, font);
+    }
+    // Tabs behind others don't show on the map: how many windows the board has.
+    if tile.count > tile.windows.len() && tile.count > 1 && !tile.empty {
+        if s < 36.0 {
+            cr.arc(x + w - 4.0, y + h - 4.0, 3.0, 0.0, std::f64::consts::TAU);
+            set_color(cr, colors.accent);
+            let _ = cr.fill();
+        } else {
+            let (bx, by, br) = (x + w - 7.0, y + h - 7.0, 7.0);
+            cr.arc(bx, by, br, 0.0, std::f64::consts::TAU);
+            set_color(cr, colors.accent);
+            let _ = cr.fill();
+            let layout = crate::ui::node::text::layout_on(cr, &font.scaled(0.7, true), &tile.count.min(99).to_string(), None, false);
+            let (tw, th) = crate::ui::layout_size(&layout);
+            cr.move_to(bx - tw / 2.0, by - th / 2.0);
+            set_color(cr, colors.on_accent);
+            pangocairo::functions::show_layout(cr, &layout);
+        }
+    }
+    let ring = match (tile.current, tile.pinned) {
+        (true, true) => Some((colors.pinned, 2.0)),
+        (true, false) => Some((colors.accent, 2.0)),
+        (false, true) => Some((colors.pinned_inactive, 1.5)),
+        (false, false) => None,
+    };
+    if let Some((color, width)) = ring {
+        rounded_rect(cr, x + 1.0, y + 1.0, w - 2.0, h - 2.0, [r; 4]);
+        set_color(cr, color);
+        cr.set_line_width(width);
+        let _ = cr.stroke();
     }
 }
 

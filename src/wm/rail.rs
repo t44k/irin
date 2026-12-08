@@ -1,6 +1,8 @@
 //! How the menu island and the board rail show on an output: full, compact (an icon column, the
-//! clock as hour over minute) or hidden. Hovering a compact rail, or a hidden one's screen edge,
-//! expands it (the peek): a full-size overlay above the canvas, whose windows stay where they are.
+//! clock as hour over minute) or hidden (by default keeping a slim strip on the screen's edge,
+//! over the canvas: the clock island, then the boards' icons). Hovering a compact rail, a hidden
+//! one's strip or its screen edge expands it (the peek): a full-size overlay above the canvas,
+//! whose windows stay where they are.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -11,7 +13,7 @@ use smithay::utils::{Logical, Point, Rectangle};
 
 use super::WorkspaceId;
 use super::output_geometry;
-use crate::config::RailMode;
+use crate::config::{RailMode, RailSide};
 use crate::layout::SlotView;
 use crate::layout::stage::{BandParams, Slot, StageParams, StripLayout, pinned_band, strip_layout};
 use crate::layout::tiling::Rect;
@@ -26,6 +28,18 @@ pub const COMPACT_MARGIN: f64 = 8.0;
 const COMPACT_SPACING: f64 = 8.0;
 /// A hidden rail peeks out when the pointer touches the screen's edge on its side, this wide.
 const EDGE: f64 = 2.0;
+/// The slim strip a hidden rail keeps on the screen's edge: its width, how far it keeps from the
+/// screen's top and bottom at least, the concave curves where its islands meet the edge, the
+/// space between its two islands (their curves included), and around and between the board
+/// icons (logical px).
+pub const STRIP_W: f64 = 32.0;
+const STRIP_TOP: f64 = 50.0;
+pub const STRIP_FILLET: f64 = 8.0;
+const STRIP_GAP: f64 = 2.0 * STRIP_FILLET + 10.0;
+const STRIP_PAD: f64 = 4.0;
+const STRIP_SPACING: f64 = 6.0;
+/// The smallest a board's icon gets when many boards share the strip.
+const STRIP_MIN_TILE: f64 = 12.0;
 /// How long the peek takes to open or close, and how long it stays after the pointer left.
 const PEEK: Duration = Duration::from_millis(170);
 const LEAVE: Duration = Duration::from_millis(350);
@@ -127,6 +141,52 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
+/// The slim strip a hidden rail keeps on the screen's edge, in global logical coordinates: the
+/// clock island at the top (with the menu island on), then the boards' island with an icon per
+/// board in rail order. Both grow out of the edge on `side`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeStrip {
+    pub side: RailSide,
+    pub clock: Option<Rect>,
+    pub boards: Option<Rect>,
+    pub tiles: Vec<Rect>,
+}
+
+impl EdgeStrip {
+    /// `pos` is on one of its islands (the curves at the edge aside).
+    pub fn contains(&self, pos: Point<f64, Logical>) -> bool {
+        self.clock.iter().chain(self.boards.iter()).any(|r| r.contains(pos))
+    }
+}
+
+/// The strip on a screen `geo` whose windows keep inside `area`: the clock island `clock_h` tall
+/// (none without the menu island) at least `STRIP_TOP` from the screen's top and never above the
+/// windows' area (a bar there), then `boards` icons, smaller when they wouldn't fit above the
+/// same margin at the bottom.
+pub fn edge_strip_layout(geo: Rect, area: Rect, side: RailSide, clock_h: Option<f64>, boards: usize) -> EdgeStrip {
+    let x = match side {
+        RailSide::Left => geo.loc.x,
+        RailSide::Right => geo.loc.x + geo.size.w - STRIP_W,
+    };
+    let top = (geo.loc.y + STRIP_TOP).max(area.loc.y);
+    let bottom = geo.loc.y + geo.size.h - STRIP_TOP;
+    let clock = clock_h.map(|h| Rectangle::new((x, top).into(), (STRIP_W, h).into()));
+    let start = clock.map_or(top, |c| c.loc.y + c.size.h + STRIP_GAP);
+    let (mut tiles, mut island) = (Vec::new(), None);
+    if boards > 0 {
+        let n = boards as f64;
+        let natural = STRIP_W - 2.0 * STRIP_PAD;
+        let room = bottom - start - 2.0 * STRIP_PAD;
+        let k = (room / (n * natural + (n - 1.0) * STRIP_SPACING)).clamp(STRIP_MIN_TILE / natural, 1.0);
+        let (tile, spacing) = (natural * k, STRIP_SPACING * k);
+        island = Some(Rectangle::new((x, start).into(), (STRIP_W, 2.0 * STRIP_PAD + n * tile + (n - 1.0) * spacing).into()));
+        tiles = (0..boards)
+            .map(|i| Rectangle::new((x + (STRIP_W - tile) / 2.0, start + STRIP_PAD + i as f64 * (tile + spacing)).into(), (tile, tile).into()))
+            .collect();
+    }
+    EdgeStrip { side, clock, boards: island, tiles }
+}
+
 impl Irin {
     /// How the island and rail show on `output`: as chosen at runtime, else its `[[output]]
     /// rail`, else `[layout.rail] mode`.
@@ -178,6 +238,26 @@ impl Irin {
     pub fn rail_side(&self, output: &Output) -> crate::config::RailSide {
         let description = crate::backend::udev::output_description(output);
         self.config.output_config(&output.name(), &description).and_then(|o| o.rail_side).unwrap_or(self.config.layout.stage.side)
+    }
+
+    /// The slim strip a hidden rail keeps on `output`'s edge (`[layout.rail] hidden_strip`),
+    /// while nothing covers it: not locked, no fullscreen or maximized window up.
+    pub fn edge_strip(&self, output: &Output) -> Option<EdgeStrip> {
+        if self.rail_mode(output) != RailMode::Hidden || !self.config.layout.stage.hidden_strip || self.is_locked() {
+            return None;
+        }
+        let os = self.output_state(output)?;
+        let ws = self.rail_workspace(output)?;
+        if !self.workspace(ws)?.has_strip {
+            return None;
+        }
+        let covered = |ws| self.workspace(ws).is_some_and(|w| w.set().fullscreen.or(w.set().maximized).is_some());
+        if covered(os.workspace) || os.special.is_some_and(covered) {
+            return None;
+        }
+        let area = self.workspace_area(os.workspace, output);
+        let clock = self.config.menu.enabled.then(|| self.compact_island_height(output));
+        Some(edge_strip_layout(output_geometry(output).to_f64(), area, self.rail_side(output), clock, self.rail_entries(ws).len()))
     }
 
     /// The rail's layout parameters on `output` now (`None`: hidden).
@@ -502,8 +582,21 @@ impl Irin {
                 };
                 Some(Rectangle::new((x, full.loc.y).into(), (wide, high).into()))
             }
-            RailMode::Hidden if e <= 0.0 => None,
             RailMode::Hidden => {
+                // Growing out of the strip's clock island: wider and taller at once, and past
+                // halfway (drawn full by then) leaving the screen's edge for its place.
+                if let Some(clock) = self.edge_strip(output).and_then(|s| s.clock) {
+                    let (wide, high) = (lerp(clock.size.w, full.size.w, e), lerp(clock.size.h, full.size.h, e));
+                    let off = ((e - 0.5) * 2.0).clamp(0.0, 1.0);
+                    let x = match self.rail_side(output) {
+                        RailSide::Left => lerp(clock.loc.x, full.loc.x, off),
+                        RailSide::Right => lerp(clock.loc.x + clock.size.w, full.loc.x + full.size.w, off) - wide,
+                    };
+                    return Some(Rectangle::new((x, lerp(clock.loc.y, full.loc.y, e)).into(), (wide, high).into()));
+                }
+                if e <= 0.0 {
+                    return None;
+                }
                 let geo = output_geometry(output).to_f64();
                 let x = match self.rail_side(output) {
                     crate::config::RailSide::Left => {
@@ -522,7 +615,22 @@ impl Irin {
 
     /// The island is drawn compact (the clock as hour over minute) rather than full.
     pub fn island_compact(&self, output: &Output) -> bool {
-        self.rail_mode(output) == RailMode::Compact && self.island_expansion(output) < 0.5
+        self.island_icons_only(output) && self.island_expansion(output) < 0.5
+    }
+
+    /// The island is drawn as the strip's clock island, growing out of the screen's edge.
+    pub fn island_strip(&self, output: &Output) -> bool {
+        self.rail_mode(output) == RailMode::Hidden && self.island_compact(output)
+    }
+
+    /// Folded, the island is icons-only (the clock as hour over minute, the bell, what stays on
+    /// screen): compact, or a hidden rail's strip.
+    pub fn island_icons_only(&self, output: &Output) -> bool {
+        match self.rail_mode(output) {
+            RailMode::Compact => true,
+            RailMode::Hidden => self.edge_strip(output).is_some_and(|s| s.clock.is_some()),
+            RailMode::Full => false,
+        }
     }
 
     /// Where hovering keeps the rail expanded, or (`open` false) makes it expand: the compact
@@ -556,12 +664,13 @@ impl Irin {
         })
     }
 
-    /// The pointer moved to `pos`: over a compact rail (or a hidden one's edge) the rail
-    /// expands, and folds back a moment after the pointer left.
+    /// The pointer moved to `pos`: over a compact rail (or a hidden one's strip or edge) the
+    /// rail expands, and folds back a moment after the pointer left.
     pub fn rail_motion(&mut self, pos: Point<f64, Logical>) {
         let over = self.outputs.iter().map(|o| o.output.clone()).find(|o| {
             let open = self.rail.peeks.get(&o.name()).is_some_and(|p| p.to > 0.0);
-            self.rail_region(o, open).is_some_and(|r| r.contains(pos)) && !self.is_locked()
+            let strip = || self.edge_strip(o).is_some_and(|s| s.contains(pos));
+            (self.rail_region(o, open).is_some_and(|r| r.contains(pos)) || strip()) && !self.is_locked()
         });
         let hover = over.map(|o| o.name());
         if hover == self.rail.hover {
@@ -623,6 +732,61 @@ impl Irin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn the_strip_sits_on_the_edge_under_its_top_margin() {
+        let geo = rect(0.0, 0.0, 1920.0, 1080.0);
+        let area = rect(8.0, 8.0, 1904.0, 1064.0);
+        let strip = edge_strip_layout(geo, area, RailSide::Left, Some(76.0), 3);
+        // The clock island from 50 px down, against the left edge, 32 px wide.
+        assert_eq!(strip.clock, Some(rect(0.0, 50.0, 32.0, 76.0)));
+        // The boards' island under it, past both islands' curves and a gap.
+        let boards = strip.boards.unwrap();
+        assert_eq!(boards.loc, (0.0, 50.0 + 76.0 + STRIP_GAP).into());
+        assert!(boards.loc.y - (50.0 + 76.0) >= 2.0 * STRIP_FILLET);
+        // Three 24 px icons, centred, 6 apart, padded.
+        assert_eq!(strip.tiles.len(), 3);
+        assert_eq!(strip.tiles[0], rect(4.0, boards.loc.y + 4.0, 24.0, 24.0));
+        assert_eq!(strip.tiles[1].loc.y - strip.tiles[0].loc.y, 30.0);
+        assert_eq!(boards.size.h, 4.0 + 3.0 * 24.0 + 2.0 * 6.0 + 4.0);
+        assert!(strip.contains((10.0, 60.0).into()) && strip.contains((10.0, boards.loc.y + 1.0).into()));
+        assert!(!strip.contains((40.0, 60.0).into()) && !strip.contains((10.0, 10.0).into()));
+    }
+
+    #[test]
+    fn the_strip_keeps_below_a_bar_and_mirrors_on_the_right() {
+        // A 60 px bar on top: the windows' area starts lower than the 50 px margin.
+        let geo = rect(1920.0, 0.0, 2560.0, 1440.0);
+        let area = rect(1928.0, 68.0, 2544.0, 1364.0);
+        let strip = edge_strip_layout(geo, area, RailSide::Right, Some(76.0), 1);
+        assert_eq!(strip.clock, Some(rect(1920.0 + 2560.0 - 32.0, 68.0, 32.0, 76.0)));
+        assert_eq!(strip.tiles[0].loc.x, 1920.0 + 2560.0 - 32.0 + 4.0);
+        // Without the menu island the boards start at the top margin; no boards, no island.
+        let strip = edge_strip_layout(rect(0.0, 0.0, 1920.0, 1080.0), rect(8.0, 8.0, 1904.0, 1064.0), RailSide::Left, None, 0);
+        assert_eq!((strip.clock, strip.boards, strip.tiles.len()), (None, None, 0));
+        let strip = edge_strip_layout(rect(0.0, 0.0, 1920.0, 1080.0), rect(8.0, 8.0, 1904.0, 1064.0), RailSide::Left, None, 2);
+        assert_eq!(strip.boards.unwrap().loc.y, 50.0);
+    }
+
+    #[test]
+    fn many_boards_shrink_to_fit_the_strip() {
+        let geo = rect(0.0, 0.0, 1280.0, 720.0);
+        let strip = edge_strip_layout(geo, rect(8.0, 8.0, 1264.0, 704.0), RailSide::Left, Some(76.0), 20);
+        let boards = strip.boards.unwrap();
+        assert!(boards.loc.y + boards.size.h <= 720.0 - STRIP_TOP + 0.01);
+        let side = strip.tiles[0].size.w;
+        assert!((STRIP_MIN_TILE..24.0).contains(&side));
+        // Still centred and in order.
+        assert!((strip.tiles[0].loc.x - (32.0 - side) / 2.0).abs() < 1e-9);
+        assert!(strip.tiles.windows(2).all(|w| w[1].loc.y > w[0].loc.y + side));
+        // Past the smallest they stay that size.
+        let strip = edge_strip_layout(geo, rect(8.0, 8.0, 1264.0, 704.0), RailSide::Left, Some(76.0), 200);
+        assert_eq!(strip.tiles[0].size.w, STRIP_MIN_TILE);
+    }
 
     #[test]
     fn the_rail_makes_room_for_one_item() {

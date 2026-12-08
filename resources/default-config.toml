@@ -126,9 +126,13 @@ max_tilt = 82
 perspective = 4.0
 thumbnail_fps = 30
 # full; compact (an icon per board, the clock as hour over minute and the workspace; hovering
-# shows it full over the canvas); hidden (touching the screen's edge on its side shows it). Mod+M
-# cycles them.
+# shows it full over the canvas); hidden (a slim strip on the screen's edge over the windows: the
+# clock and the workspace, then the boards' icons; resting on it, or touching the edge, shows it
+# full). Mod+M cycles them.
 mode = "full"
+# The hidden rail's slim strip (the Settings page switches it); false: nothing shows until the
+# pointer touches the screen's edge.
+hidden_strip = true
 # The menu island and the rail under it on the screen's "left" or "right" (the Settings page
 # switches it; [[output]] rail_side = "right" for one monitor).
 side = "left"

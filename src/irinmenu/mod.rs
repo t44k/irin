@@ -556,8 +556,9 @@ impl Irin {
         let widget_hint = hint.is_none().then(|| hover_widget.as_ref().and_then(|w| self.widget_view(w, Some(output))).and_then(|v| v.hint)).flatten();
         let hint_widget = widget_hint.is_some().then(|| hover_widget.clone()).flatten();
         let hint = hint.or(widget_hint);
-        // The icons-only island shows the bell and what stays on screen under the clock.
-        let compact = self.rail_mode(output) == crate::config::RailMode::Compact;
+        // The icons-only island (compact, or a hidden rail's strip) shows the bell and what stays
+        // on screen under the clock.
+        let compact = self.island_icons_only(output);
         let bell = if compact { self.widget_view("notifications", Some(output)) } else { None };
         let stationary = if compact { self.stationary_icons() } else { Vec::new() };
         BarContent {

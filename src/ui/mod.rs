@@ -240,6 +240,40 @@ pub fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, radii: 
     cr.close_path();
 }
 
+/// An island growing out of the screen's edge on `side` (at `x` for the left, at `x + w` for
+/// the right): flat against the edge, rounded by `radius` away from it, and where it meets the
+/// edge a concave curve of `fillet` above and below, so the path reaches from `y - fillet` to
+/// `y + h + fillet`. Left open (`closed` false), it leaves out the stretch along the edge: an
+/// outline that doesn't run along the screen's edge.
+pub fn edge_island(
+    cr: &cairo::Context,
+    side: crate::config::RailSide,
+    (x, y, w, h): (f64, f64, f64, f64),
+    radius: f64,
+    fillet: f64,
+    closed: bool,
+) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let r = radius.clamp(0.0, (w.min(h) / 2.0).max(0.0));
+    let f = fillet.clamp(0.0, (w - r).max(0.0));
+    // Laid out for the left edge, mirrored for the right (the path keeps where it was put).
+    let matrix = cr.matrix();
+    if side == crate::config::RailSide::Right {
+        cr.translate(2.0 * x + w, 0.0);
+        cr.scale(-1.0, 1.0);
+    }
+    cr.new_sub_path();
+    cr.move_to(x, y - f);
+    cr.arc_negative(x + f, y - f, f, PI, FRAC_PI_2);
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc_negative(x + f, y + h + f, f, -FRAC_PI_2, -PI);
+    if closed {
+        cr.close_path();
+    }
+    cr.set_matrix(matrix);
+}
+
 /// A pango layout for `text` in `font`, ellipsized to `width` (cairo units) when given.
 pub fn text_layout(cr: &cairo::Context, font: &str, text: &str, width: Option<f64>) -> pango::Layout {
     let layout = pangocairo::functions::create_layout(cr);

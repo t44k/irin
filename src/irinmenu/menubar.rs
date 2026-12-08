@@ -397,12 +397,15 @@ impl Style<'_> {
 
 /// The compact island, `width` × `height` logical: the clock as hour over minute and the
 /// workspace in its box in the top `base`, then the bell and the notifications staying on screen
-/// (the bell's box is the "notifications" widget's; an icon's opens its notification).
+/// (the bell's box is the "notifications" widget's; an icon's opens its notification). With
+/// `edge` (a side and a curve's radius) it's the hidden rail strip's clock island, growing out
+/// of the screen's edge on that side: the buffer reaches the curve's radius above and below it.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_compact(
     cr: &cairo::Context,
     scale: f64,
     (width, height, base): (f64, f64, f64),
+    edge: Option<(crate::config::RailSide, f64)>,
     content: &BarContent,
     images: &dyn Fn(&str) -> Option<cairo::ImageSurface>,
     ui: &UiConfig,
@@ -411,16 +414,32 @@ pub fn draw_compact(
 ) -> BarLayout {
     cr.scale(scale, scale);
     let radius = ui.radius.min(width / 3.0);
-    rounded_rect(cr, 0.0, 0.0, width, height, [radius; 4]);
-    set_color(cr, colors.bg);
-    let _ = cr.fill();
-    stroke_border(cr, width, height, radius, palette);
+    match edge {
+        Some((side, fillet)) => {
+            crate::ui::edge_island(cr, side, (0.0, fillet, width, height), radius, fillet, true);
+            set_color(cr, colors.bg);
+            let _ = cr.fill();
+            stroke_edge_border(cr, side, (width, height), radius, fillet, palette);
+            cr.translate(0.0, fillet);
+        }
+        None => {
+            rounded_rect(cr, 0.0, 0.0, width, height, [radius; 4]);
+            set_color(cr, colors.bg);
+            let _ = cr.fill();
+            stroke_border(cr, width, height, radius, palette);
+        }
+    }
     let fonts = Fonts::new(ui);
     let workspace = content.workspace.as_ref();
     let parts: Vec<&str> =
         content.clock.as_deref().map(|c| c.split(|ch: char| !ch.is_alphanumeric()).filter(|p| !p.is_empty()).take(2).collect()).unwrap_or_default();
     let font = fonts.scaled(if parts.len() > 1 { 1.35 } else { 0.9 }, true);
-    let layouts: Vec<_> = parts.iter().map(|p| layout_on(cr, &font, p, Some(width), false)).collect();
+    let mut layouts: Vec<_> = parts.iter().map(|p| layout_on(cr, &font, p, Some(width), false)).collect();
+    // A narrow island (the strip's) steps the hour and minute down when they wouldn't fit.
+    if parts.len() > 1 && layouts.iter().any(|l| layout_size(l).0 > width - 6.0) {
+        let font = fonts.scaled(1.1, true);
+        layouts = parts.iter().map(|p| layout_on(cr, &font, p, Some(width), false)).collect();
+    }
     let label = workspace.and_then(|w| w.text.as_deref()).map(|t| layout_on(cr, &fonts.scaled(0.9, true), t, Some(width), false));
     // Stacked by their ink, not their lines, so the three fit the island's height.
     let ink = |layout: &pango::Layout| {
@@ -718,6 +737,21 @@ pub fn draw(cr: &cairo::Context, scale: f64, card: &Card<'_>, content: &BarConte
     // Last, so nothing inside paints over it.
     stroke_border(cr, width, card_h, ui.radius, palette);
     out
+}
+
+/// The strip's clock island's outline (`edge_island`'s shape `width` × `height` with its
+/// curves `fillet` above and below), inset by half its width, none of it along the screen's edge.
+pub fn stroke_edge_border(cr: &cairo::Context, side: crate::config::RailSide, (width, height): (f64, f64), radius: f64, fillet: f64, palette: &Palette) {
+    let inset = BORDER / 2.0;
+    let x = match side {
+        crate::config::RailSide::Left => 0.0,
+        crate::config::RailSide::Right => inset,
+    };
+    let body = (x, fillet + inset, width - inset, height - BORDER);
+    crate::ui::edge_island(cr, side, body, (radius - inset).max(0.0), fillet + inset, false);
+    set_color(cr, palette.get(Role::Outline).with_alpha(0.6));
+    cr.set_line_width(BORDER);
+    let _ = cr.stroke();
 }
 
 /// The island's outline, inset by half its width so none of it falls off the buffer.
@@ -1808,7 +1842,7 @@ mod tests {
         let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 48, height as i32).unwrap();
         let cr = cairo::Context::new(&surface).unwrap();
         let none = |_: &str| None;
-        let layout = draw_compact(&cr, 1.0, (48.0, height, base), &content, &none, &config.ui, &colors, &palette);
+        let layout = draw_compact(&cr, 1.0, (48.0, height, base), None, &content, &none, &config.ui, &colors, &palette);
         let widgets: Vec<&str> = layout.widgets.iter().map(|(_, id)| id.as_str()).collect();
         assert_eq!(widgets, ["workspace", "notifications", "notifications"], "the workspace's box, the bell, and the +N row");
         let ids: Vec<Option<u32>> = layout.popups.iter().map(|(_, t)| t.id()).collect();
@@ -1817,6 +1851,43 @@ mod tests {
         assert!(workspace.y >= 0.0 && workspace.y + workspace.h <= base, "the workspace's box with the clock: {workspace:?}, base {base}");
         let boxes = layout.popups.iter().map(|(b, _)| b).chain(layout.widgets[1..].iter().map(|(b, _)| b));
         assert!(boxes.into_iter().all(|b| b.y >= base && b.y + b.h <= height + 0.5), "the rest under the clock, inside the island");
+    }
+
+    #[test]
+    fn the_strip_clock_island_grows_out_of_the_edge() {
+        let config = crate::config::Config::default();
+        let palette = Palette::builtin();
+        let colors = crate::theme::resolve(&palette, &config);
+        let content = BarContent {
+            clock: Some("23:58".into()),
+            workspace: Some(WidgetView { text: Some("2".into()), boxed: true, ..Default::default() }),
+            ..Default::default()
+        };
+        let base = compact_base(config.menu.height);
+        let fillet = 8.0;
+        for side in [crate::config::RailSide::Left, crate::config::RailSide::Right] {
+            let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 32, (base + 2.0 * fillet) as i32).unwrap();
+            let cr = cairo::Context::new(&surface).unwrap();
+            let none = |_: &str| None;
+            let layout = draw_compact(&cr, 1.0, (32.0, base, base), Some((side, fillet)), &content, &none, &config.ui, &colors, &palette);
+            drop(cr);
+            // The workspace's box in the body (boxes stay relative to it), inside 32 px.
+            let (workspace, id) = &layout.widgets[0];
+            assert_eq!(id, "workspace");
+            assert!(workspace.x >= 0.0 && workspace.x + workspace.w <= 32.0 && workspace.y >= 0.0 && workspace.y + workspace.h <= base);
+            let stride = surface.stride() as usize;
+            let data = surface.data().unwrap().to_vec();
+            let alpha = |x: usize, y: usize| data[y * stride + x * 4 + 3];
+            let (edge, away) = match side {
+                crate::config::RailSide::Left => (0, 31),
+                crate::config::RailSide::Right => (31, 0),
+            };
+            // Filled against the edge into the curves, not away from it there; rounded away from it.
+            assert!(alpha(edge, 2) > 0, "the curve above reaches the edge ({side:?})");
+            assert_eq!(alpha(away, 2), 0, "nothing beside the curve ({side:?})");
+            assert_eq!(alpha(away, fillet as usize), 0, "the outer corner rounded ({side:?})");
+            assert!(alpha(edge, fillet as usize) > 0, "the edge corner square ({side:?})");
+        }
     }
 
     #[test]

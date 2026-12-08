@@ -85,6 +85,9 @@ pub struct Renderables {
     /// The compact rail, per output, and the blur behind the peek.
     rails: HashMap<String, UiBuffer>,
     peek_blur: Option<SlotBlur>,
+    /// The hidden rail strip's boards island, per output, and the blur behind it.
+    strips: HashMap<String, UiBuffer>,
+    strip_blurs: HashMap<String, SlotBlur>,
     /// When the caches were last pruned.
     pruned: Option<Instant>,
     planes: HashMap<PlaneKey, CachedPlane>,
@@ -155,11 +158,42 @@ enum PlaneKey {
     ShareHighlight,
 }
 
+/// How a blur is cut: its area, the parts of it to show (relative to it), and its corner radii.
+type BlurShape = (Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>, [f32; 4]);
+
 /// A slot's blur: its element id, and a commit that moves with its shape.
 struct SlotBlur {
     id: Id,
     commit: CommitCounter,
-    shape: (Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>, [f32; 4]),
+    shape: BlurShape,
+}
+
+/// The blur's shape behind an island growing out of the screen's edge on `side` (the hidden
+/// rail's strip): `area` reaching `fillet` above and below the body, cut to the body and the
+/// squares by the edge that the curves are in, the body's corners away from the edge rounded by
+/// `radius` (all physical px).
+fn edge_blur_shape(
+    area: Rectangle<i32, Physical>,
+    side: crate::config::RailSide,
+    fillet: i32,
+    radius: f32,
+) -> BlurShape {
+    let (w, h) = (area.size.w, area.size.h);
+    let f = fillet.min(w).min(h / 2).max(0);
+    let x = match side {
+        crate::config::RailSide::Left => 0,
+        crate::config::RailSide::Right => w - f,
+    };
+    let mut cut = vec![Rectangle::new((0, f).into(), (w, h - 2 * f).into())];
+    if f > 0 {
+        cut.push(Rectangle::new((x, 0).into(), (f, f).into()));
+        cut.push(Rectangle::new((x, h - f).into(), (f, f).into()));
+    }
+    let radii = match side {
+        crate::config::RailSide::Left => [0.0, radius, radius, 0.0],
+        crate::config::RailSide::Right => [radius, 0.0, 0.0, radius],
+    };
+    (area, cut, radii)
 }
 
 struct CachedPlane {
@@ -347,6 +381,8 @@ impl Irin {
             // A compact or hidden rail expanded by hovering, over the canvas.
             self.peek_elements(shaders, output, scale, elements);
         }
+        // A hidden rail's strip on the screen's edge, under the peek it fades into.
+        self.strip_elements(renderer, output, scale, elements);
 
         // The special workspace, possibly sliding in or out, over a dimmed (and blurred) regular
         // workspace.
@@ -473,6 +509,12 @@ impl Irin {
         let output_loc = output_geometry(output).loc.to_f64();
         let local = Rectangle::new(rect.loc - output_loc, rect.size);
         let geometry: Rectangle<i32, Physical> = local.to_physical_precise_round(scale);
+        // The hidden rail strip's clock island grows out of the screen's edge, its curves there
+        // reaching above and below the card.
+        let strip = self.island_strip(output).then(|| self.rail_side(output));
+        let fillet = if strip.is_some() { (crate::wm::rail::STRIP_FILLET * scale).round() as i32 } else { 0 };
+        let drawn_geometry: Rectangle<i32, Physical> =
+            Rectangle::new((geometry.loc.x, geometry.loc.y - fillet).into(), (geometry.size.w, geometry.size.h + 2 * fillet).into());
         // The parts under the menubar as sampled for this frame (the rail goes by the same).
         let motion = self.island_motion(output);
         let (notifs, popups, clips, fold) = (motion.notifs, motion.popups, motion.clips, motion.fold);
@@ -538,7 +580,7 @@ impl Irin {
         let (colors, palette) = (&self.theme.colors, &self.theme.palette);
         let compact = self.island_compact(output);
         let key = crate::ui::key_of((
-            (geometry.size.w, geometry.size.h, scale.to_bits(), compact),
+            (geometry.size.w, geometry.size.h, scale.to_bits(), compact, strip.map(crate::config::RailSide::name)),
             [notifs, popups, clips, fold, pinned].map(f64::to_bits),
             &content,
             ready,
@@ -559,12 +601,13 @@ impl Irin {
             pinned,
             images: &lookup,
         };
-        buffer.update(renderer, key, geometry.size, |cr| {
+        buffer.update(renderer, key, drawn_geometry.size, |cr| {
             drawn = Some(if compact {
                 crate::irinmenu::menubar::draw_compact(
                     cr,
                     scale,
                     (rect.size.w, rect.size.h, crate::irinmenu::menubar::compact_base(self.config.menu.height)),
+                    strip.map(|side| (side, f64::from(fillet) / scale)),
                     &content,
                     &lookup,
                     ui,
@@ -575,24 +618,32 @@ impl Irin {
                 crate::irinmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
             });
         });
-        if let Some(element) = buffer.element(geometry.loc, 1.0) {
+        if let Some(element) = buffer.element(drawn_geometry.loc, 1.0) {
             out.push(OutputElements::Ui(element));
         }
         // What's behind the card shows through it blurred.
         if let Some(blurring) = self.renderables.blurring.clone() {
             let radius = if compact { self.config.ui.radius.min(rect.size.w / 3.0) } else { self.config.ui.radius };
-            let radii = [(radius * scale) as f32; 4];
+            let r = (radius * scale) as f32;
             let entry = self
                 .renderables
                 .menu_blurs
                 .entry(output.name())
                 .or_insert_with(|| SlotBlur { id: Id::new(), commit: CommitCounter::default(), shape: Default::default() });
-            let shape = (geometry, vec![Rectangle::from_size(geometry.size)], radii);
+            let shape = match strip {
+                Some(side) => edge_blur_shape(drawn_geometry, side, fillet, r),
+                None => (geometry, vec![Rectangle::from_size(geometry.size)], [r; 4]),
+            };
             if entry.shape != shape {
                 entry.shape = shape;
                 entry.commit.increment();
             }
-            let element = blurring.area_element(entry.id.clone(), entry.commit, geometry, entry.shape.1.clone(), radii, 1.0);
+            let (area, radii) = (entry.shape.0, entry.shape.2);
+            let element = blurring.area_element(entry.id.clone(), entry.commit, area, entry.shape.1.clone(), radii, 1.0);
+            let element = match strip {
+                Some(side) => element.with_notch(side == crate::config::RailSide::Left, fillet as f32),
+                None => element,
+            };
             out.push(OutputElements::Backdrop(element));
         }
         // Clicks go by the widget boxes of what's on screen.
@@ -1516,6 +1567,8 @@ impl Irin {
         self.renderables.slot_blurs.retain(|set, _| sets.contains(set));
         let outputs: Vec<String> = self.outputs.iter().map(|o| o.output.name()).collect();
         self.renderables.menu_blurs.retain(|name, _| outputs.contains(name));
+        self.renderables.strips.retain(|name, _| outputs.contains(name));
+        self.renderables.strip_blurs.retain(|name, _| outputs.contains(name));
     }
 }
 

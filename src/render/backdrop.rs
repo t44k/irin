@@ -184,6 +184,7 @@ impl Blurring {
             geometry: area,
             cut,
             radii,
+            notch: [0.0; 2],
             alpha,
             passes: self.passes,
             gl: self.gl.clone(),
@@ -202,10 +203,24 @@ pub struct BackdropElement {
     /// The parts to show, relative to `geometry`, not overlapping.
     cut: Vec<Rectangle<i32, Physical>>,
     radii: [f32; 4],
+    /// Growing out of the screen's edge: -1 the left, 1 the right, 0 not; and the radius of the
+    /// concave curves where it meets the edge (physical px), `geometry` reaching that far above
+    /// and below the body.
+    notch: [f32; 2],
     alpha: f32,
     passes: u32,
     gl: Rc<BlurGl>,
     program: GlesPixelProgram,
+}
+
+impl BackdropElement {
+    /// Cut as an island growing out of the screen's edge (`left` or right) rather than a rounded
+    /// rectangle: the radii's edge side should be 0, and the area reach `fillet` (physical px)
+    /// above and below the body, the cut leaving out what's beside the curves.
+    pub fn with_notch(mut self, left: bool, fillet: f32) -> Self {
+        self.notch = [if left { -1.0 } else { 1.0 }, fillet];
+        self
+    }
 }
 
 /// Says once that blurring failed, rather than every frame.
@@ -328,6 +343,7 @@ impl RenderElement<GlesRenderer> for BackdropElement {
             Uniform::new("src_tex", UniformValue::_1i(1)),
             Uniform::new("blur_map", UniformValue::Matrix3x3 { matrices: vec![copy.map], transpose: false }),
             Uniform::new("radii", UniformValue::_4f(r[0], r[1], r[2], r[3])),
+            Uniform::new("notch", UniformValue::_2f(self.notch[0], self.notch[1] * kx as f32)),
         ];
         let drawn = frame.render_pixel_shader_to(&self.program, Rectangle::from_size(size.to_f64()), dst, size, Some(&damage), self.alpha, &uniforms);
         frame.with_context(|gl| unsafe { unbind_source(gl) })?;

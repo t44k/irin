@@ -426,6 +426,10 @@ pub struct StageConfig {
     /// over minute; hovering it shows it full) or hidden (hovering the screen's edge on its side
     /// shows it). `rail cycle` (Mod+M) steps through them on an output.
     pub mode: RailMode,
+    /// Hidden keeps a slim strip on the screen's edge, over the canvas: the clock and the
+    /// workspace, then the boards' icons (resting on it shows the rail). Off: nothing until the
+    /// pointer touches the edge.
+    pub hidden_strip: bool,
     /// Which side of the screen the menu island and the rail are on (`[[output]] rail_side`
     /// for one monitor).
     pub side: RailSide,
@@ -497,6 +501,7 @@ impl Default for StageConfig {
             perspective: 4.0,
             thumbnail_fps: 30,
             mode: RailMode::Full,
+            hidden_strip: true,
             side: RailSide::Left,
         }
     }
@@ -1623,6 +1628,13 @@ mod tests {
         assert_eq!(config.layout.stage.side, RailSide::Right);
         assert_eq!(config.output_config("HDMI-A-1", "").and_then(|o| o.rail_side), Some(RailSide::Left), "one monitor's own side");
         assert!(Config::parse("[layout.rail]\nside = \"top\"\n", None).is_err());
+    }
+
+    #[test]
+    fn the_hidden_rail_keeps_its_strip_unless_told() {
+        assert!(Config::parse("", None).unwrap().layout.stage.hidden_strip, "on by default");
+        assert!(Config::parse(DEFAULT_CONFIG, None).unwrap().layout.stage.hidden_strip, "and in the default config");
+        assert!(!Config::parse("[layout.rail]\nhidden_strip = false\n", None).unwrap().layout.stage.hidden_strip);
     }
 
     #[test]
