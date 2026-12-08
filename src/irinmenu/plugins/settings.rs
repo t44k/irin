@@ -505,7 +505,7 @@ mod tests {
         let text = crate::config::edit::apply(crate::config::DEFAULT_CONFIG, &edits).unwrap();
         let config = Config::parse(&text, None).unwrap();
         assert!(!config.layout.stage.hidden_strip);
-        assert_eq!(text.matches("hidden_strip").count(), 1, "set in place, not added again");
+        assert_eq!(text.matches("hidden_strip =").count(), 1, "set in place, not added again");
     }
 
     #[test]

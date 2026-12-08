@@ -430,6 +430,8 @@ pub struct StageConfig {
     /// workspace, then the boards' icons (resting on it shows the rail). Off: nothing until the
     /// pointer touches the edge.
     pub hidden_strip: bool,
+    /// How far down from the screen's top the strip's clock island starts (logical px).
+    pub hidden_strip_top: f64,
     /// Which side of the screen the menu island and the rail are on (`[[output]] rail_side`
     /// for one monitor).
     pub side: RailSide,
@@ -502,6 +504,7 @@ impl Default for StageConfig {
             thumbnail_fps: 30,
             mode: RailMode::Full,
             hidden_strip: true,
+            hidden_strip_top: 100.0,
             side: RailSide::Left,
         }
     }
@@ -1635,6 +1638,8 @@ mod tests {
         assert!(Config::parse("", None).unwrap().layout.stage.hidden_strip, "on by default");
         assert!(Config::parse(DEFAULT_CONFIG, None).unwrap().layout.stage.hidden_strip, "and in the default config");
         assert!(!Config::parse("[layout.rail]\nhidden_strip = false\n", None).unwrap().layout.stage.hidden_strip);
+        assert_eq!(Config::parse("", None).unwrap().layout.stage.hidden_strip_top, 100.0);
+        assert_eq!(Config::parse("[layout.rail]\nhidden_strip_top = 60\n", None).unwrap().layout.stage.hidden_strip_top, 60.0);
     }
 
     #[test]

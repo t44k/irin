@@ -133,6 +133,9 @@ mode = "full"
 # The hidden rail's slim strip (the Settings page switches it); false: nothing shows until the
 # pointer touches the screen's edge.
 hidden_strip = true
+# How far down from the screen's top its clock island starts; the boards' icons go in the middle
+# of the space under it.
+hidden_strip_top = 100
 # The menu island and the rail under it on the screen's "left" or "right" (the Settings page
 # switches it; [[output]] rail_side = "right" for one monitor).
 side = "left"

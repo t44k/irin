@@ -28,13 +28,13 @@ pub const COMPACT_MARGIN: f64 = 8.0;
 const COMPACT_SPACING: f64 = 8.0;
 /// A hidden rail peeks out when the pointer touches the screen's edge on its side, this wide.
 const EDGE: f64 = 2.0;
-/// The slim strip a hidden rail keeps on the screen's edge: its width, how far it keeps from the
-/// screen's top and bottom at least, the concave curves where its islands meet the edge, the
-/// space between its two islands (their curves included), and around and between the board
-/// icons (logical px).
+/// The slim strip a hidden rail keeps on the screen's edge: its width, the concave curves where
+/// its islands meet the edge, the least space between its two islands and from the screen's
+/// bottom (their curves included), how much shorter its clock island is than the compact one,
+/// and around and between the board icons (logical px).
 pub const STRIP_W: f64 = 32.0;
-const STRIP_TOP: f64 = 50.0;
 pub const STRIP_FILLET: f64 = 8.0;
+pub const STRIP_TRIM: f64 = 2.0;
 const STRIP_GAP: f64 = 2.0 * STRIP_FILLET + 10.0;
 const STRIP_PAD: f64 = 4.0;
 const STRIP_SPACING: f64 = 6.0;
@@ -159,27 +159,29 @@ impl EdgeStrip {
     }
 }
 
-/// The strip on a screen `geo` whose windows keep inside `area`: the clock island `clock_h` tall
-/// (none without the menu island) at least `STRIP_TOP` from the screen's top and never above the
-/// windows' area (a bar there), then `boards` icons, smaller when they wouldn't fit above the
-/// same margin at the bottom.
-pub fn edge_strip_layout(geo: Rect, area: Rect, side: RailSide, clock_h: Option<f64>, boards: usize) -> EdgeStrip {
+/// The strip on a screen `geo` whose bars leave it `work`: the clock island `clock_h` tall (none
+/// without the menu island) `top` down from the screen's top (never under a bar), then `boards`
+/// icons in the middle of the space under it, smaller when they wouldn't fit there.
+pub fn edge_strip_layout(geo: Rect, work: Rect, side: RailSide, top: f64, clock_h: Option<f64>, boards: usize) -> EdgeStrip {
     let x = match side {
         RailSide::Left => geo.loc.x,
         RailSide::Right => geo.loc.x + geo.size.w - STRIP_W,
     };
-    let top = (geo.loc.y + STRIP_TOP).max(area.loc.y);
-    let bottom = geo.loc.y + geo.size.h - STRIP_TOP;
-    let clock = clock_h.map(|h| Rectangle::new((x, top).into(), (STRIP_W, h).into()));
-    let start = clock.map_or(top, |c| c.loc.y + c.size.h + STRIP_GAP);
+    let y = (geo.loc.y + top).max(work.loc.y);
+    let clock = clock_h.map(|h| Rectangle::new((x, y).into(), (STRIP_W, h).into()));
+    // The space left under the clock island, and how much of it the icons may take.
+    let (above, below) = (clock.map_or(y, |c| c.loc.y + c.size.h), work.loc.y + work.size.h);
+    let first = clock.map_or(y, |_| above + STRIP_GAP);
+    let last = below - STRIP_GAP;
     let (mut tiles, mut island) = (Vec::new(), None);
     if boards > 0 {
         let n = boards as f64;
         let natural = STRIP_W - 2.0 * STRIP_PAD;
-        let room = bottom - start - 2.0 * STRIP_PAD;
-        let k = (room / (n * natural + (n - 1.0) * STRIP_SPACING)).clamp(STRIP_MIN_TILE / natural, 1.0);
+        let k = ((last - first - 2.0 * STRIP_PAD) / (n * natural + (n - 1.0) * STRIP_SPACING)).clamp(STRIP_MIN_TILE / natural, 1.0);
         let (tile, spacing) = (natural * k, STRIP_SPACING * k);
-        island = Some(Rectangle::new((x, start).into(), (STRIP_W, 2.0 * STRIP_PAD + n * tile + (n - 1.0) * spacing).into()));
+        let h = 2.0 * STRIP_PAD + n * tile + (n - 1.0) * spacing;
+        let start = ((above + below - h) / 2.0).min(last - h).max(first);
+        island = Some(Rectangle::new((x, start).into(), (STRIP_W, h).into()));
         tiles = (0..boards)
             .map(|i| Rectangle::new((x + (STRIP_W - tile) / 2.0, start + STRIP_PAD + i as f64 * (tile + spacing)).into(), (tile, tile).into()))
             .collect();
@@ -255,9 +257,10 @@ impl Irin {
         if covered(os.workspace) || os.special.is_some_and(covered) {
             return None;
         }
-        let area = self.workspace_area(os.workspace, output);
-        let clock = self.config.menu.enabled.then(|| self.compact_island_height(output));
-        Some(edge_strip_layout(output_geometry(output).to_f64(), area, self.rail_side(output), clock, self.rail_entries(ws).len()))
+        let geo = output_geometry(output).to_f64();
+        let clock = self.config.menu.enabled.then(|| self.compact_island_height(output) - STRIP_TRIM);
+        let top = self.config.layout.stage.hidden_strip_top;
+        Some(edge_strip_layout(geo, os.work_area.to_f64(), self.rail_side(output), top, clock, self.rail_entries(ws).len()))
     }
 
     /// The rail's layout parameters on `output` now (`None`: hidden).
@@ -738,54 +741,60 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_sits_on_the_edge_under_its_top_margin() {
+    fn the_strip_sits_on_the_edge_its_icons_in_the_middle_under_the_clock() {
         let geo = rect(0.0, 0.0, 1920.0, 1080.0);
-        let area = rect(8.0, 8.0, 1904.0, 1064.0);
-        let strip = edge_strip_layout(geo, area, RailSide::Left, Some(76.0), 3);
-        // The clock island from 50 px down, against the left edge, 32 px wide.
-        assert_eq!(strip.clock, Some(rect(0.0, 50.0, 32.0, 76.0)));
-        // The boards' island under it, past both islands' curves and a gap.
+        let strip = edge_strip_layout(geo, geo, RailSide::Left, 100.0, Some(74.0), 3);
+        // The clock island 100 px down, against the left edge, 32 px wide.
+        assert_eq!(strip.clock, Some(rect(0.0, 100.0, 32.0, 74.0)));
+        // Three 24 px icons, centred, 6 apart, padded, in the middle of what's under the clock.
         let boards = strip.boards.unwrap();
-        assert_eq!(boards.loc, (0.0, 50.0 + 76.0 + STRIP_GAP).into());
-        assert!(boards.loc.y - (50.0 + 76.0) >= 2.0 * STRIP_FILLET);
-        // Three 24 px icons, centred, 6 apart, padded.
+        assert_eq!(boards.size.h, 4.0 + 3.0 * 24.0 + 2.0 * 6.0 + 4.0);
+        let middle = (174.0 + 1080.0) / 2.0;
+        assert!((boards.loc.y + boards.size.h / 2.0 - middle).abs() < 1e-9);
         assert_eq!(strip.tiles.len(), 3);
         assert_eq!(strip.tiles[0], rect(4.0, boards.loc.y + 4.0, 24.0, 24.0));
         assert_eq!(strip.tiles[1].loc.y - strip.tiles[0].loc.y, 30.0);
-        assert_eq!(boards.size.h, 4.0 + 3.0 * 24.0 + 2.0 * 6.0 + 4.0);
-        assert!(strip.contains((10.0, 60.0).into()) && strip.contains((10.0, boards.loc.y + 1.0).into()));
-        assert!(!strip.contains((40.0, 60.0).into()) && !strip.contains((10.0, 10.0).into()));
+        assert!(strip.contains((10.0, 110.0).into()) && strip.contains((10.0, boards.loc.y + 1.0).into()));
+        assert!(!strip.contains((40.0, 110.0).into()) && !strip.contains((10.0, 300.0).into()));
+        // The top margin as configured.
+        assert_eq!(edge_strip_layout(geo, geo, RailSide::Left, 60.0, Some(74.0), 1).clock.unwrap().loc.y, 60.0);
     }
 
     #[test]
-    fn the_strip_keeps_below_a_bar_and_mirrors_on_the_right() {
-        // A 60 px bar on top: the windows' area starts lower than the 50 px margin.
+    fn the_strip_keeps_clear_of_bars_and_mirrors_on_the_right() {
+        // A 120 px bar on top and a 40 px one at the bottom of the right-hand monitor.
         let geo = rect(1920.0, 0.0, 2560.0, 1440.0);
-        let area = rect(1928.0, 68.0, 2544.0, 1364.0);
-        let strip = edge_strip_layout(geo, area, RailSide::Right, Some(76.0), 1);
-        assert_eq!(strip.clock, Some(rect(1920.0 + 2560.0 - 32.0, 68.0, 32.0, 76.0)));
+        let work = rect(1920.0, 120.0, 2560.0, 1280.0);
+        let strip = edge_strip_layout(geo, work, RailSide::Right, 100.0, Some(74.0), 1);
+        assert_eq!(strip.clock, Some(rect(1920.0 + 2560.0 - 32.0, 120.0, 32.0, 74.0)));
         assert_eq!(strip.tiles[0].loc.x, 1920.0 + 2560.0 - 32.0 + 4.0);
-        // Without the menu island the boards start at the top margin; no boards, no island.
-        let strip = edge_strip_layout(rect(0.0, 0.0, 1920.0, 1080.0), rect(8.0, 8.0, 1904.0, 1064.0), RailSide::Left, None, 0);
+        let boards = strip.boards.unwrap();
+        assert!((boards.loc.y + boards.size.h / 2.0 - (194.0 + 1400.0) / 2.0).abs() < 1e-9, "the middle above the bottom bar");
+        // Without the menu island the icons go in the middle under the top margin; no boards, no island.
+        let geo = rect(0.0, 0.0, 1920.0, 1080.0);
+        let strip = edge_strip_layout(geo, geo, RailSide::Left, 100.0, None, 0);
         assert_eq!((strip.clock, strip.boards, strip.tiles.len()), (None, None, 0));
-        let strip = edge_strip_layout(rect(0.0, 0.0, 1920.0, 1080.0), rect(8.0, 8.0, 1904.0, 1064.0), RailSide::Left, None, 2);
-        assert_eq!(strip.boards.unwrap().loc.y, 50.0);
+        let boards = edge_strip_layout(geo, geo, RailSide::Left, 100.0, None, 2).boards.unwrap();
+        assert!((boards.loc.y + boards.size.h / 2.0 - 590.0).abs() < 1e-9);
     }
 
     #[test]
     fn many_boards_shrink_to_fit_the_strip() {
         let geo = rect(0.0, 0.0, 1280.0, 720.0);
-        let strip = edge_strip_layout(geo, rect(8.0, 8.0, 1264.0, 704.0), RailSide::Left, Some(76.0), 20);
+        let strip = edge_strip_layout(geo, geo, RailSide::Left, 100.0, Some(74.0), 20);
         let boards = strip.boards.unwrap();
-        assert!(boards.loc.y + boards.size.h <= 720.0 - STRIP_TOP + 0.01);
+        // Between the islands' gap under the clock and as much above the bottom.
+        assert!(boards.loc.y >= 174.0 + STRIP_GAP - 1e-9);
+        assert!(boards.loc.y + boards.size.h <= 720.0 - STRIP_GAP + 1e-9);
         let side = strip.tiles[0].size.w;
         assert!((STRIP_MIN_TILE..24.0).contains(&side));
         // Still centred and in order.
         assert!((strip.tiles[0].loc.x - (32.0 - side) / 2.0).abs() < 1e-9);
         assert!(strip.tiles.windows(2).all(|w| w[1].loc.y > w[0].loc.y + side));
-        // Past the smallest they stay that size.
-        let strip = edge_strip_layout(geo, rect(8.0, 8.0, 1264.0, 704.0), RailSide::Left, Some(76.0), 200);
+        // Past the smallest they stay that size, from under the clock island down.
+        let strip = edge_strip_layout(geo, geo, RailSide::Left, 100.0, Some(74.0), 200);
         assert_eq!(strip.tiles[0].size.w, STRIP_MIN_TILE);
+        assert_eq!(strip.boards.unwrap().loc.y, 174.0 + STRIP_GAP);
     }
 
     #[test]

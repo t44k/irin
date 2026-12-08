@@ -515,6 +515,9 @@ impl Irin {
         let fillet = if strip.is_some() { (crate::wm::rail::STRIP_FILLET * scale).round() as i32 } else { 0 };
         let drawn_geometry: Rectangle<i32, Physical> =
             Rectangle::new((geometry.loc.x, geometry.loc.y - fillet).into(), (geometry.size.w, geometry.size.h + 2 * fillet).into());
+        // Its clock and workspace in a little less height than the compact island's.
+        let trim = if strip.is_some() { crate::wm::rail::STRIP_TRIM } else { 0.0 };
+        let base_compact = crate::irinmenu::menubar::compact_base(self.config.menu.height) - trim;
         // The parts under the menubar as sampled for this frame (the rail goes by the same).
         let motion = self.island_motion(output);
         let (notifs, popups, clips, fold) = (motion.notifs, motion.popups, motion.clips, motion.fold);
@@ -606,7 +609,7 @@ impl Irin {
                 crate::irinmenu::menubar::draw_compact(
                     cr,
                     scale,
-                    (rect.size.w, rect.size.h, crate::irinmenu::menubar::compact_base(self.config.menu.height)),
+                    (rect.size.w, rect.size.h, base_compact),
                     strip.map(|side| (side, f64::from(fillet) / scale)),
                     &content,
                     &lookup,
