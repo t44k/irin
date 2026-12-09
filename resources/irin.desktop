@@ -1,7 +1,0 @@
-[Desktop Entry]
-Name=irin
-Comment=A Wayland compositor built around a Stage Manager-style layout
-Exec=irin
-Icon=irin
-Type=Application
-DesktopNames=irin

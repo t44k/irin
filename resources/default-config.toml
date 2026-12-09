@@ -1,5 +1,5 @@
-# irin configuration. Saved changes are applied immediately.
-# `irin validate` checks this file without touching the running session.
+# rini configuration. Saved changes are applied immediately.
+# `rini validate` checks this file without touching the running session.
 
 # Commands started once the compositor is up.
 autostart = []
@@ -169,7 +169,7 @@ background = "#121216"
 mode = "fill"
 
 # Where colours come from: "wallpaper" (a Material You palette from [background] image),
-# "system" (the GTK/KDE accent colour), "seed" (from `seed`) or "config" (irin's own).
+# "system" (the GTK/KDE accent colour), "seed" (from `seed`) or "config" (rini's own).
 # mode is dark, light or auto (follows the desktop); scheme is tonal-spot, vibrant,
 # expressive, content, fidelity, neutral, monochrome, rainbow or fruit-salad.
 [theme]
@@ -179,7 +179,7 @@ scheme = "tonal-spot"
 opacity = 0.88   # menu island, hub and launcher backgrounds
 # seed = "#6750a4"
 
-# irin's own UI: tab bars, the menu island, the launcher and the lock screen. Colours come from
+# rini's own UI: tab bars, the menu island, the launcher and the lock screen. Colours come from
 # [theme]; any of bg, fg, dim, highlight, titlebar, warning and special can override one.
 [ui]
 font = "Noto Sans 10"
@@ -214,9 +214,9 @@ bottom = ["notifications", "keep-awake", "bluetooth", "wifi", "battery"]
 temporary = ["volume", "mic", "brightness", "media"]
 toolbar = ["launcher", "screenshot", "wifi", "bluetooth", "keep-awake", "night", "notifications", "clipboard", "settings", "power"]
 
-# Desktop notifications. irin never takes them from another server (noctalia, mako): it
+# Desktop notifications. rini never takes them from another server (noctalia, mako): it
 # waits for that one to quit, or the notifications page's Take over asks it to let go. The
-# history is kept in ~/.local/state/irin/notifications.json.
+# history is kept in ~/.local/state/rini/notifications.json.
 [notifications]
 enabled = true
 take_over = false
@@ -246,7 +246,7 @@ sound_theme = "freedesktop"
 # mode = "stationary"
 
 # Plugins: built-in ones take their settings here. External ones are folders in
-# ~/.local/share/irin/plugins, switched on in the hub's Settings (Plugins), which writes their
+# ~/.local/share/rini/plugins, switched on in the hub's Settings (Plugins), which writes their
 # table here; any other keys in it are their settings (see docs/plugins.md).
 # [plugins.weather]
 # location = "Budapest, Hungary"   # looked up once; latitude/longitude are saved next to it
@@ -257,7 +257,7 @@ sound_theme = "freedesktop"
 # [plugins.mine]                   # or a program run straight from here
 # exec = "~/bin/my-plugin"
 
-# The built-in lock screen (Mod+L, `irin msg lock`). Lockers that use
+# The built-in lock screen (Mod+L, `rini msg lock`). Lockers that use
 # ext-session-lock keep working.
 [lock]
 pam_service = "login"
@@ -301,7 +301,7 @@ rail = { curve = "easy", ms = 200 }
 quick = { bezier = [0.15, 0.0, 0.1, 1.0] }
 easy = { spring = { mass = 1.0, stiffness = 2000.0, damping = 70.0 } }
 
-# The scratchboard (Mod+S). `autostart` apps start with irin and open here, out of sight.
+# The scratchboard (Mod+S). `autostart` apps start with rini and open here, out of sight.
 [[special]]
 name = "special"
 # autostart = ["Telegram", "slack -s"]
@@ -322,8 +322,8 @@ enabled = true
 path = "xwayland-satellite"
 
 # The clipboard. Copies are kept with the app they came from and the apps they were pasted
-# into (the Clipboard page, Mod+B, `irin msg clipboard`), and the latest shows under the
-# menu island for a while after a copy (the rail moves out of its way); irin holds the
+# into (the Clipboard page, Mod+B, `rini msg clipboard`), and the latest shows under the
+# menu island for a while after a copy (the rail moves out of its way); rini holds the
 # clipboard, so a copy outlives its app.
 # Passwords marked by password managers, and copies from the apps in `ignore`, are left alone;
 # other copies that look like a password, a token or a key show as dots.
@@ -340,7 +340,7 @@ terminals = ["Alacritty", "kitty", "com.mitchellh.ghostty", "org.kde.konsole", "
 history = true
 keep = 50
 show_seconds = 5        # the latest copy under the menu island after a copy (at most 60)
-persist = true        # in ~/.local/state/irin/clipboard.json
+persist = true        # in ~/.local/state/rini/clipboard.json
 max_size = 16         # MiB; bigger copies aren't kept
 ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com.bitwarden.desktop"]
 
@@ -370,7 +370,7 @@ ignore = ["org.keepassxc.KeePassXC", "KeePassXC", "Bitwarden", "1Password", "com
 # sends), Backspace dismisses, Escape closes.
 "Mod+N" = "notifications pick"
 "Mod+Q" = "close"
-# Asks first ("Quit irin?", Y or N); `quit now` doesn't.
+# Asks first ("Quit rini?", Y or N); `quit now` doesn't.
 "Mod+Shift+E" = "quit"
 "Mod+F" = "fullscreen"
 # The menu island and rail: full, compact (icons, hour over minute, the workspace), hidden, and

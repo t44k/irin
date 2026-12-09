@@ -8,4 +8,4 @@ api = 1
 # Defaults for its settings ([plugins.ai-usage] in config.toml sets them).
 [settings]
 # The sources and alert levels (see ai-usage.example.toml).
-sources = "~/.config/irin/ai-usage.toml"
+sources = "~/.config/rini/ai-usage.toml"

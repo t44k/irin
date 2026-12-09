@@ -1,4 +1,4 @@
-//! System status for irinmenu: CPU load, battery and wifi, read from /proc and /sys (and `iw`
+//! System status for rinimenu: CPU load, battery and wifi, read from /proc and /sys (and `iw`
 //! for the signal when the kernel has no /proc/net/wireless). Everything is read on a worker
 //! thread, so a slow battery or `iw` read never stalls the compositor.
 
@@ -360,15 +360,15 @@ pub fn start_worker(loop_handle: &LoopHandle<'static, crate::state::State>) {
     let (sender, receiver) = channel::channel::<SysInfo>();
     let inserted = loop_handle.insert_source(receiver, |event, _, state| {
         if let channel::Event::Msg(info) = event {
-            state.irin.sysinfo = info;
-            state.irin.refresh_menu();
+            state.rini.sysinfo = info;
+            state.rini.refresh_menu();
         }
     });
     if let Err(err) = inserted {
         tracing::warn!("no status updates: {err}");
         return;
     }
-    let spawned = std::thread::Builder::new().name("irin-status".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("rini-status".into()).spawn(move || {
         crate::priority::background();
         let mut cpu = CpuSampler::default();
         let mut gpu = GpuSampler::default();
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn fans_come_from_hwmon() {
-        let root = std::env::temp_dir().join(format!("irin-hwmon-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rini-hwmon-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let mon = |n: u32, name: &str, files: &[(&str, &str)]| {
             let dir = root.join(format!("hwmon{n}"));
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn xe_render_gt_is_found() {
-        let dir = std::env::temp_dir().join(format!("irin-gpu-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rini-gpu-{}", std::process::id()));
         let gt = |n: &str, name: &str| {
             let p = dir.join(format!("card0/device/tile0/{n}/gtidle"));
             fs::create_dir_all(&p).unwrap();
@@ -535,7 +535,7 @@ mod tests {
         let swap = "SwapTotal:       8000000 kB\nSwapFree:        6000000 kB\n";
         assert_eq!(parse_swap(swap), Some((2_000_000 * 1024, 8_000_000 * 1024)));
         assert_eq!(parse_swap(meminfo), None);
-        let root = std::env::temp_dir().join(format!("irin-thermal-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rini-thermal-{}", std::process::id()));
         for (zone, kind, milli) in [("thermal_zone0", "acpitz", "70000"), ("thermal_zone1", "x86_pkg_temp", "61500")] {
             std::fs::create_dir_all(root.join(zone)).unwrap();
             std::fs::write(root.join(zone).join("type"), kind).unwrap();
@@ -573,7 +573,7 @@ mod tests {
 
     #[test]
     fn battery_from_sysfs() {
-        let root = std::env::temp_dir().join(format!("irin-psu-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rini-psu-{}", std::process::id()));
         let ac = root.join("AC");
         let bat = root.join("BAT0");
         fs::create_dir_all(&ac).unwrap();

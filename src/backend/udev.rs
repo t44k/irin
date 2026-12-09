@@ -51,7 +51,7 @@ use crate::config::{AccelProfile, Config, OutputConfig};
 use crate::render::OutputElements;
 use crate::services::{BluetoothCmd, ServiceCmd};
 use crate::backend::vrr::{VrrPolicy, VrrSetting, VrrSupport};
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -166,7 +166,7 @@ impl UdevBackend {
         }
     }
 
-    pub fn config_changed(&mut self, lb: &mut Irin) {
+    pub fn config_changed(&mut self, lb: &mut Rini) {
         for device in &mut self.devices {
             configure_device(device, &lb.config);
         }
@@ -201,7 +201,7 @@ impl UdevBackend {
         }
     }
 
-    /// An output's VRR, for `irin msg outputs`.
+    /// An output's VRR, for `rini msg outputs`.
     pub fn vrr_info(&self, output: &Output) -> Option<serde_json::Value> {
         let surface = self.gpu.as_ref()?.surfaces.values().find(|s| s.output == *output)?;
         let v = &surface.vrr;
@@ -283,7 +283,7 @@ impl UdevBackend {
         gpu.surfaces.get(&id.crtc).map(|s| s.gamma_size).filter(|s| *s > 0)
     }
 
-    pub fn render(&mut self, lb: &mut Irin, output: &Output, target: Duration) -> RenderResult {
+    pub fn render(&mut self, lb: &mut Rini, output: &Output, target: Duration) -> RenderResult {
         if !self.session.is_active() {
             return RenderResult::Skipped;
         }
@@ -356,7 +356,7 @@ impl State {
     }
 
     fn on_drm_vblank(&mut self, crtc: crtc::Handle, meta: Option<DrmEventMetadata>) {
-        let now: Duration = self.irin.clock.now().into();
+        let now: Duration = self.rini.clock.now().into();
         let Backend::Udev(udev) = &mut self.backend else { return };
         let Some(gpu) = &mut udev.gpu else { return };
         let Some(surface) = gpu.surfaces.get_mut(&crtc) else { return };
@@ -384,7 +384,7 @@ impl State {
             Ok(_) => (),
             Err(err) => warn!("frame_submitted failed: {err:?}"),
         }
-        self.irin.on_vblank(&output, time);
+        self.rini.on_vblank(&output, time);
     }
 
     fn on_udev_event(&mut self, event: UdevEvent) {
@@ -413,7 +413,7 @@ impl State {
                         udev.gpu.take().map(|g| g.surfaces.into_values().map(|s| s.output).collect()).unwrap_or_default();
                     for output in outputs {
                         self.gamma_output_removed(&output);
-                        self.irin.remove_output(&output);
+                        self.rini.remove_output(&output);
                     }
                 }
             }
@@ -447,7 +447,7 @@ impl State {
         let manager = DrmOutputManager::new(drm, allocator, exporter, Some(gbm), COLOR_FORMATS, render_formats);
 
         let token = self
-            .irin
+            .rini
             .loop_handle
             .insert_source(notifier, move |event, meta, state: &mut State| match event {
                 DrmEvent::VBlank(crtc) => state.on_drm_vblank(crtc, meta.take()),
@@ -470,7 +470,7 @@ impl State {
 
         // Globals that depend on the renderer.
         let gpu = udev.gpu.as_mut().unwrap();
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         lb.shm_state.update_formats(gpu.renderer.shm_formats());
         let feedback = DmabufFeedbackBuilder::new(render_node.dev_id(), gpu.texture_formats.clone()).build()?;
         lb.dmabuf_state.create_global_with_default_feedback::<State>(&lb.display_handle, &feedback);
@@ -508,7 +508,7 @@ impl State {
         let Backend::Udev(udev) = &mut self.backend else { return };
         let dh = udev.dh.clone();
         let Some(gpu) = &mut udev.gpu else { return };
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
         let drm_device = gpu.manager.device();
 
@@ -647,7 +647,7 @@ impl State {
             &DrmOutputRenderElements::default(),
         );
         self.gamma_output_removed(&output);
-        self.irin.remove_output(&output);
+        self.rini.remove_output(&output);
     }
 }
 
@@ -859,7 +859,7 @@ pub fn init(
     let (session, notifier) = LibSeatSession::new().map_err(|err| anyhow!("couldn't open a seat session: {err}"))?;
     let seat = session.seat();
 
-    let primary = match std::env::var("IRIN_DRM_DEVICE") {
+    let primary = match std::env::var("RINI_DRM_DEVICE") {
         Ok(path) => DrmNode::from_path(path)?,
         Err(_) => primary_gpu(&seat)?
             .and_then(|path| DrmNode::from_path(path).ok())
@@ -907,9 +907,9 @@ pub fn init(
             match &mut event {
                 InputEvent::DeviceAdded { device } => {
                     info!("input device: {} ({})", device.name(), crate::config::normalize_device_name(&device.name()));
-                    configure_device(device, &state.irin.config);
+                    configure_device(device, &state.rini.config);
                     if device.has_capability(DeviceCapability::Keyboard)
-                        && let Some(keyboard) = state.irin.seat.get_keyboard()
+                        && let Some(keyboard) = state.rini.seat.get_keyboard()
                     {
                         device.led_update(keyboard.led_state().into());
                     }
@@ -932,7 +932,7 @@ pub fn init(
             SessionEvent::PauseSession => {
                 info!("session paused (VT switch)");
                 // Another session's Bluetooth agent answers pairing requests meanwhile.
-                state.irin.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(false)));
+                state.rini.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(false)));
                 libinput.suspend();
                 if let Some(gpu) = state.udev().and_then(|u| u.gpu.as_mut()) {
                     gpu.manager.pause();
@@ -940,7 +940,7 @@ pub fn init(
             }
             SessionEvent::ActivateSession => {
                 info!("session resumed");
-                state.irin.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(true)));
+                state.rini.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Foreground(true)));
                 if let Err(err) = libinput.resume() {
                     error!("libinput resume failed: {err:?}");
                 }
@@ -954,7 +954,7 @@ pub fn init(
                 }
                 state.scan_connectors();
                 state.reapply_gamma();
-                state.irin.queue_redraw_all();
+                state.rini.queue_redraw_all();
             }
         })
         .map_err(|err| anyhow!("inserting the session source: {err}"))?;

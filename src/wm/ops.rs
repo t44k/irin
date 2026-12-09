@@ -26,7 +26,7 @@ use crate::layout::stage::{StripLayout, strip_layout, thumbnail_box};
 use crate::layout::tiling::{Rect, TileId};
 use std::collections::HashMap;
 use crate::layout::{Placement, SlotView, StripView, TitlebarView, Visual};
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FocusTarget {
@@ -41,7 +41,7 @@ fn swapped_number(n: u32, next: bool) -> Option<u32> {
     if next { n.checked_add(1) } else { n.checked_sub(1).filter(|&m| m >= 1) }
 }
 
-impl Irin {
+impl Rini {
     // ---------------------------------------------------------------- lookups
 
     pub fn window(&self, id: WindowId) -> Option<&Mapped> {
@@ -197,7 +197,7 @@ impl Irin {
             return;
         };
         // The hub can't stay open on a screen that's gone (nor read what its flyout shows).
-        if self.irinmenu.panel.output.as_ref() == Some(output) {
+        if self.rinimenu.panel.output.as_ref() == Some(output) {
             self.close_panel();
         }
         let removed = self.outputs.remove(idx);
@@ -1149,7 +1149,7 @@ impl Irin {
             ((work.size.w - 2.0 * gaps).max(1.0), (work.size.h * height - 2.0 * gaps).max(1.0)).into(),
         );
         // A special workspace without its own strip covers the stage only, so the strip column
-        // with irinmenu (and the workspace indicator in it) stays in sight beside it.
+        // with rinimenu (and the workspace indicator in it) stays in sight beside it.
         if let Some(workspace) = self.workspace(ws)
             && workspace.is_special()
             && !workspace.has_strip
@@ -1462,7 +1462,7 @@ impl Irin {
         let _ = self.loop_handle.insert_source(
             smithay::reexports::calloop::timer::Timer::from_duration(OPACITY_PREVIEW),
             |_, _, state| {
-                state.irin.queue_redraw_all();
+                state.rini.queue_redraw_all();
                 smithay::reexports::calloop::timer::TimeoutAction::Drop
             },
         );
@@ -1510,7 +1510,7 @@ impl Irin {
         let Some(ws) = self.window(id).map(|w| w.workspace) else { return };
         let area = self.tiling_rect(ws);
         let gap = self.config.layout.gaps_in;
-        let optimal = |lb: &Irin, window: WindowId| {
+        let optimal = |lb: &Rini, window: WindowId| {
             let w = lb.window(window)?;
             let size = lb.rule_float_size(&w.app_id, &w.title, area.size.to_i32_round())?;
             Some((f64::from(size.w), f64::from(size.h)))
@@ -1720,7 +1720,7 @@ impl Irin {
     }
 }
 
-impl Irin {
+impl Rini {
     /// `general.mouse_follows_focus`: when another window gets the focus by keys, by opening or
     /// by closing, the pointer moves to its middle (unless it's on it already).
     pub(crate) fn follow_focus_with_pointer(&mut self) {
@@ -1753,7 +1753,7 @@ impl Irin {
 impl State {
     /// Applies a keyboard focus change computed by `refresh_focus` (needs `&mut State`).
     pub fn apply_pending_focus(&mut self) {
-        if let Some((seat, surface, serial)) = self.irin.pending_focus.take() {
+        if let Some((seat, surface, serial)) = self.rini.pending_focus.take() {
             apply_focus(self, &seat, surface, serial);
         }
     }

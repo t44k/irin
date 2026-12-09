@@ -1,4 +1,4 @@
-# An irin plugin: what Settings shows, and what to run (in this folder).
+# An rini plugin: what Settings shows, and what to run (in this folder).
 name = "Plugin demo"
 description = "Every widget, page node and notification a plugin can make"
 glyph = "󰹍"

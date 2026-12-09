@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""irin plugin: AI usage across Claude Code, Codex and OpenRouter accounts.
+"""rini plugin: AI usage across Claude Code, Codex and OpenRouter accounts.
 
 Its widget (`ai-usage:alert`) shows only while something is about to run out: orange when a
 limit window is at the warning level (or on pace to run out before it resets) or an
 OpenRouter balance is low, red at the critical level. Its page in the hub shows every source:
 limit windows with their resets, token totals, balances and spend.
 
-The sources are listed in ~/.config/irin/ai-usage.toml (see ai-usage.example.toml); without
+The sources are listed in ~/.config/rini/ai-usage.toml (see ai-usage.example.toml); without
 it, ~/.claude, ~/.claude-*, ~/.codex, ~/.codex-* and $OPENROUTER_API_KEY are used.
 
 Where the numbers come from (nothing reads Claude's or Codex's credentials):
@@ -17,7 +17,7 @@ Where the numbers come from (nothing reads Claude's or Codex's credentials):
   CODEX_HOME (sessions/**/rollout-*.jsonl).
 - OpenRouter: the account's balance (/credits), and the key's own limit and spend (/key).
 
-    irin msg plugin ai-usage refresh
+    rini msg plugin ai-usage refresh
 """
 
 import calendar
@@ -37,12 +37,12 @@ from pathlib import Path
 HOME = Path.home()
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME") or HOME / ".config")
 CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME") or HOME / ".cache")
-CACHE = CACHE_HOME / "irin" / "ai-usage"
+CACHE = CACHE_HOME / "rini" / "ai-usage"
 INDEX = CACHE / "index.json"
 INDEX_VERSION = 1
 # Where status lines save Claude's limit windows: this plugin's, and the noctalia plugin's.
 LIMIT_DIRS = [CACHE / "rate-limits", CACHE_HOME / "noctalia-ai-usage" / "rate-limits"]
-DEFAULT_SOURCES = CONFIG_HOME / "irin" / "ai-usage.toml"
+DEFAULT_SOURCES = CONFIG_HOME / "rini" / "ai-usage.toml"
 OPENROUTER = "https://openrouter.ai/api/v1"
 
 KEEP_S = 7 * 86400
@@ -54,7 +54,7 @@ ALERT_DEFAULTS = {
     "warn": 80.0, "critical": 95.0,          # % of a limit window (or an OpenRouter key's limit)
     "warn_usd": 5.0, "critical_usd": 1.0,    # an OpenRouter balance
     "pace": True, "pace_hours": 3.0,         # on pace to run out within this many hours
-    "warn_color": "warning", "critical_color": "error",   # the theme's; any irin colour works
+    "warn_color": "warning", "critical_color": "error",   # the theme's; any rini colour works
 }
 SOURCE_KEYS = {
     "claude": {"name", "dir", "enabled", "warn", "critical", "pace", "pace_hours"},
@@ -492,7 +492,7 @@ def resolve_key(source, cache):
 
 
 def get_json(path, key):
-    req = urllib.request.Request(OPENROUTER + path, headers={"Authorization": "Bearer " + key, "User-Agent": "irin-ai-usage"})
+    req = urllib.request.Request(OPENROUTER + path, headers={"Authorization": "Bearer " + key, "User-Agent": "rini-ai-usage"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             body = json.load(r)
@@ -680,7 +680,7 @@ class Usage:
             os.write(self.pipe_w, b".")
             self.wake.wait(self.config["poll"] if self.config else 30)
 
-    # -------------------------------------------------------------- what irin shows
+    # -------------------------------------------------------------- what rini shows
 
     def send_changed(self, key, message):
         if self.sent.get(key) != message:
@@ -717,7 +717,7 @@ class Usage:
         status = "Checking…" if polled_at is None else f"Updated {ago(polled_at, now)}"
         if not alerts and polled_at is not None:
             status = "Nothing about to run out · " + status.lower()
-        # irin heads the page with its title already.
+        # rini heads the page with its title already.
         children = [{"type": "row", "gap": 10, "children": [
             {"type": "label", "text": status, "style": "dim"},
             {"type": "spacer"},
@@ -823,7 +823,7 @@ def main():
         if sys.stdin in ready:
             line = sys.stdin.readline()
             if not line:
-                break  # irin went away
+                break  # rini went away
             message = json.loads(line)
             kind = message.get("type")
             if kind == "init":

@@ -54,7 +54,7 @@ pub async fn run(
     let max: i32 = proxy.call("GetMaxBrightness", &()).await.context("the keyboard backlight's levels")?;
     let level: i32 = proxy.call("GetBrightness", &()).await.context("the keyboard backlight's level")?;
     tracing::info!("keyboard backlight {}: level {level} of {max}", path.as_str());
-    events.send(ServiceEvent::KbdBacklight(KbdBacklightState { level, max })).context("irin is gone")?;
+    events.send(ServiceEvent::KbdBacklight(KbdBacklightState { level, max })).context("rini is gone")?;
     let mut changed = proxy.receive_signal("BrightnessChanged").await?;
     enum Next {
         Changed(Option<zbus::Message>),
@@ -67,7 +67,7 @@ pub async fn run(
             Next::Request(None) => return Ok(()),
             Next::Changed(Some(message)) => {
                 let Ok(level) = message.body().deserialize::<i32>() else { continue };
-                events.send(ServiceEvent::KbdBacklight(KbdBacklightState { level, max })).context("irin is gone")?;
+                events.send(ServiceEvent::KbdBacklight(KbdBacklightState { level, max })).context("rini is gone")?;
             }
             Next::Request(Some(level)) => {
                 let level = level.clamp(0, max);
@@ -76,7 +76,7 @@ pub async fn run(
                     continue;
                 }
                 // Some drivers don't say when it's set from here.
-                events.send(ServiceEvent::KbdBacklight(KbdBacklightState { level, max })).context("irin is gone")?;
+                events.send(ServiceEvent::KbdBacklight(KbdBacklightState { level, max })).context("rini is gone")?;
             }
         }
     }

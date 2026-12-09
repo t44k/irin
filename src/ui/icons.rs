@@ -38,14 +38,14 @@ impl IconCache {
         let (results, receiver) = channel::channel::<(String, u32, Option<IconPixels>)>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg((name, size, pixels)) = event {
-                state.irin.icons.loaded(name, size, pixels);
-                state.irin.launcher_icons_changed();
-                state.irin.refresh_panel();
-                state.irin.queue_redraw_all();
+                state.rini.icons.loaded(name, size, pixels);
+                state.rini.launcher_icons_changed();
+                state.rini.refresh_panel();
+                state.rini.queue_redraw_all();
             }
         });
         let (requests, queue) = mpsc::channel::<(String, u32, String)>();
-        let spawned = std::thread::Builder::new().name("irin-icons".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("rini-icons".into()).spawn(move || {
             crate::priority::background();
             let mut themes = Themes::default();
             while let Ok((name, size, theme)) = queue.recv() {
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn rasterizes_svg_and_png() {
-        let dir = std::env::temp_dir().join(format!("irin-icons-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rini-icons-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let svg = dir.join("a.svg");
         fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#ff0000"/></svg>"##).unwrap();

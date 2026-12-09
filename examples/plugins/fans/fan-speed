@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""irin plugin: fan speed from hwmon (a port of the noctalia fan-speed plugin).
+"""rini plugin: fan speed from hwmon (a port of the noctalia fan-speed plugin).
 
-Speaks irin's plugin protocol (docs/plugin-development.md): one JSON object per line on
+Speaks rini's plugin protocol (docs/plugin-development.md): one JSON object per line on
 stdin and stdout. Install it by linking (or copying) its folder into the plugins folder:
 
-    ln -s ~/code/irin/examples/plugins/fans ~/.local/share/irin/plugins/fans
+    ln -s ~/code/rini/examples/plugins/fans ~/.local/share/rini/plugins/fans
 
 then switch it on in the hub's Settings (Plugins), and pick "Fan speed" for a lane there (or
 add "fans:rpm" to a [menu] lane). Its setting, in config.toml:
@@ -93,7 +93,7 @@ while True:
     if ready:
         line = sys.stdin.readline()
         if not line:
-            break  # irin went away
+            break  # rini went away
         message = json.loads(line)
         kind = message.get("type")
         if kind == "init":

@@ -1,6 +1,6 @@
 //! The share picker: what a screencast (through xdg-desktop-portal-wlr) shows, chosen in an
 //! overlay like Alt+Tab's: every screen in a row on top, every window in a grid under them.
-//! `irin share-pick` opens it and prints the choice the way the portal reads it.
+//! `rini share-pick` opens it and prints the choice the way the portal reads it.
 
 use std::os::unix::net::UnixStream;
 
@@ -135,7 +135,7 @@ pub fn xdpw_line(entry: &ShareEntry, identifier: Option<&str>) -> Option<String>
     }
 }
 
-/// An `irin share-pick` waiting for its answer.
+/// An `rini share-pick` waiting for its answer.
 pub struct PendingSharePick {
     /// Where the answer goes.
     pub stream: UnixStream,

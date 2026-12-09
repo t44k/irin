@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""irin plugin: a tour of everything a plugin can do (docs/plugin-development.md).
+"""rini plugin: a tour of everything a plugin can do (docs/plugin-development.md).
 
 A widget and a toolbar button, a home tile, a page using every node type, and buttons posting
 every kind of notification: one for a moment, one with coloured buttons, a timer counting down
 with a progress bar (updated in place every second, alerting when it's done), a critical one,
-one taking an answer. What irin sends back shows on the page and in irin's log.
+one taking an answer. What rini sends back shows on the page and in rini's log.
 
 Install it by linking (or copying) its folder into the plugins folder:
 
-    ln -s ~/code/irin/examples/plugins/demo ~/.local/share/irin/plugins/demo
+    ln -s ~/code/rini/examples/plugins/demo ~/.local/share/rini/plugins/demo
 
 then switch it on in the hub's Settings (Plugins). From a terminal:
 
-    irin msg plugin demo notify timer      # or moment, buttons, critical, reply, quiet
-    irin msg plugin demo close             # takes them all back
+    rini msg plugin demo notify timer      # or moment, buttons, critical, reply, quiet
+    rini msg plugin demo close             # takes them all back
 """
 
 import json
@@ -30,7 +30,7 @@ state = {
     "theme": "dark",
     "visible": False,  # the page is on screen
     "pings": 0,  # toolbar clicks
-    "events": [],  # the last things irin told us
+    "events": [],  # the last things rini told us
     "toggle": True,
     "choice": 0,
     "level": 0.4,
@@ -52,14 +52,14 @@ sent = {}
 
 
 def send_changed(key, message):
-    """Sends a view only when it changed (irin keeps the last one; there's a rate limit)."""
+    """Sends a view only when it changed (rini keeps the last one; there's a rate limit)."""
     if sent.get(key) != message:
         sent[key] = message
         send(message)
 
 
 def log(text):
-    """stderr goes to irin's log (and the last line shows in Settings if we exit)."""
+    """stderr goes to rini's log (and the last line shows in Settings if we exit)."""
     print(text, file=sys.stderr, flush=True)
 
 
@@ -190,7 +190,7 @@ def page():
                 ]},
                 {"type": "row", "children": [{"type": "spacer"}, {"type": "button", "id": "close-all", "label": "Take them back", "variant": "ghost"}]},
             ),
-            section("What irin said", {"type": "column", "gap": 2, "children": [label(e, "small") for e in events]}),
+            section("What rini said", {"type": "column", "gap": 2, "children": [label(e, "small") for e in events]}),
             section(
                 "Buttons",
                 {"type": "row", "gap": 6, "children": [
@@ -291,7 +291,7 @@ while True:
     if ready:
         line = sys.stdin.readline()
         if not line:
-            break  # irin went away
+            break  # rini went away
         message = json.loads(line)
         kind = message.get("type")
         if kind == "init":

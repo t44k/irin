@@ -12,7 +12,7 @@ use super::{WorkspaceId, WorkspaceKind};
 use crate::config::action::{Direction, StageCmd, WorkspaceTarget};
 use crate::config::{Action, Config};
 use crate::layout::set::SetId;
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// Touchpad travel (libinput's units) for a whole workspace or board.
 pub const TOUCHPAD_DISTANCE: f64 = 300.0;
@@ -95,7 +95,7 @@ fn give(travel: f64) -> f64 {
     GIVE * (1.0 - (-travel.abs() * 3.0).exp())
 }
 
-impl Irin {
+impl Rini {
     /// Starts moving `output`'s workspaces or boards with the fingers. False when there's
     /// nothing to move (no workspace there, a swipe already going).
     pub fn swipe_begin(&mut self, output: Output, axis: SwipeAxis, sign: f64, distance: f64) -> bool {

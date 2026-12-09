@@ -2,7 +2,7 @@
 //! ones; letting go of Alt goes to the chosen one, wherever it is.
 
 use super::WindowId;
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// The windows the switcher shows and the one picked.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +50,7 @@ impl Switcher {
     }
 }
 
-impl Irin {
+impl Rini {
     /// Goes to `id` the way Alt+Tab does: its workspace comes up (sliding over), or its special
     /// workspace, then its board and its tab, and it gets the focus.
     pub(super) fn switch_to_window(&mut self, id: WindowId) {

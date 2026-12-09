@@ -1,7 +1,7 @@
 //! logind: suspend, reboot and power off; the keep-awake inhibitor; the sleep delay that lets
 //! the screen lock first; and our session's lock signals and hints.
 //!
-//! Only a real session (irin on a TTY) acts on the machine. A nested or headless irin
+//! Only a real session (rini on a TTY) acts on the machine. A nested or headless rini
 //! still reports what the machine could do, but refuses to do it.
 
 use std::os::fd::AsFd;
@@ -29,7 +29,7 @@ pub enum LogindCmd {
 }
 
 async fn inhibit(manager: &zbus::Proxy<'_>, what: &str, why: &str, mode: &str) -> anyhow::Result<OwnedFd> {
-    let fd: OwnedFd = manager.call("Inhibit", &(what, "irin", why, mode)).await.with_context(|| format!("inhibiting {what}"))?;
+    let fd: OwnedFd = manager.call("Inhibit", &(what, "rini", why, mode)).await.with_context(|| format!("inhibiting {what}"))?;
     // A child spawned later must not keep the inhibitor alive after we let it go.
     rustix::io::fcntl_setfd(fd.as_fd(), rustix::io::FdFlags::CLOEXEC).context("marking the inhibitor close-on-exec")?;
     Ok(fd)
@@ -53,9 +53,9 @@ pub async fn run(
         can_reboot: can(&manager, "CanReboot").await,
         can_poweroff: can(&manager, "CanPowerOff").await,
     };
-    events.send(ServiceEvent::Logind(state)).context("irin is gone")?;
+    events.send(ServiceEvent::Logind(state)).context("rini is gone")?;
 
-    // Our own session: only when we are one (a nested irin lives in another compositor's).
+    // Our own session: only when we are one (a nested rini lives in another compositor's).
     let session = if real {
         let path: OwnedObjectPath = manager.call("GetSessionByPID", &(std::process::id(),)).await.context("finding our session")?;
         Some(zbus::Proxy::new(&connection, SERVICE, path, "org.freedesktop.login1.Session").await?)
@@ -103,10 +103,10 @@ pub async fn run(
         match sleep.or(lock).or(unlock).or(request).await {
             Next::Sleep(None) => anyhow::bail!("logind went away"),
             Next::Sleep(Some(going)) => {
-                events.send(ServiceEvent::PrepareForSleep(going)).context("irin is gone")?;
+                events.send(ServiceEvent::PrepareForSleep(going)).context("rini is gone")?;
             }
             Next::Lock => {
-                events.send(ServiceEvent::SessionLock).context("irin is gone")?;
+                events.send(ServiceEvent::SessionLock).context("rini is gone")?;
             }
             // Unlocking skips the password, so `loginctl unlock-session` is only noted.
             Next::Unlock => tracing::info!("logind asked to unlock the session; the lock screen stays"),
@@ -115,7 +115,7 @@ pub async fn run(
                 let what = format!("{cmd:?}");
                 let result: anyhow::Result<()> = async {
                     if !real {
-                        anyhow::bail!("only in a session of its own (irin on a TTY)");
+                        anyhow::bail!("only in a session of its own (rini on a TTY)");
                     }
                     match cmd {
                         LogindCmd::Inhibit(None) => block = None,

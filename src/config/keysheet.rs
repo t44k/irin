@@ -295,7 +295,7 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
         Action::Launcher(crate::ui::launcher::LauncherCmd::Toggle | crate::ui::launcher::LauncherCmd::Open) => {
             one(Apps, 20, "App launcher".into())
         }
-        Action::Menu(crate::irinmenu::panel::MenuCmd::Toggle(page) | crate::irinmenu::panel::MenuCmd::Open(page)) => {
+        Action::Menu(crate::rinimenu::panel::MenuCmd::Toggle(page) | crate::rinimenu::panel::MenuCmd::Open(page)) => {
             let text = match page.as_deref() {
                 None => "The hub".to_string(),
                 Some("notifications") => "Notifications".to_string(),
@@ -379,7 +379,7 @@ pub fn describe(action: &Action, specials: &HashMap<String, String>) -> Option<D
             };
             one(Session, 11, text.into())
         }
-        Action::Quit(_) => one(Session, 20, "Quit irin".into()),
+        Action::Quit(_) => one(Session, 20, "Quit rini".into()),
         Action::Reload => one(Session, 21, "Reload the config".into()),
         Action::Dpms(toggle) => one(
             Session,

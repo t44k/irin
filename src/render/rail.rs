@@ -18,7 +18,7 @@ use crate::config::{Color, RailMode};
 use crate::layout::SlotView;
 use crate::layout::set::SetId;
 use crate::layout::tiling::Rect;
-use crate::state::Irin;
+use crate::state::Rini;
 use crate::ui::{key_of, rounded_rect, set_color};
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -46,7 +46,7 @@ struct Mini {
 /// Inside a compact tile, around its board's map.
 const TILE_PAD: f64 = 4.0;
 
-impl Irin {
+impl Rini {
     /// The compact rail of workspace `ws`: a square per board with a map of its windows, each
     /// with its app's icon where it is on the board, a count when tabs hide some, the current
     /// board ringed, the empty one a "+".
@@ -157,7 +157,7 @@ impl Irin {
             crate::ui::edge_island(cr, side, (0.0, f, w, h), radius, f, true);
             set_color(cr, colors.bg);
             let _ = cr.fill();
-            crate::irinmenu::menubar::stroke_edge_border(cr, side, (w, h), radius, f, &palette);
+            crate::rinimenu::menubar::stroke_edge_border(cr, side, (w, h), radius, f, &palette);
             for tile in &tiles {
                 draw_tile(cr, tile, plates, &images, &colors, &font);
             }

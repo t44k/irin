@@ -1,4 +1,4 @@
-# Sources for the irin ai-usage plugin: copy to ~/.config/irin/ai-usage.toml.
+# Sources for the rini ai-usage plugin: copy to ~/.config/rini/ai-usage.toml.
 # Changes are picked up on the next poll; mistakes show at the bottom of its hub page.
 
 # Seconds between polls (10 or more). Top-level keys go before the first [section].
@@ -21,7 +21,7 @@ critical_color = "error"
 
 # Claude Code accounts: one config dir each (CLAUDE_CONFIG_DIR; ~/.claude by default). Its
 # limit windows come from statusline.py, set as the status line in the dir's settings.json:
-#   "statusLine": {"type": "command", "command": "~/.local/share/irin/plugins/ai-usage/statusline.py"}
+#   "statusLine": {"type": "command", "command": "~/.local/share/rini/plugins/ai-usage/statusline.py"}
 [[claude]]
 name = "Claude"
 dir = "~/.claude"

@@ -5,7 +5,7 @@
 
 use super::WorkspaceId;
 use crate::layout::set::SetId;
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// A workspace's boards as the overview shows them.
 #[derive(Debug, Clone, PartialEq)]
@@ -57,7 +57,7 @@ impl Overview {
     }
 }
 
-impl Irin {
+impl Rini {
     /// The overview's columns: every regular workspace (in number order) with its rail's boards,
     /// and where the active output's workspace is among them.
     pub(super) fn overview_columns(&self) -> (Vec<Column>, usize) {

@@ -22,11 +22,11 @@ use super::shaders::Shaders;
 /// How far each pass reaches, in pixels of the level it draws.
 pub(super) const OFFSET: f32 = 2.5;
 
-/// `IRIN_BLUR_TIMING=<n>` logs how long the GPU spends on the blur, every `n` frames (it
+/// `RINI_BLUR_TIMING=<n>` logs how long the GPU spends on the blur, every `n` frames (it
 /// waits for the GPU to finish each one, so it's for measuring only).
 fn timing() -> Option<u32> {
     static EVERY: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    *EVERY.get_or_init(|| std::env::var("IRIN_BLUR_TIMING").ok().map(|n| n.parse().unwrap_or(120).max(1)))
+    *EVERY.get_or_init(|| std::env::var("RINI_BLUR_TIMING").ok().map(|n| n.parse().unwrap_or(120).max(1)))
 }
 
 /// Blur work measured since the last report: frames redrawn, the time to issue their work

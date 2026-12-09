@@ -15,7 +15,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing::warn;
 
 use crate::config::{NIGHT_MAX_K, NightConfig, NightSchedule};
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 
 /// Daylight: the gamma tables as they come.
 pub const DAYLIGHT_K: u32 = NIGHT_MAX_K;
@@ -300,7 +300,7 @@ impl NightState {
     }
 }
 
-impl Irin {
+impl Rini {
     /// Looks at night light again now (after its config, an override, a monitor or a gamma client
     /// changed).
     pub fn rearm_night_timer(&mut self) {
@@ -335,7 +335,7 @@ impl Irin {
 impl State {
     /// What night light should do on `output` now.
     pub fn night_for(&self, output: &Output) -> OutputNight {
-        let lb = &self.irin;
+        let lb = &self.rini;
         let name = output.name();
         if !lb.config.output_night(&name, &crate::backend::udev::output_description(output)) {
             OutputNight::Excluded
@@ -354,23 +354,23 @@ impl State {
     pub fn apply_gamma(&mut self, output: &Output, force: bool) {
         let name = output.name();
         let Some(size) = self.backend.gamma_size(output) else { return };
-        if let Some(ramp) = self.irin.gamma_state.client_ramp(&name) {
-            self.irin.night.applied.remove(&name);
+        if let Some(ramp) = self.rini.gamma_state.client_ramp(&name) {
+            self.rini.night.applied.remove(&name);
             if force && let Err(err) = self.backend.set_gamma(output, Some(&ramp)) {
                 warn!("re-applying gamma on {name} failed: {err:#}");
             }
             return;
         }
-        if self.irin.gamma_state.has_client(&name) {
+        if self.rini.gamma_state.has_client(&name) {
             // A client holds it without a ramp yet: it's still as it came.
-            self.irin.night.applied.remove(&name);
+            self.rini.night.applied.remove(&name);
             return;
         }
         let wanted = match self.night_for(output) {
             OutputNight::Applied(k) if k < DAYLIGHT_K => Some(k),
             _ => None,
         };
-        let had = self.irin.night.applied.get(&name).copied();
+        let had = self.rini.night.applied.get(&name).copied();
         if !force && wanted == had {
             return;
         }
@@ -381,10 +381,10 @@ impl State {
         match result {
             Ok(()) => match wanted {
                 Some(k) => {
-                    self.irin.night.applied.insert(name, k);
+                    self.rini.night.applied.insert(name, k);
                 }
                 None => {
-                    self.irin.night.applied.remove(&name);
+                    self.rini.night.applied.remove(&name);
                 }
             },
             Err(err) => warn!("night light on {name}: {err:#}"),
@@ -394,7 +394,7 @@ impl State {
     /// Brings every monitor to where night light should be now; returns when to look again.
     pub fn night_tick(&mut self) -> Duration {
         let now = Local::now();
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         if lb.night.manual.is_some_and(|o| o.until.is_some_and(|until| now >= until)) {
             lb.night.manual = None;
         }
@@ -409,7 +409,7 @@ impl State {
             self.apply_gamma(output, false);
             statuses.insert(output.name(), self.night_for(output));
         }
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         lb.night.applied.retain(|name, _| statuses.contains_key(name));
         let shown = (plan.active, target);
         let changed = lb.night.outputs != statuses || lb.night.shown != Some(shown);

@@ -5,7 +5,7 @@
 use super::{WindowId, WorkspaceId};
 use crate::layout::set::{Set, SetId, next_pin};
 use crate::layout::tiling::Rect;
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// One board in a workspace's rail, in the order it shows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,7 +42,7 @@ pub struct GhostView {
     pub previews: Vec<(WindowId, Rect)>,
 }
 
-impl Irin {
+impl Rini {
     /// The boards `ws`'s rail shows: every pinned board of a regular workspace (in pin order),
     /// then its own others. A special workspace shows only its own.
     pub fn rail_entries(&self, ws: WorkspaceId) -> Vec<RailEntry> {

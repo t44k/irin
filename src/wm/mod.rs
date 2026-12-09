@@ -67,7 +67,7 @@ pub struct Mapped {
 
 impl Mapped {
     pub fn toplevel(&self) -> &smithay::wayland::shell::xdg::ToplevelSurface {
-        self.window.toplevel().expect("irin only maps xdg toplevels")
+        self.window.toplevel().expect("rini only maps xdg toplevels")
     }
 }
 

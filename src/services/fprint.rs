@@ -68,7 +68,7 @@ async fn listen(
     events: &channel::Sender<ServiceEvent>,
     requests: &async_channel::Receiver<FingerprintCmd>,
 ) -> anyhow::Result<Outcome> {
-    let send = |event| events.send(ServiceEvent::Fingerprint(event)).context("irin is gone");
+    let send = |event| events.send(ServiceEvent::Fingerprint(event)).context("rini is gone");
     let manager = zbus::Proxy::new(system, SERVICE, MANAGER, "net.reactivated.Fprint.Manager").await?;
     let path: OwnedObjectPath = match manager.call("GetDefaultDevice", &()).await {
         Ok(path) => path,
@@ -156,7 +156,7 @@ pub async fn run(
     events: channel::Sender<ServiceEvent>,
     requests: async_channel::Receiver<FingerprintCmd>,
 ) -> anyhow::Result<()> {
-    let send = |event| events.send(ServiceEvent::Fingerprint(event)).context("irin is gone");
+    let send = |event| events.send(ServiceEvent::Fingerprint(event)).context("rini is gone");
     loop {
         match requests.recv().await {
             Ok(FingerprintCmd::Start) => {}

@@ -38,7 +38,7 @@ pub enum MediaCmd {
     Player { bus: String, cmd: PlayerCmd },
     /// Poll positions (a page shows them) or stop.
     Poll(bool),
-    /// Make this player the one the controls act on (handled by irin itself).
+    /// Make this player the one the controls act on (handled by rini itself).
     Choose(String),
 }
 
@@ -146,7 +146,7 @@ pub async fn run(
             }
         }
         let playing = players.iter().any(|p| p.status == PlaybackStatus::Playing);
-        events.send(ServiceEvent::Players(players)).context("irin is gone")?;
+        events.send(ServiceEvent::Players(players)).context("rini is gone")?;
 
         // Any name coming or going: the players are listed again.
         let owner = async { if owners.next(Duration::ZERO).await { Next::Changed } else { Next::Gone } };

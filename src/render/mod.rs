@@ -44,7 +44,7 @@ use crate::layout::tilt::Tilt;
 use crate::layout::tiling::{Rect, TileId};
 use crate::layout::{Placement, SlotView, TitlebarView, Visual};
 use crate::config::Color;
-use crate::state::Irin;
+use crate::state::Rini;
 use crate::ui::{UiBuffer, UiElement};
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -211,7 +211,7 @@ struct CachedBorder {
     params: [f32; 3],
 }
 
-impl Irin {
+impl Rini {
     /// What `output` shows now: the live scene, or the picture it's held still at for a
     /// screenshot.
     pub fn output_elements(&mut self, renderer: &mut GlesRenderer, output: &Output) -> Vec<OutputElements> {
@@ -356,7 +356,7 @@ impl Irin {
             }
         }
 
-        // A fullscreen window covers the top layer and everything below (irinmenu shows over it
+        // A fullscreen window covers the top layer and everything below (rinimenu shows over it
         // only for a critical notification).
         let top_ws = special.unwrap_or(regular);
         if let Some(id) = self.workspace(top_ws).and_then(|w| w.set().fullscreen)
@@ -518,7 +518,7 @@ impl Irin {
             Rectangle::new((geometry.loc.x, geometry.loc.y - fillet).into(), (geometry.size.w, geometry.size.h + 2 * fillet).into());
         // Its clock and workspace in a little less height than the compact island's.
         let trim = if strip.is_some() { crate::wm::rail::STRIP_TRIM } else { 0.0 };
-        let base_compact = crate::irinmenu::menubar::compact_base(self.config.menu.height) - trim;
+        let base_compact = crate::rinimenu::menubar::compact_base(self.config.menu.height) - trim;
         // The parts under the menubar as sampled for this frame (the rail goes by the same).
         let motion = self.island_motion(output);
         let (notifs, popups, clips, fold) = (motion.notifs, motion.popups, motion.clips, motion.fold);
@@ -534,7 +534,7 @@ impl Irin {
         let content = self.bar_content(output);
         // Pop-up pictures: sent along, or icons (which load in the background).
         let mut images: HashMap<String, cairo::ImageSurface> = HashMap::new();
-        let px = (crate::irinmenu::popups::ICON * scale).round() as u32;
+        let px = (crate::rinimenu::popups::ICON * scale).round() as u32;
         let tray_srcs: Vec<String> = content.tray.iter().filter_map(|t| t.image.clone()).collect();
         for src in content
             .popups
@@ -569,7 +569,7 @@ impl Irin {
         }
         // The media row's album cover: a file, or a download from the web once it's in the cache.
         if let Some(src) = content.media.as_ref().and_then(|m| m.art.clone()) {
-            let art_px = (crate::irinmenu::menubar::MEDIA_ART * scale).round() as u32;
+            let art_px = (crate::rinimenu::menubar::MEDIA_ART * scale).round() as u32;
             let path = src
                 .strip_prefix("file:")
                 .map(str::to_string)
@@ -594,7 +594,7 @@ impl Irin {
         let buffer = self.renderables.menus.entry(output.name()).or_default();
         let mut drawn = None;
         let lookup = |src: &str| images.get(src).cloned();
-        let card = crate::irinmenu::menubar::Card {
+        let card = crate::rinimenu::menubar::Card {
             width: rect.size.w,
             height: rect.size.h,
             base,
@@ -607,7 +607,7 @@ impl Irin {
         };
         buffer.update(renderer, key, drawn_geometry.size, |cr| {
             drawn = Some(if compact {
-                crate::irinmenu::menubar::draw_compact(
+                crate::rinimenu::menubar::draw_compact(
                     cr,
                     scale,
                     (rect.size.w, rect.size.h, base_compact),
@@ -619,7 +619,7 @@ impl Irin {
                     palette,
                 )
             } else {
-                crate::irinmenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
+                crate::rinimenu::menubar::draw(cr, scale, &card, &content, ui, colors, palette)
             });
         });
         if let Some(element) = buffer.element(drawn_geometry.loc, 1.0) {
@@ -652,7 +652,7 @@ impl Irin {
         }
         // Clicks go by the widget boxes of what's on screen.
         if let Some(layout) = drawn {
-            self.irinmenu.set_layout(&output.name(), rect.loc, layout);
+            self.rinimenu.set_layout(&output.name(), rect.loc, layout);
         }
     }
 
@@ -704,7 +704,7 @@ impl Irin {
         if self.touch.hide_cursor {
             return;
         }
-        // A resize or move cursor irin picked goes over the client's.
+        // A resize or move cursor rini picked goes over the client's.
         let status = match self.cursor_override.or(self.hover_cursor) {
             Some(icon) => CursorImageStatus::Named(icon),
             None => self.cursor_status.clone(),
@@ -1520,8 +1520,8 @@ impl Irin {
         {
             let output = output.clone();
             let _ = self.loop_handle.insert_source(Timer::from_duration(wait), move |_, _, state| {
-                state.irin.renderables.thumbnail_timers.remove(&output.name());
-                state.irin.queue_redraw(&output);
+                state.rini.renderables.thumbnail_timers.remove(&output.name());
+                state.rini.queue_redraw(&output);
                 TimeoutAction::Drop
             });
         }
@@ -1543,7 +1543,7 @@ impl Irin {
             .flat_map(|w| w.strip.sets.iter().flat_map(|s| s.tiles.iter().map(|t| t.id)))
             .collect();
         self.renderables.borders.retain(|id, _| alive.contains(id));
-        let inspecting = self.irinmenu.panel.inspect.is_some();
+        let inspecting = self.rinimenu.panel.inspect.is_some();
         self.renderables.planes.retain(|key, _| match key {
             PlaneKey::Morph(id) | PlaneKey::Preview(id) | PlaneKey::Ghost(id) => alive.contains(id),
             PlaneKey::PinnedPreview(id, set) => alive.contains(id) && sets.contains(set),

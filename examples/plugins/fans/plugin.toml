@@ -1,4 +1,4 @@
-# An irin plugin: what Settings shows, and what to run (in this folder).
+# An rini plugin: what Settings shows, and what to run (in this folder).
 name = "Fans"
 description = "The fastest fan's speed from hwmon in the menu island, every fan on its page (an example: the System page shows fans built in)"
 glyph = "󰈐"

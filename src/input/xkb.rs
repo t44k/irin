@@ -7,7 +7,7 @@ use smithay::input::keyboard::{Layout, xkb};
 
 use crate::config::action::{BacklightCmd, LayoutCmd};
 use crate::services::ServiceCmd;
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 
 /// The layouts `[input.keyboard] layout` names ("us,hu" → us, hu).
 pub fn configured_layouts(layout: &str) -> Vec<String> {
@@ -30,22 +30,22 @@ pub fn backlight_step(cmd: BacklightCmd, level: i32, max: i32, last_on: i32) -> 
 impl State {
     /// `keyboard-layout next|prev|<n>`.
     pub fn keyboard_layout(&mut self, cmd: LayoutCmd) {
-        let Some(keyboard) = self.irin.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.rini.seat.get_keyboard() else { return };
         keyboard.with_xkb_state(self, |mut cx| match cmd {
             LayoutCmd::Next => cx.cycle_next_layout(),
             LayoutCmd::Prev => cx.cycle_prev_layout(),
             LayoutCmd::Index(n) => cx.set_layout(Layout(n)),
         });
-        self.irin.refresh_kb_layout();
+        self.rini.refresh_kb_layout();
     }
 
     /// With `[input.keyboard] numlock`, Num Lock goes on (as the keymap is made: at the start
     /// and after a change).
     pub fn apply_numlock(&mut self) {
-        if !self.irin.config.input.keyboard.numlock {
+        if !self.rini.config.input.keyboard.numlock {
             return;
         }
-        let Some(keyboard) = self.irin.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.rini.seat.get_keyboard() else { return };
         let mods = keyboard.modifier_state().serialized;
         keyboard.with_xkb_state(self, |mut cx| {
             let index = {
@@ -60,7 +60,7 @@ impl State {
     }
 }
 
-impl Irin {
+impl Rini {
     /// Notes the keyboard's layouts and the one in use (the island shows it); cheap enough for
     /// every key (the group can change through xkb's own options too).
     pub fn refresh_kb_layout(&mut self) {
@@ -79,7 +79,7 @@ impl Irin {
     /// repeat, the backlight, and how scrolling is tuned each way.
     pub fn input_snapshot(&self) -> serde_json::Value {
         let input = &self.config.input;
-        // irin repeats keys itself, from these.
+        // rini repeats keys itself, from these.
         let (repeat_delay, repeat_rate) = (input.keyboard.repeat_delay, input.keyboard.repeat_rate);
         let mods = self.seat.get_keyboard().map(|k| k.modifier_state());
         let tuning = |t: crate::input::pointer::AxisTuning| {

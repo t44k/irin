@@ -1,4 +1,4 @@
-//! Album art from the web, fetched with curl on a worker into `~/.cache/irin/art` (players
+//! Album art from the web, fetched with curl on a worker into `~/.cache/rini/art` (players
 //! like Spotify give http URLs; local ones give file:// paths, which need nothing).
 
 use std::collections::{HashMap, HashSet};
@@ -29,14 +29,14 @@ impl ArtCache {
         let (results, receiver) = channel::channel::<(String, PathBuf)>();
         let inserted = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg((url, path)) = event {
-                state.irin.art.ready.insert(url, path);
-                state.irin.refresh_panel();
+                state.rini.art.ready.insert(url, path);
+                state.rini.refresh_panel();
                 // The menu island's media row shows it too.
-                state.irin.queue_redraw_all();
+                state.rini.queue_redraw_all();
             }
         });
         let (requests, queue) = mpsc::channel::<(String, PathBuf)>();
-        let spawned = std::thread::Builder::new().name("irin-art".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("rini-art".into()).spawn(move || {
             crate::priority::background();
             while let Ok((url, path)) = queue.recv() {
                 if let Some(dir) = path.parent() {

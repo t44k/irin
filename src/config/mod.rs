@@ -1,4 +1,4 @@
-//! `~/.config/irin/config.toml`.
+//! `~/.config/rini/config.toml`.
 
 pub mod action;
 pub mod edit;
@@ -572,7 +572,7 @@ pub enum WallpaperMode {
     Tile,
 }
 
-/// irin's own UI: titlebars, irinmenu, the launcher and the lock screen. Colors come from the
+/// rini's own UI: titlebars, rinimenu, the launcher and the lock screen. Colors come from the
 /// theme; each key here overrides one (a hex color or a role name, see `theme::ColorRef`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -581,7 +581,7 @@ pub struct UiConfig {
     pub font: String,
     /// A Nerd Font for icons.
     pub icon_font: String,
-    /// Panel background (irinmenu, launcher); `surface_container` at `[theme] opacity`.
+    /// Panel background (rinimenu, launcher); `surface_container` at `[theme] opacity`.
     pub bg: Option<ColorRef>,
     /// Text; `on_surface`.
     pub fg: Option<ColorRef>,
@@ -669,7 +669,7 @@ impl Config {
     }
 }
 
-/// The control center under irinmenu.
+/// The control center under rinimenu.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanelConfig {
@@ -684,12 +684,12 @@ impl Default for PanelConfig {
     }
 }
 
-/// Desktop notifications: irin's own server, and its pop-ups under the menubar.
+/// Desktop notifications: rini's own server, and its pop-ups under the menubar.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotificationsConfig {
     /// Run the notification server. While another one (noctalia, mako) holds the bus name,
-    /// irin waits for it to quit.
+    /// rini waits for it to quit.
     pub enabled: bool,
     /// Take the bus name from another server at start, if it lets go.
     pub take_over: bool,
@@ -889,7 +889,7 @@ impl Config {
     }
 }
 
-/// irinmenu, the card above the strip: the clock, and widgets from plugins in two lanes.
+/// rinimenu, the card above the strip: the clock, and widgets from plugins in two lanes.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MenuConfig {
@@ -900,7 +900,7 @@ pub struct MenuConfig {
     /// strftime formats.
     pub clock_format: String,
     pub date_format: String,
-    /// Widget ids of the upper and lower lane, in order (`irin msg widgets` lists them).
+    /// Widget ids of the upper and lower lane, in order (`rini msg widgets` lists them).
     pub top: Vec<String>,
     pub bottom: Vec<String>,
     /// Widgets shown for a moment under the clock when their value changes.
@@ -1051,7 +1051,7 @@ pub struct SpecialConfig {
     pub label: Option<String>,
     /// Command spawned (into this special workspace) when it is shown while empty.
     pub spawn_on_empty: Option<String>,
-    /// Commands started with irin whose windows open here, without showing it.
+    /// Commands started with rini whose windows open here, without showing it.
     pub autostart: Vec<String>,
     /// Fraction of the work area height the workspace covers, anchored at the top.
     pub height: f64,
@@ -1111,7 +1111,7 @@ pub struct ScreenshotConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct Clipboard {
     /// App ids that get Ctrl+Shift+key instead of Ctrl+key from `send-shortcut`, besides the
-    /// terminals irin recognises by themselves (their .desktop files, and the usual ones).
+    /// terminals rini recognises by themselves (their .desktop files, and the usual ones).
     pub terminals: Vec<String>,
     /// Keep a history of what's copied, and hold the clipboard so it outlives the app.
     pub history: bool,
@@ -1306,16 +1306,16 @@ impl Config {
         let menu = &self.menu;
         for id in menu.top.iter().chain(&menu.bottom).chain(&menu.temporary) {
             // `plugin:widget` ids belong to external plugins, checked once they announce themselves.
-            if !id.contains(':') && !crate::irinmenu::plugins::BUILTIN_WIDGETS.contains(&id.as_str()) {
+            if !id.contains(':') && !crate::rinimenu::plugins::BUILTIN_WIDGETS.contains(&id.as_str()) {
                 bail!(
                     "menu: unknown widget `{id}` (built in: {})",
-                    crate::irinmenu::plugins::BUILTIN_WIDGETS.join(", ")
+                    crate::rinimenu::plugins::BUILTIN_WIDGETS.join(", ")
                 );
             }
         }
         for id in &menu.toolbar {
-            if !id.contains(':') && !crate::irinmenu::plugins::BUILTIN_TOOLS.contains(&id.as_str()) {
-                bail!("menu: unknown toolbar button `{id}` (built in: {})", crate::irinmenu::plugins::BUILTIN_TOOLS.join(", "));
+            if !id.contains(':') && !crate::rinimenu::plugins::BUILTIN_TOOLS.contains(&id.as_str()) {
+                bail!("menu: unknown toolbar button `{id}` (built in: {})", crate::rinimenu::plugins::BUILTIN_TOOLS.join(", "));
             }
         }
 
@@ -1514,7 +1514,7 @@ impl Config {
     }
 }
 
-/// `$XDG_CONFIG_HOME/irin/config.toml`.
+/// `$XDG_CONFIG_HOME/rini/config.toml`.
 pub fn default_path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -1523,7 +1523,7 @@ pub fn default_path() -> PathBuf {
             let home = std::env::var_os("HOME").unwrap_or_default();
             PathBuf::from(home).join(".config")
         });
-    base.join("irin").join("config.toml")
+    base.join("rini").join("config.toml")
 }
 
 /// Writes the default config if none exists yet.

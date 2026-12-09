@@ -6,9 +6,9 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::get_parent;
 
 use super::WindowId;
-use crate::state::Irin;
+use crate::state::Rini;
 
-impl Irin {
+impl Rini {
     /// `id` was just used on purpose: it goes first.
     pub fn note_interaction(&mut self, id: WindowId) {
         if self.interactions.first() == Some(&id) {

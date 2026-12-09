@@ -283,7 +283,7 @@ impl ConfigWriter {
         let (sender, queue) = mpsc::channel::<(PathBuf, String)>();
         let unsaved = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
         let pending = unsaved.clone();
-        let spawned = std::thread::Builder::new().name("irin-config".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("rini-config".into()).spawn(move || {
             crate::priority::background();
             let mut backed_up = false;
             while let Ok(mut job) = queue.recv() {
@@ -301,7 +301,7 @@ impl ConfigWriter {
                     }
                     Err(err) => {
                         tracing::warn!("couldn't save {}: {err:#}", path.display());
-                        crate::spawn::notify("irin: settings not saved", &format!("{err:#}"));
+                        crate::spawn::notify("rini: settings not saved", &format!("{err:#}"));
                     }
                 }
             }
@@ -336,7 +336,7 @@ fn save(path: &Path, text: &str, backed_up: &mut bool) -> anyhow::Result<()> {
     let dir = target.parent().context("the config has no directory")?;
     let name = target.file_name().context("the config has no file name")?.to_string_lossy().into_owned();
     if !*backed_up && target.exists() {
-        std::fs::copy(&target, dir.join(format!("{name}.bak-irin"))).context("backing up the config")?;
+        std::fs::copy(&target, dir.join(format!("{name}.bak-rini"))).context("backing up the config")?;
         *backed_up = true;
     }
     let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn saving_is_atomic_and_backs_up_once() {
-        let dir = std::env::temp_dir().join(format!("irin-edit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rini-edit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let real = dir.join("real.toml");
         std::fs::write(&real, "a = 1\n").unwrap();
@@ -455,12 +455,12 @@ mod tests {
         // The symlink survives and points at the new content; the backup has the original.
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "a = 3\n");
-        assert_eq!(std::fs::read_to_string(dir.join("real.toml.bak-irin")).unwrap(), "a = 1\n");
+        assert_eq!(std::fs::read_to_string(dir.join("real.toml.bak-rini")).unwrap(), "a = 1\n");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
 
-impl crate::state::Irin {
+impl crate::state::Rini {
     /// Applies settings-page edits: to the file (re-read now, so hand edits survive; or the text
     /// still being saved, so quick changes in a row all stay), checked like any config, then in
     /// memory at once and on disk in the background.

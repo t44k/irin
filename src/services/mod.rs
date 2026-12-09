@@ -1,11 +1,11 @@
 //! System services over D-Bus: battery (UPower) and power profiles for now.
 //!
-//! They run on one `irin-dbus` thread as async tasks, each supervised: when one fails it
+//! They run on one `rini-dbus` thread as async tasks, each supervised: when one fails it
 //! reports itself down and is restarted with a growing delay, without touching the others or
 //! the compositor. Services send whole snapshots of their state to the event loop; commands
 //! go the other way through a channel that never blocks the sender.
 //!
-//! `IRIN_SERVICES` picks the mode: `dbus`, `off`, or `fixture:<file.json>` (canned state,
+//! `RINI_SERVICES` picks the mode: `dbus`, `off`, or `fixture:<file.json>` (canned state,
 //! for screenshots). Headless runs default to `off`, so a test can't change the real machine.
 
 pub mod art;
@@ -40,7 +40,7 @@ use futures_lite::FutureExt;
 use smithay::reexports::calloop::{LoopHandle, channel};
 
 use self::state::{BatteryState, BluetoothState, LogindState, Notification, NotifyOwner, PlayerState, ProfilesState, ServicesState, WifiState};
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ServicesMode {
@@ -50,14 +50,14 @@ pub enum ServicesMode {
 }
 
 impl ServicesMode {
-    /// `IRIN_SERVICES`, else `off` for headless runs and D-Bus otherwise.
+    /// `RINI_SERVICES`, else `off` for headless runs and D-Bus otherwise.
     pub fn from_env(headless: bool) -> ServicesMode {
-        match std::env::var("IRIN_SERVICES").ok().as_deref() {
+        match std::env::var("RINI_SERVICES").ok().as_deref() {
             Some("off") => ServicesMode::Off,
             Some("dbus") => ServicesMode::Dbus,
             Some(other) if other.starts_with("fixture:") => ServicesMode::Fixture(PathBuf::from(&other["fixture:".len()..])),
             Some(other) => {
-                tracing::warn!("IRIN_SERVICES={other} is not off, dbus or fixture:<file>; using the default");
+                tracing::warn!("RINI_SERVICES={other} is not off, dbus or fixture:<file>; using the default");
                 ServicesMode::from_env_default(headless)
             }
             None => ServicesMode::from_env_default(headless),
@@ -128,19 +128,19 @@ pub enum ServiceEvent {
 
 pub struct Services {
     commands: Option<async_channel::Sender<ServiceCmd>>,
-    /// The notification server's, which may run without the rest (`IRIN_NOTIFICATIONS=dbus`).
+    /// The notification server's, which may run without the rest (`RINI_NOTIFICATIONS=dbus`).
     notify: Option<async_channel::Sender<NotifyCmd>>,
     pub mode: ServicesMode,
 }
 
 impl Services {
-    /// `real`: irin runs as a session of its own (on a TTY), so it may act on the machine.
+    /// `real`: rini runs as a session of its own (on a TTY), so it may act on the machine.
     /// `notifications`: run the notification server (`Some((take_over, first_id))`).
     pub fn start(loop_handle: &LoopHandle<'static, State>, mode: ServicesMode, real: bool, notifications: Option<(bool, u32)>) -> Services {
         let (events, receiver) = channel::channel::<ServiceEvent>();
         if let Err(err) = loop_handle.insert_source(receiver, |event, _, state| {
             if let channel::Event::Msg(event) = event {
-                state.irin.service_event(event);
+                state.rini.service_event(event);
             }
         }) {
             tracing::warn!("no services: {err}");
@@ -148,15 +148,15 @@ impl Services {
         }
         let (notify_tx, notify_rx) = async_channel::unbounded::<NotifyCmd>();
         // The notification server comes with D-Bus services, or alone for tests in a private
-        // session bus (`dbus-run-session`, `IRIN_NOTIFICATIONS=dbus`).
-        let alone = std::env::var("IRIN_NOTIFICATIONS").is_ok_and(|v| v == "dbus");
+        // session bus (`dbus-run-session`, `RINI_NOTIFICATIONS=dbus`).
+        let alone = std::env::var("RINI_NOTIFICATIONS").is_ok_and(|v| v == "dbus");
         // One book of ids for every run of the server (a restart goes on where it left off).
         let ids = notifications.map(|(_, first_id)| std::sync::Arc::new(std::sync::Mutex::new(notify::Ids::starting_at(first_id))));
         let notify = match (notifications, ids) {
             (Some((take_over, _)), Some(ids)) if mode == ServicesMode::Dbus => Some((notify_rx, take_over, ids)),
             (Some((take_over, _)), Some(ids)) if alone => {
                 let events = events.clone();
-                let spawned = std::thread::Builder::new().name("irin-notify".into()).spawn(move || {
+                let spawned = std::thread::Builder::new().name("rini-notify".into()).spawn(move || {
                     crate::priority::background();
                     async_io::block_on(async move {
                         match zbus::Connection::session().await {
@@ -183,13 +183,13 @@ impl Services {
             ServicesMode::Off => return Services { commands: None, notify: notify_sender, mode },
             ServicesMode::Fixture(path) => {
                 let path = path.clone();
-                std::thread::Builder::new().name("irin-fixture".into()).spawn(move || {
+                std::thread::Builder::new().name("rini-fixture".into()).spawn(move || {
                     crate::priority::background();
                     run_fixture(&path, events, inbox)
                 })
             }
             ServicesMode::Dbus => std::thread::Builder::new()
-                .name("irin-dbus".into())
+                .name("rini-dbus".into())
                 .spawn(move || {
                     crate::priority::background();
                     async_io::block_on(run_dbus(events, inbox, real, notify))
@@ -546,7 +546,7 @@ fn run_fixture(path: &std::path::Path, events: channel::Sender<ServiceEvent>, in
     }
 }
 
-impl Irin {
+impl Rini {
     /// New player states: a player that starts playing becomes the active one.
     fn players_changed(&mut self, players: Vec<PlayerState>) {
         use self::state::PlaybackStatus;
@@ -672,7 +672,7 @@ impl Irin {
             if let Some(id) = self.services_state.bluetooth.as_ref().and_then(|b| b.request.as_ref()).map(|r| r.id) {
                 self.services.send(ServiceCmd::Bluetooth(BluetoothCmd::Answer { id, answer: AgentAnswer::No }));
             }
-        } else if ask && !(self.irinmenu.panel.is_open() && self.irinmenu.panel.page == "bluetooth") {
+        } else if ask && !(self.rinimenu.panel.is_open() && self.rinimenu.panel.page == "bluetooth") {
             self.open_panel(None, Some("bluetooth".into()));
         }
         self.refresh_menu();

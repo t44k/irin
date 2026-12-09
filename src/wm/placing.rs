@@ -11,7 +11,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use crate::config::keys::Mods;
 use crate::layout::tiling::Rect;
 use crate::render::anim::lerp_rect;
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// How long the modifiers are held before it shows, so quick Mod+Alt+key combos don't flash it.
 const DELAY: Duration = Duration::from_millis(120);
@@ -67,7 +67,7 @@ impl Placing {
     }
 }
 
-impl Irin {
+impl Rini {
     /// Follows the held modifiers (after every key event): the `place` binds' modifiers held
     /// show the indicator after a moment; letting go hides it.
     pub fn placing_mods(&mut self, mods: Mods, allowed: bool) {
@@ -89,8 +89,8 @@ impl Irin {
             self.placing.timer = self
                 .loop_handle
                 .insert_source(Timer::from_duration(DELAY), |_, _, state| {
-                    state.irin.placing.timer = None;
-                    state.irin.placing_redraw();
+                    state.rini.placing.timer = None;
+                    state.rini.placing_redraw();
                     TimeoutAction::Drop
                 })
                 .ok();

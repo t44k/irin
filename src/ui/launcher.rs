@@ -1,4 +1,4 @@
-//! irinlaunch: type to search the installed applications, pick one with the arrows or the mouse.
+//! rinilaunch: type to search the installed applications, pick one with the arrows or the mouse.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use super::{layout_size, rounded_rect, set_color, text_layout};
 use crate::config::{Color, UiConfig};
 use crate::theme::Colors;
 use crate::layout::tiling::Rect;
-use crate::state::Irin;
+use crate::state::Rini;
 use crate::wm::output_geometry;
 
 /// Rows shown at once.
@@ -131,7 +131,7 @@ pub fn rank(apps: &[App], query: &str, usage: &HashMap<String, u32>) -> Vec<usiz
     scored.into_iter().map(|(_, _, i)| i).collect()
 }
 
-impl Irin {
+impl Rini {
     pub fn launcher_cmd(&mut self, cmd: LauncherCmd) {
         match cmd {
             LauncherCmd::Toggle if self.launcher.output.is_some() => self.close_launcher(),

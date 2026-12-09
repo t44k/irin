@@ -17,7 +17,7 @@ const BTN_LEFT: u32 = 0x110;
 use crate::config::Action;
 use crate::layout::stage::thumbnail_box;
 use crate::layout::tilt::Tilt;
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 use crate::wm::ops::window_surface_under;
 use crate::wm::{WindowId, WorkspaceId, output_geometry};
 
@@ -29,7 +29,7 @@ pub enum PointerHit {
     Slot { workspace: WorkspaceId, index: usize, window: Option<WindowId> },
     /// A tab in a group's tab bar.
     Tab(WindowId),
-    /// irinmenu.
+    /// rinimenu.
     Menu,
     /// The launcher panel.
     Launcher,
@@ -85,7 +85,7 @@ pub enum HitOwner {
     Lock,
 }
 
-impl Irin {
+impl Rini {
     /// Whether an overlay-layer surface has the keyboard to itself (slurp picking a region):
     /// it shows over the launcher, the hub and the island's lists, and gets their input.
     pub fn overlay_grab(&self) -> bool {
@@ -171,7 +171,7 @@ impl Irin {
         if self.tray_menu_contains(pos) || self.ws_menu_contains(pos) {
             return PointerHit::Blocked;
         }
-        if self.panel_hit(pos) || self.irinmenu.panel.dragging() {
+        if self.panel_hit(pos) || self.rinimenu.panel.dragging() {
             return PointerHit::Panel;
         }
 
@@ -188,7 +188,7 @@ impl Irin {
         let on_menu = self.menu_visible(&output) && self.menu_card_rect(&output).is_some_and(|r| r.contains(pos));
         // The island's pinned boards are drawn over it: a click there is on a board.
         let pinned = if on_menu { self.island_pinned_hit(&output, pos) } else { None };
-        // Fullscreen windows cover the top layer (irinmenu shows over them for critical
+        // Fullscreen windows cover the top layer (rinimenu shows over them for critical
         // notifications only).
         if on_menu && self.critical_popup() {
             return pinned.unwrap_or(PointerHit::Menu);
@@ -203,7 +203,7 @@ impl Irin {
         if let Some(hit) = layer_hit(Layer::Top) {
             return hit;
         }
-        // irinmenu is drawn above the workspaces, floating windows and specials included.
+        // rinimenu is drawn above the workspaces, floating windows and specials included.
         if on_menu {
             return pinned.unwrap_or(PointerHit::Menu);
         }
@@ -296,7 +296,7 @@ impl Irin {
         (!handles.is_empty()).then_some(PointerHit::Gap { workspace: ws, handles })
     }
 
-    /// Where the pointer is now, for the pointer focus, noting the cursor irin shows there
+    /// Where the pointer is now, for the pointer focus, noting the cursor rini shows there
     /// itself (over a floating window's edge, the line between tiles).
     pub(crate) fn pointer_focus_hover(&mut self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         let hit = self.hit_test(pos);
@@ -503,14 +503,14 @@ impl Irin {
 
 impl State {
     pub(super) fn on_pointer_motion<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
-        self.irin.show_cursor();
-        let pointer = self.irin.seat.get_pointer().unwrap();
+        self.rini.show_cursor();
+        let pointer = self.rini.seat.get_pointer().unwrap();
         let mut pos = pointer.current_location();
         let serial = SERIAL_COUNTER.next_serial();
         // Our own drag (moving a window, a gap) gives the pointer to nobody: no hit test per
         // motion. (An app's click-drag keeps them: its pointer constraints need them.)
-        let grabbed = self.irin.dragging.is_some();
-        let under = if grabbed { None } else { self.irin.pointer_focus(pos) };
+        let grabbed = self.rini.dragging.is_some();
+        let under = if grabbed { None } else { self.rini.pointer_focus(pos) };
 
         let mut locked = false;
         let mut confine = None;
@@ -548,8 +548,8 @@ impl State {
         }
 
         pos += event.delta();
-        pos = self.irin.clamp_to_outputs(pos, pointer.current_location());
-        let new_under = if grabbed { None } else { self.irin.pointer_focus_hover(pos) };
+        pos = self.rini.clamp_to_outputs(pos, pointer.current_location());
+        let new_under = if grabbed { None } else { self.rini.pointer_focus_hover(pos) };
         if let Some((surface, origin, region)) = confine {
             let inside = new_under.as_ref().is_some_and(|(s, _)| *s == surface)
                 && region.as_ref().is_none_or(|r| r.contains((pos - origin).to_i32_round()));
@@ -562,12 +562,12 @@ impl State {
     }
 
     pub(super) fn on_pointer_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
-        self.irin.show_cursor();
-        let Some(output) = self.irin.outputs.first().map(|o| o.output.clone()) else { return };
+        self.rini.show_cursor();
+        let Some(output) = self.rini.outputs.first().map(|o| o.output.clone()) else { return };
         let geo = output_geometry(&output);
         let pos = event.position_transformed(geo.size) + geo.loc.to_f64();
         let serial = SERIAL_COUNTER.next_serial();
-        let under = self.irin.pointer_focus_hover(pos);
+        let under = self.rini.pointer_focus_hover(pos);
         self.pointer_moved_to(pos, under, serial, event.time());
     }
 
@@ -578,22 +578,22 @@ impl State {
         serial: smithay::utils::Serial,
         time: smithay::backend::input::InputTime,
     ) {
-        let pointer = self.irin.seat.get_pointer().unwrap();
-        let old_output = self.irin.output_under(pointer.current_location());
-        if self.irin.launcher.output.is_some() {
-            self.irin.launcher_hover(pos);
+        let pointer = self.rini.seat.get_pointer().unwrap();
+        let old_output = self.rini.output_under(pointer.current_location());
+        if self.rini.launcher.output.is_some() {
+            self.rini.launcher_hover(pos);
         }
-        if self.irin.tray_menu_open() {
-            self.irin.tray_menu_motion(pos);
+        if self.rini.tray_menu_open() {
+            self.rini.tray_menu_motion(pos);
         }
-        if self.irin.overlay_open() {
-            self.irin.overlay_hover(pos);
-        } else if self.irin.irinmenu.panel.is_open() {
-            self.irin.panel_motion(pos);
+        if self.rini.overlay_open() {
+            self.rini.overlay_hover(pos);
+        } else if self.rini.rinimenu.panel.is_open() {
+            self.rini.panel_motion(pos);
             self.run_effects();
-        } else if self.irin.launcher.output.is_none() && !pointer.is_grabbed() {
-            self.irin.rail_motion(pos);
-            self.irin.menu_motion(pos);
+        } else if self.rini.launcher.output.is_none() && !pointer.is_grabbed() {
+            self.rini.rail_motion(pos);
+            self.rini.menu_motion(pos);
         }
         pointer.motion(self, under.clone(), &MotionEvent { location: pos, serial, time });
         pointer.frame(self);
@@ -609,52 +609,52 @@ impl State {
             });
         }
 
-        let new_output = self.irin.output_under(pos);
+        let new_output = self.rini.output_under(pos);
         if let Some(output) = &new_output {
             if old_output.as_ref() != Some(output) {
-                self.irin.focused_output = Some(output.clone());
+                self.rini.focused_output = Some(output.clone());
                 if let Some(old) = old_output {
-                    self.irin.queue_redraw(&old);
+                    self.rini.queue_redraw(&old);
                 }
             }
-            self.irin.queue_redraw(output);
+            self.rini.queue_redraw(output);
         }
 
-        if self.irin.config.general.focus_follows_mouse && !pointer.is_grabbed() {
+        if self.rini.config.general.focus_follows_mouse && !pointer.is_grabbed() {
             // Only going into another window moves the focus.
-            let under = self.irin.hover_target(pos);
-            let entered = under != self.irin.hover_window;
-            self.irin.hover_window = under;
+            let under = self.rini.hover_target(pos);
+            let entered = under != self.rini.hover_window;
+            self.rini.hover_window = under;
             if entered
                 && let Some(id) = under
-                && self.irin.focused_window() != Some(id)
+                && self.rini.focused_window() != Some(id)
             {
-                self.irin.focus_by_pointer = true;
-                self.irin.focus_window(id);
+                self.rini.focus_by_pointer = true;
+                self.rini.focus_window(id);
             }
         }
     }
 
     pub(super) fn on_pointer_button<B: InputBackend>(&mut self, event: B::PointerButtonEvent) {
-        self.irin.show_cursor();
+        self.rini.show_cursor();
         self.pointer_button(event.button_code(), event.state(), event.time());
     }
 
     /// A button pressed or released at the pointer (from a device, or `pointer click`).
     pub(super) fn pointer_button(&mut self, button: u32, state: ButtonState, time: smithay::backend::input::InputTime) {
-        let pointer = self.irin.seat.get_pointer().unwrap();
+        let pointer = self.rini.seat.get_pointer().unwrap();
         let serial = SERIAL_COUNTER.next_serial();
         let pos = pointer.current_location();
 
-        if state == ButtonState::Released && self.irin.irinmenu.panel.is_open() {
-            self.irin.panel_release(pos);
+        if state == ButtonState::Released && self.rini.rinimenu.panel.is_open() {
+            self.rini.panel_release(pos);
             self.run_effects();
         }
-        if state == ButtonState::Released && self.irin.swallowed_button == Some(button) {
-            self.irin.swallowed_button = None;
+        if state == ButtonState::Released && self.rini.swallowed_button == Some(button) {
+            self.rini.swallowed_button = None;
             // Letting go ends our own drag (moving or resizing a window, a gap): the grab sees
             // the release (the app never saw the press).
-            if self.irin.dragging.is_some() {
+            if self.rini.dragging.is_some() {
                 pointer.button(self, &ButtonEvent { button, state, serial, time });
                 pointer.frame(self);
             }
@@ -663,64 +663,64 @@ impl State {
 
         if state == ButtonState::Pressed && !pointer.is_grabbed() {
             // Whatever this click focuses, the pointer is already where it should be.
-            self.irin.focus_by_pointer = true;
+            self.rini.focus_by_pointer = true;
             // A click on the overlay layer (slurp) goes to it, past anything modal.
-            let overlay = self.irin.overlay_at(pos);
+            let overlay = self.rini.overlay_at(pos);
             // Alt+Tab's and Super+Tab's overlay: a click picks what's under it, or outside
             // closes it.
-            if self.irin.overlay_open() && !overlay {
-                self.irin.overlay_click(pos);
-                self.irin.swallowed_button = Some(button);
+            if self.rini.overlay_open() && !overlay {
+                self.rini.overlay_click(pos);
+                self.rini.swallowed_button = Some(button);
                 self.apply_pending_focus();
                 self.apply_pending_warp();
                 return;
             }
             // The control center is modal too: a click outside closes it.
-            if self.irin.irinmenu.panel.is_open() && !overlay {
-                self.irin.panel_press(pos);
-                self.irin.swallowed_button = Some(button);
+            if self.rini.rinimenu.panel.is_open() && !overlay {
+                self.rini.panel_press(pos);
+                self.rini.swallowed_button = Some(button);
                 self.run_effects();
                 self.apply_pending_focus();
                 return;
             }
             // So is a tray icon's menu.
-            if self.irin.tray_menu_open() && !overlay {
-                self.irin.tray_menu_click(pos);
-                self.irin.swallowed_button = Some(button);
+            if self.rini.tray_menu_open() && !overlay {
+                self.rini.tray_menu_click(pos);
+                self.rini.swallowed_button = Some(button);
                 return;
             }
             // The launcher is modal: a click picks a result or, outside, closes it.
-            if self.irin.launcher.output.is_some() && !overlay {
-                self.irin.launcher_click(pos);
-                self.irin.swallowed_button = Some(button);
+            if self.rini.launcher.output.is_some() && !overlay {
+                self.rini.launcher_click(pos);
+                self.rini.swallowed_button = Some(button);
                 self.apply_pending_focus();
                 return;
             }
             // The workspace list: a click on it goes to a workspace; anywhere else closes it
             // and goes on.
-            if self.irin.ws_menu_open() && !overlay && self.irin.ws_menu_click(pos) {
-                self.irin.swallowed_button = Some(button);
+            if self.rini.ws_menu_open() && !overlay && self.rini.ws_menu_click(pos) {
+                self.rini.swallowed_button = Some(button);
                 self.apply_pending_focus();
                 return;
             }
-            let hit = self.irin.hit_test(pos);
+            let hit = self.rini.hit_test(pos);
             // The lists under the island (Mod+B, Mod+N) close on a click anywhere but its card (a
             // click on a copy there closes it once it's done).
-            let listing = self.irin.clipboard.picker.is_some() || self.irin.notify_popups.pick.is_some();
+            let listing = self.rini.clipboard.picker.is_some() || self.rini.notify_popups.pick.is_some();
             if listing && !matches!(hit, PointerHit::Menu) && !overlay {
-                self.irin.close_pickers();
-                self.irin.refresh_menu();
+                self.rini.close_pickers();
+                self.rini.refresh_menu();
             }
 
             // Mouse binds (Mod+drag).
             let mods = self
-                .irin
+                .rini
                 .seat
                 .get_keyboard()
                 .map(|k| Mods::from_state(&k.modifier_state()))
                 .unwrap_or_default();
             let bind = self
-                .irin
+                .rini
                 .config
                 .compiled
                 .mouse_binds
@@ -728,27 +728,27 @@ impl State {
                 .find(|b| b.combo.button == button && b.combo.mods == mods)
                 .map(|b| b.action.clone());
             if let Some(action) = bind
-                && !self.irin.is_locked()
+                && !self.rini.is_locked()
                 && let PointerHit::Surface { owner: HitOwner::Window(id), .. } = hit
             {
                 match action {
                     Action::MoveWindow => {
                         super::grabs::start_move_with_button(self, id, button, serial);
-                        self.irin.swallowed_button = Some(button);
+                        self.rini.swallowed_button = Some(button);
                         return;
                     }
                     Action::ResizeWindow => {
                         // A floating window from its nearest corner; a tile by the lines beside it.
-                        if self.irin.window(id).is_some_and(|w| w.floating) {
+                        if self.rini.window(id).is_some_and(|w| w.floating) {
                             super::grabs::start_resize_with_button(self, id, button, serial, pos);
                         } else {
                             super::grabs::start_tile_resize(self, id, button, serial, pos);
                         }
-                        self.irin.swallowed_button = Some(button);
+                        self.rini.swallowed_button = Some(button);
                         return;
                     }
                     other => {
-                        self.irin.swallowed_button = Some(button);
+                        self.rini.swallowed_button = Some(button);
                         self.do_action(other, time);
                         return;
                     }
@@ -761,49 +761,49 @@ impl State {
                     // with the window it had focused. The pointer stays where it was clicked:
                     // the press counts as the pointer's doing (no warp into the window).
                     match window {
-                        Some(id) if self.irin.rail_entry_is_up(workspace, index) => self.irin.focus_window(id),
-                        _ => self.irin.select_set(workspace, index, None),
+                        Some(id) if self.rini.rail_entry_is_up(workspace, index) => self.rini.focus_window(id),
+                        _ => self.rini.select_set(workspace, index, None),
                     }
-                    self.irin.swallowed_button = Some(button);
+                    self.rini.swallowed_button = Some(button);
                     self.apply_pending_focus();
                     return;
                 }
                 PointerHit::Menu => {
-                    if let Some(output) = self.irin.output_under(pos) {
-                        self.irin.menu_click(&output, pos, button);
+                    if let Some(output) = self.rini.output_under(pos) {
+                        self.rini.menu_click(&output, pos, button);
                         self.run_effects();
                     }
-                    self.irin.swallowed_button = Some(button);
+                    self.rini.swallowed_button = Some(button);
                     return;
                 }
                 PointerHit::Tab(id) => {
                     if button == BTN_MIDDLE {
-                        self.irin.close_window(id);
+                        self.rini.close_window(id);
                     } else {
-                        self.irin.activate_tab(id);
+                        self.rini.activate_tab(id);
                     }
-                    self.irin.swallowed_button = Some(button);
+                    self.rini.swallowed_button = Some(button);
                     self.apply_pending_focus();
                     return;
                 }
                 // Just outside a floating window: resizing it from that edge.
                 PointerHit::Edge { window, edges } if button == BTN_LEFT => {
-                    self.irin.focus_window(window);
+                    self.rini.focus_window(window);
                     super::grabs::start_resize_edges(self, window, button, serial, edges);
-                    self.irin.swallowed_button = Some(button);
+                    self.rini.swallowed_button = Some(button);
                     return;
                 }
                 // The line between tiles: the tiles on both sides resize as it's dragged.
                 PointerHit::Gap { workspace, handles } if button == BTN_LEFT => {
                     super::grabs::start_split(self, workspace, handles, button, serial, pos);
-                    self.irin.swallowed_button = Some(button);
+                    self.rini.swallowed_button = Some(button);
                     return;
                 }
-                PointerHit::Surface { owner, .. } => self.irin.focus_owner(&owner),
+                PointerHit::Surface { owner, .. } => self.rini.focus_owner(&owner),
                 _ => (),
             }
-            if let Some(output) = self.irin.output_under(pos) {
-                self.irin.focused_output = Some(output);
+            if let Some(output) = self.rini.output_under(pos) {
+                self.rini.focused_output = Some(output);
             }
             self.apply_pending_focus();
         }
@@ -812,19 +812,19 @@ impl State {
         if state == ButtonState::Pressed
             && let Some(surface) = pointer.current_focus()
         {
-            self.irin.note_surface_interaction(&surface);
+            self.rini.note_surface_interaction(&surface);
         }
         pointer.button(self, &ButtonEvent { button, state, serial, time });
         pointer.frame(self);
     }
 
     pub(super) fn on_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
-        self.irin.show_cursor();
+        self.rini.show_cursor();
         let source = event.source();
-        let input = &self.irin.config.input;
+        let input = &self.rini.config.input;
         // How far each way goes and whether sideways is turned round, for the touchpad or the
         // mouse, and this device's own settings.
-        let device = self.irin.config.device_config(&smithay::backend::input::Device::name(&event.device()));
+        let device = self.rini.config.device_config(&smithay::backend::input::Device::name(&event.device()));
         let tuning = match source {
             AxisSource::Finger => {
                 let t = &input.touchpad;
@@ -847,13 +847,13 @@ impl State {
         let horizontal = amount(Axis::Horizontal);
         let vertical = amount(Axis::Vertical);
 
-        let pos = self.irin.pointer_location();
-        if self.irin.launcher_hit(pos).is_some() {
-            self.irin.launcher_axis(vertical * factor);
+        let pos = self.rini.pointer_location();
+        if self.rini.launcher_hit(pos).is_some() {
+            self.rini.launcher_axis(vertical * factor);
             return;
         }
-        if self.irin.panel_hit(pos) {
-            self.irin.panel_axis(pos, horizontal * h_factor, vertical * factor, source == AxisSource::Wheel);
+        if self.rini.panel_hit(pos) {
+            self.rini.panel_axis(pos, horizontal * h_factor, vertical * factor, source == AxisSource::Wheel);
             self.run_effects();
             return;
         }
@@ -887,15 +887,15 @@ impl State {
                 frame = frame.stop(Axis::Vertical);
             }
         }
-        let pointer = self.irin.seat.get_pointer().unwrap();
+        let pointer = self.rini.seat.get_pointer().unwrap();
         pointer.axis(self, frame);
         pointer.frame(self);
     }
 
     /// Moves the pointer after a keyboard-driven output switch.
     pub fn apply_pending_warp(&mut self) {
-        let Some(pos) = self.irin.pending_warp.take() else { return };
-        let under = self.irin.pointer_focus(pos);
+        let Some(pos) = self.rini.pending_warp.take() else { return };
+        let under = self.rini.pointer_focus(pos);
         self.pointer_moved_to(pos, under, SERIAL_COUNTER.next_serial(), smithay::backend::input::InputTime::now());
     }
 }

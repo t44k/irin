@@ -63,9 +63,9 @@ impl smithay::wayland::security_context::SecurityContextHandler for State {
         source: smithay::wayland::security_context::SecurityContextListenerSource,
         context: smithay::wayland::security_context::SecurityContext,
     ) {
-        let inserted = self.irin.loop_handle.insert_source(source, move |stream, _, state| {
+        let inserted = self.rini.loop_handle.insert_source(source, move |stream, _, state| {
             let client = crate::state::ClientState { security_context: Some(context.clone()), ..Default::default() };
-            if let Err(err) = state.irin.display_handle.insert_client(stream, std::sync::Arc::new(client)) {
+            if let Err(err) = state.rini.display_handle.insert_client(stream, std::sync::Arc::new(client)) {
                 tracing::warn!("couldn't add a sandboxed client: {err}");
             }
         });
@@ -77,7 +77,7 @@ impl smithay::wayland::security_context::SecurityContextHandler for State {
 
 impl smithay::wayland::drm_syncobj::DrmSyncobjHandler for State {
     fn drm_syncobj_state(&mut self) -> Option<&mut smithay::wayland::drm_syncobj::DrmSyncobjState> {
-        self.irin.syncobj_state.as_mut()
+        self.rini.syncobj_state.as_mut()
     }
 }
 
@@ -108,7 +108,7 @@ pub fn window_content_type(window: &smithay::desktop::Window) -> &'static str {
     found
 }
 
-impl crate::state::Irin {
+impl crate::state::Rini {
     /// Whether on-demand VRR is wanted on `output`: a fullscreen window shows (not mid-slide,
     /// not under an overlay or the lock), or the focused window on it says it's a game or a
     /// video.
@@ -147,13 +147,13 @@ impl BufferHandler for State {
 
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
-        &self.irin.shm_state
+        &self.rini.shm_state
     }
 }
 
 impl DmabufHandler for State {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.irin.dmabuf_state
+        &mut self.rini.dmabuf_state
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
@@ -171,11 +171,11 @@ impl SeatHandler for State {
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<State> {
-        &mut self.irin.seat_state
+        &mut self.rini.seat_state
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        let dh = &self.irin.display_handle;
+        let dh = &self.rini.display_handle;
         let client = focused.and_then(|s| dh.get_client(s.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
@@ -184,8 +184,8 @@ impl SeatHandler for State {
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         // Called with the pointer's lock held (from inside `PointerHandle::motion`): asking the
         // pointer anything here, like its location, would deadlock.
-        self.irin.cursor_status = image;
-        self.irin.queue_redraw_all();
+        self.rini.cursor_status = image;
+        self.rini.queue_redraw_all();
     }
 
     fn led_state_changed(&mut self, _seat: &Seat<Self>, led_state: LedState) {
@@ -199,7 +199,7 @@ impl TabletSeatHandler for State {
 
 impl DataDeviceHandler for State {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
-        &mut self.irin.data_device_state
+        &mut self.rini.data_device_state
     }
 }
 
@@ -212,18 +212,18 @@ impl WaylandDndGrabHandler for State {
         serial: Serial,
         type_: GrabType,
     ) {
-        self.irin.dnd_icon = icon;
+        self.rini.dnd_icon = icon;
         match type_ {
             GrabType::Pointer => {
                 let pointer = seat.get_pointer().unwrap();
                 let Some(start_data) = pointer.grab_start_data() else { return };
-                let grab = DnDGrab::new_pointer(&self.irin.display_handle, start_data, source, seat);
+                let grab = DnDGrab::new_pointer(&self.rini.display_handle, start_data, source, seat);
                 pointer.set_grab(self, grab, serial, Focus::Keep);
             }
             GrabType::Touch => {
                 let Some(touch) = seat.get_touch() else { return };
                 let Some(start_data) = touch.grab_start_data() else { return };
-                let grab = DnDGrab::new_touch(&self.irin.display_handle, start_data, source, seat);
+                let grab = DnDGrab::new_touch(&self.rini.display_handle, start_data, source, seat);
                 touch.set_grab(self, grab, serial);
             }
         }
@@ -238,20 +238,20 @@ impl DndGrabHandler for State {
         _seat: Seat<Self>,
         _location: Point<f64, Logical>,
     ) {
-        self.irin.dnd_icon = None;
-        self.irin.queue_redraw_all();
+        self.rini.dnd_icon = None;
+        self.rini.queue_redraw_all();
     }
 }
 
 impl SelectionHandler for State {
-    /// The copy irin holds as the clipboard.
+    /// The copy rini holds as the clipboard.
     type SelectionUserData = std::sync::Arc<crate::clipboard::Payload>;
 
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
         if ty == SelectionTarget::Clipboard {
             match source {
-                Some(source) => self.irin.clipboard_copied(source.mime_types()),
-                None => self.irin.clipboard_cleared(),
+                Some(source) => self.rini.clipboard_copied(source.mime_types()),
+                None => self.rini.clipboard_cleared(),
             }
         }
     }
@@ -265,26 +265,26 @@ impl SelectionHandler for State {
         payload: &Self::SelectionUserData,
     ) {
         if ty == SelectionTarget::Clipboard {
-            self.irin.clipboard_send(&mime_type, fd, payload);
+            self.rini.clipboard_send(&mime_type, fd, payload);
         }
     }
 }
 
 impl PrimarySelectionHandler for State {
     fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
-        &mut self.irin.primary_selection_state
+        &mut self.rini.primary_selection_state
     }
 }
 
 impl wlr_data_control::DataControlHandler for State {
     fn data_control_state(&mut self) -> &mut wlr_data_control::DataControlState {
-        &mut self.irin.wlr_data_control_state
+        &mut self.rini.wlr_data_control_state
     }
 }
 
 impl ext_data_control::DataControlHandler for State {
     fn data_control_state(&mut self) -> &mut ext_data_control::DataControlState {
-        &mut self.irin.ext_data_control_state
+        &mut self.rini.ext_data_control_state
     }
 }
 
@@ -320,11 +320,11 @@ impl FractionalScaleHandler for State {
             root = parent;
         }
         let output = self
-            .irin
+            .rini
             .window_for_surface(&root)
-            .and_then(|id| self.irin.window(id))
-            .and_then(|w| self.irin.workspace_output(w.workspace))
-            .or_else(|| self.irin.active_output());
+            .and_then(|id| self.rini.window(id))
+            .and_then(|w| self.rini.workspace_output(w.workspace))
+            .or_else(|| self.rini.active_output());
         if let Some(output) = output {
             with_states(&surface, |states| {
                 with_fractional_scale(states, |fs| {
@@ -337,7 +337,7 @@ impl FractionalScaleHandler for State {
 
 impl XdgActivationHandler for State {
     fn activation_state(&mut self) -> &mut XdgActivationState {
-        &mut self.irin.xdg_activation_state
+        &mut self.rini.xdg_activation_state
     }
 
     fn token_created(&mut self, _token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
@@ -346,11 +346,11 @@ impl XdgActivationHandler for State {
         let Some((serial, seat)) = data.serial else {
             return true;
         };
-        if Seat::from_resource(&seat).as_ref() != Some(&self.irin.seat) {
+        if Seat::from_resource(&seat).as_ref() != Some(&self.rini.seat) {
             return false;
         }
-        let keyboard = self.irin.seat.get_keyboard().and_then(|k| k.last_enter());
-        let pointer = self.irin.seat.get_pointer().and_then(|p| p.last_enter());
+        let keyboard = self.rini.seat.get_keyboard().and_then(|k| k.last_enter());
+        let pointer = self.rini.seat.get_pointer().and_then(|p| p.last_enter());
         let _ = [keyboard, pointer].into_iter().flatten().any(|last| serial.is_no_older_than(&last));
         true
     }
@@ -361,14 +361,14 @@ impl XdgActivationHandler for State {
         token_data: XdgActivationTokenData,
         surface: WlSurface,
     ) {
-        let Some(id) = self.irin.window_for_surface(&surface) else { return };
+        let Some(id) = self.rini.window_for_surface(&surface) else { return };
         let recent = token_data.timestamp.elapsed().as_secs() < 10;
         // Tokens handed out with a notification's action count as the click they came from.
-        let ours = self.irin.notify_popups.tokens.iter().any(|t| *t == *token);
+        let ours = self.rini.notify_popups.tokens.iter().any(|t| *t == *token);
         let from_user = token_data.serial.is_some() || ours;
         if recent && from_user {
-            self.irin.focus_window(id);
-        } else if let Some(w) = self.irin.window_mut(id) {
+            self.rini.focus_window(id);
+        } else if let Some(w) = self.rini.window_mut(id) {
             w.urgent = true;
         }
     }
@@ -376,7 +376,7 @@ impl XdgActivationHandler for State {
 
 impl KeyboardShortcutsInhibitHandler for State {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {
-        &mut self.irin.keyboard_shortcuts_inhibit_state
+        &mut self.rini.keyboard_shortcuts_inhibit_state
     }
 
     fn new_inhibitor(&mut self, inhibitor: KeyboardShortcutsInhibitor) {
@@ -405,9 +405,9 @@ impl PointerConstraintsHandler for State {
         if !active {
             return;
         }
-        let Some(id) = self.irin.window_for_surface(surface) else { return };
-        let Some(placement) = self.irin.placement(id) else { return };
-        let Some(mapped) = self.irin.window(id) else { return };
+        let Some(id) = self.rini.window_for_surface(surface) else { return };
+        let Some(placement) = self.rini.placement(id) else { return };
+        let Some(mapped) = self.rini.window(id) else { return };
         let origin = placement.rect.loc - mapped.window.geometry().loc.to_f64();
         pointer.set_location(origin + location);
     }
@@ -415,23 +415,23 @@ impl PointerConstraintsHandler for State {
 
 impl IdleNotifierHandler for State {
     fn idle_notifier_state(&mut self) -> &mut IdleNotifierState<Self> {
-        &mut self.irin.idle_notifier_state
+        &mut self.rini.idle_notifier_state
     }
 }
 
 impl IdleInhibitHandler for State {
     fn inhibit(&mut self, surface: WlSurface) {
-        let media = self.irin.media_pids();
-        self.irin.idle_inhibitors.insert(surface);
-        self.irin.media_maybe_changed(media);
-        self.irin.rearm_idle_timer();
+        let media = self.rini.media_pids();
+        self.rini.idle_inhibitors.insert(surface);
+        self.rini.media_maybe_changed(media);
+        self.rini.rearm_idle_timer();
     }
 
     fn uninhibit(&mut self, surface: WlSurface) {
-        let media = self.irin.media_pids();
-        self.irin.idle_inhibitors.remove(&surface);
-        self.irin.media_maybe_changed(media);
-        self.irin.rearm_idle_timer();
+        let media = self.rini.media_pids();
+        self.rini.idle_inhibitors.remove(&surface);
+        self.rini.media_maybe_changed(media);
+        self.rini.rearm_idle_timer();
     }
 }
 
@@ -439,7 +439,7 @@ impl TextInputActivation for State {}
 
 impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: ImPopupSurface) {
-        if let Err(err) = self.irin.popups.track_popup(PopupKind::from(surface)) {
+        if let Err(err) = self.rini.popups.track_popup(PopupKind::from(surface)) {
             warn!("failed to track input method popup: {err}");
         }
     }
@@ -453,9 +453,9 @@ impl InputMethodHandler for State {
     fn popup_repositioned(&mut self, _surface: ImPopupSurface) {}
 
     fn parent_geometry(&self, parent: &WlSurface) -> Rectangle<i32, Logical> {
-        self.irin
+        self.rini
             .window_for_surface(parent)
-            .and_then(|id| self.irin.window(id))
+            .and_then(|id| self.rini.window(id))
             .map(|w| w.window.geometry())
             .unwrap_or_default()
     }
@@ -463,13 +463,13 @@ impl InputMethodHandler for State {
 
 impl VirtualKeyboardHandler for State {
     fn process_virtual_keyboard_event(&mut self, event: InputEvent<VirtualKeyboardBackend>) {
-        let Some(keyboard) = self.irin.seat.get_keyboard() else { return };
+        let Some(keyboard) = self.rini.seat.get_keyboard() else { return };
         match event {
             InputEvent::DeviceAdded { device }
             | InputEvent::Special(VirtualKeyboardSpecialEvent::KeymapChanged { device }) => {
                 if let Some(keymap) = device.keymap() {
                     match keyboard.set_keymap_from_keymap_file(self, keymap) {
-                        Ok(()) => self.irin.virtual_keymap_active = true,
+                        Ok(()) => self.rini.virtual_keymap_active = true,
                         Err(err) => warn!("failed to apply virtual keyboard keymap: {err:?}"),
                     }
                 }
@@ -495,17 +495,17 @@ impl VirtualKeyboardHandler for State {
             }
             _ => (),
         }
-        self.irin.note_activity();
+        self.rini.note_activity();
     }
 }
 
 impl ForeignToplevelListHandler for State {
     fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelListState {
-        &mut self.irin.foreign_toplevel_list_state
+        &mut self.rini.foreign_toplevel_list_state
     }
 }
 
-impl crate::state::Irin {
+impl crate::state::Rini {
     pub fn queue_redraw_pointer_output(&mut self) {
         let pos = self.pointer_location();
         match self.output_under(pos) {

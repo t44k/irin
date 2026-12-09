@@ -14,7 +14,7 @@ use super::thumbnail::{self, Due, Fill, PlaneParams, Thumbnail};
 use super::{OutputElements, PREVIEW_DETAIL, PlaneKey, plane_element};
 use crate::layout::set::SetId;
 use crate::layout::tiling::Rect;
-use crate::state::Irin;
+use crate::state::Rini;
 use crate::ui::node::text::layout_on;
 use crate::ui::{UiBuffer, key_of, layout_size, rounded_rect, set_color, style_key, text_layout};
 use crate::wm::overlay::{Overlay, OverlayKind};
@@ -451,7 +451,7 @@ pub enum OverlayLayout {
     Keys {
         area: Rect,
     },
-    /// "Quit irin?": a card in the middle with its two buttons.
+    /// "Quit rini?": a card in the middle with its two buttons.
     Quit {
         card: Rect,
         stay: Rect,
@@ -473,7 +473,7 @@ enum OverlayHit {
     Quit(bool),
 }
 
-impl Irin {
+impl Rini {
     /// How much the overlay shows on `output` (0 when it's not there).
     pub fn overlay_shown_on(&self, output: &Output) -> f64 {
         self.overlay.as_ref().filter(|o| o.output == *output).map_or(0.0, |o| o.shown(Instant::now()))
@@ -816,7 +816,7 @@ impl Irin {
             set_color(cr, colors.highlight);
             cr.set_line_width(1.0);
             let _ = cr.stroke();
-            let title = layout_on(cr, &fonts.scaled(1.4, true), "Quit irin?", Some(w - 48.0), false);
+            let title = layout_on(cr, &fonts.scaled(1.4, true), "Quit rini?", Some(w - 48.0), false);
             let (tw, _) = layout_size(&title);
             cr.move_to((w - tw) / 2.0, 30.0);
             set_color(cr, colors.fg);
@@ -887,7 +887,7 @@ impl Irin {
         let now: Duration = self.clock.now().into();
         let mut retry_in: Option<Duration> = None;
         let mut made = 0;
-        let Irin { overlay, windows, .. } = self;
+        let Rini { overlay, windows, .. } = self;
         let Some(overlay) = overlay.as_mut() else { return };
         for (id, scale) in wanted {
             let Some(mapped) = windows.iter().find(|w| w.id == id) else { continue };
@@ -924,10 +924,10 @@ impl Irin {
         out: &mut Vec<OutputElements>,
     ) {
         let Some(shaders) = shaders else { return };
-        if self.irinmenu.panel.output.as_ref() != Some(output) {
+        if self.rinimenu.panel.output.as_ref() != Some(output) {
             return;
         }
-        let (Some(panel), Some(inspect)) = (self.irinmenu.panel_rect_drawn(), self.irinmenu.panel.inspect.as_ref()) else { return };
+        let (Some(panel), Some(inspect)) = (self.rinimenu.panel_rect_drawn(), self.rinimenu.panel.inspect.as_ref()) else { return };
         let previews: Vec<(WindowId, Rect)> =
             inspect.previews.iter().map(|(id, r)| (*id, Rectangle::new(r.loc + panel.loc, r.size))).collect();
         // Fresh copies, as the switcher keeps them.
@@ -937,8 +937,8 @@ impl Irin {
         let mut retry_in: Option<Duration> = None;
         let mut made = 0;
         {
-            let Irin { irinmenu, windows, .. } = &mut *self;
-            let Some(inspect) = irinmenu.panel.inspect.as_mut() else { return };
+            let Rini { rinimenu, windows, .. } = &mut *self;
+            let Some(inspect) = rinimenu.panel.inspect.as_mut() else { return };
             for (id, r) in &previews {
                 let Some(mapped) = windows.iter().find(|w| w.id == *id) else { continue };
                 let detail = scale * (r.size.w / f64::from(mapped.window.geometry().size.w.max(1))).min(1.0);
@@ -965,8 +965,8 @@ impl Irin {
         self.schedule_thumbnail_retry(output, retry_in);
         let output_loc = output_geometry(output).loc.to_f64();
         let focal = self.config.layout.stage.perspective;
-        let Irin { irinmenu, windows, renderables, .. } = self;
-        let Some(inspect) = irinmenu.panel.inspect.as_ref() else { return };
+        let Rini { rinimenu, windows, renderables, .. } = self;
+        let Some(inspect) = rinimenu.panel.inspect.as_ref() else { return };
         for (id, r) in previews {
             let Some(mapped) = windows.iter().find(|w| w.id == id) else { continue };
             let Some(copy) = inspect.thumbs.get(&id).or(mapped.thumbnail.as_ref()) else { continue };
@@ -1080,7 +1080,7 @@ impl Irin {
             items.iter().map(|item| item.icon.as_ref().and_then(|n| self.icons.get(n, icon_px, &theme)).cloned()).collect();
 
         let generation = self.theme.generation;
-        let Irin { overlay, windows, renderables, .. } = self;
+        let Rini { overlay, windows, renderables, .. } = self;
         for (item, icon) in items.iter().zip(icons) {
             let cell = item.cell;
             let Some(mapped) = windows.iter().find(|w| w.id == cell.id) else { continue };
@@ -1398,7 +1398,7 @@ impl Irin {
 
         let mut pictures = Vec::new();
         let mut cards = Vec::new();
-        let Irin { overlay, windows, renderables, .. } = self;
+        let Rini { overlay, windows, renderables, .. } = self;
         for ((cell, item), icon) in cells.iter().zip(&items).zip(icons) {
             // The live picture: the picker's copy (the rail's for a window, until it has one),
             // else a plate.

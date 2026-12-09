@@ -887,7 +887,7 @@ fn start(loop_handle: &LoopHandle<'static, crate::state::State>, view: ProcView,
     let (results, receiver) = channel::channel::<Procs>();
     let inserted = loop_handle.insert_source(receiver, move |event, _, state| {
         if let channel::Event::Msg(procs) = event {
-            state.irin.procs_read(generation, procs);
+            state.rini.procs_read(generation, procs);
         }
     });
     if let Err(err) = inserted {
@@ -895,7 +895,7 @@ fn start(loop_handle: &LoopHandle<'static, crate::state::State>, view: ProcView,
         return None;
     }
     let (commands, queue) = mpsc::channel();
-    let spawned = std::thread::Builder::new().name("irin-procs".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("rini-procs".into()).spawn(move || {
         crate::priority::background();
         let pace = Pace { first: Duration::from_secs(1), every: ProcView::every };
         run(view, &queue, &mut Sampler::new(), &pace, |procs| results.send(procs).is_ok());
@@ -907,7 +907,7 @@ fn start(loop_handle: &LoopHandle<'static, crate::state::State>, view: ProcView,
     Some(commands)
 }
 
-impl crate::state::Irin {
+impl crate::state::Rini {
     /// Reads the processes for `view` while it is `Some` (a flyout shows them); `None` ends
     /// the thread reading them.
     pub fn watch_procs(&mut self, view: Option<ProcView>) {
@@ -936,7 +936,7 @@ impl crate::state::Irin {
         }
         // The hub closed some way that didn't say so, or had no room for the flyout: nothing
         // shows them.
-        if !self.irinmenu.panel.is_open() || !self.irinmenu.panel.flyout_open() {
+        if !self.rinimenu.panel.is_open() || !self.rinimenu.panel.flyout_open() {
             self.watch_procs(None);
             return;
         }
@@ -1060,7 +1060,7 @@ mod tests {
 
     #[test]
     fn swaps_with_zram() {
-        let dir = std::env::temp_dir().join(format!("irin-procs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rini-procs-{}", std::process::id()));
         let zram = dir.join("zram0");
         fs::create_dir_all(&zram).unwrap();
         // 300 MiB of pages in 100 MiB, taking 110 MiB of RAM; nothing written back.
@@ -1082,7 +1082,7 @@ mod tests {
 
     #[test]
     fn cpu_shares_from_two_readings_in_a_fake_proc() {
-        let root = std::env::temp_dir().join(format!("irin-procs-cpu-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rini-procs-cpu-{}", std::process::id()));
         let write_proc = |pid: u32, comm: &str, ticks: u64, start: u64| {
             let dir = root.join(pid.to_string());
             fs::create_dir_all(&dir).unwrap();

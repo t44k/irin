@@ -4,7 +4,7 @@
 
 use smithay::output::Output;
 
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LidEffect {
@@ -48,7 +48,7 @@ pub fn acpi_lid_closed() -> Option<bool> {
 
 impl State {
     pub fn on_lid(&mut self, closed: bool) {
-        let lb = &self.irin;
+        let lb = &self.rini;
         let configured = lb.config.idle.lid_output.clone();
         let panels: Vec<Output> =
             lb.outputs.iter().map(|o| o.output.clone()).filter(|o| is_panel(&o.name(), configured.as_deref())).collect();
@@ -59,7 +59,7 @@ impl State {
             match effect {
                 LidEffect::PanelsOff(_) => {
                     for output in &panels {
-                        if let Some(os) = self.irin.output_state_mut(output) {
+                        if let Some(os) = self.rini.output_state_mut(output) {
                             os.lid_off = true;
                         }
                         self.backend.set_output_power(output, false);
@@ -67,27 +67,27 @@ impl State {
                 }
                 LidEffect::PanelsOn(_) => {
                     for output in &panels {
-                        if let Some(os) = self.irin.output_state_mut(output) {
+                        if let Some(os) = self.rini.output_state_mut(output) {
                             os.lid_off = false;
                         }
                         self.backend.set_output_power(output, true);
                     }
-                    self.irin.queue_redraw_all();
+                    self.rini.queue_redraw_all();
                 }
-                LidEffect::Lock => self.irin.lock_now(),
+                LidEffect::Lock => self.rini.lock_now(),
                 LidEffect::Activity => {
-                    self.irin.note_activity();
-                    self.irin.wake_grace_until = None;
+                    self.rini.note_activity();
+                    self.rini.wake_grace_until = None;
                     self.wake_monitors();
                 }
             }
         }
-        self.irin.check_sleep_wait();
-        self.irin.maybe_confirm_lock();
+        self.rini.check_sleep_wait();
+        self.rini.maybe_confirm_lock();
     }
 }
 
-impl Irin {
+impl Rini {
     /// Whether `output` shows anything (not turned off by DPMS or the lid).
     pub fn output_lit(&self, output: &Output) -> bool {
         self.monitors_active && self.output_state(output).is_some_and(|o| !o.lid_off)

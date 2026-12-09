@@ -1,4 +1,4 @@
-"""Bluetooth side of the Desk plugin (irin; ported from the noctalia one).
+"""Bluetooth side of the Desk plugin (rini; ported from the noctalia one).
 
 Runs under the python of the mise-installed `idasen` tool (it brings bleak and
 pyyaml) and shares its config, ~/.config/idasen/idasen.yaml, so the CLI and the

@@ -17,11 +17,11 @@ use crate::wm::Unmapped;
 
 impl CompositorHandler for State {
     fn compositor_state(&mut self) -> &mut CompositorState {
-        &mut self.irin.compositor_state
+        &mut self.rini.compositor_state
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().expect("irin client data").compositor_state
+        &client.get_data::<ClientState>().expect("rini client data").compositor_state
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -47,8 +47,8 @@ impl CompositorHandler for State {
             let Some(client) = surface.client() else { return };
             if let Some(Ok((blocker, source))) = acquire.map(|point| point.generate_blocker()) {
                 let client = client.clone();
-                let res = state.irin.loop_handle.insert_source(source, move |_, _, state| {
-                    let dh = state.irin.display_handle.clone();
+                let res = state.rini.loop_handle.insert_source(source, move |_, _, state| {
+                    let dh = state.rini.display_handle.clone();
                     state.client_compositor_state(&client).blocker_cleared(state, &dh);
                     Ok(())
                 });
@@ -58,8 +58,8 @@ impl CompositorHandler for State {
                 }
             }
             let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
-            let res = state.irin.loop_handle.insert_source(source, move |_, _, state| {
-                let dh = state.irin.display_handle.clone();
+            let res = state.rini.loop_handle.insert_source(source, move |_, _, state| {
+                let dh = state.rini.display_handle.clone();
                 state.client_compositor_state(&client).blocker_cleared(state, &dh);
                 Ok(())
             });
@@ -71,7 +71,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
-        self.irin.note_pacing_commit(surface);
+        self.rini.note_pacing_commit(surface);
         self.backend.early_import(surface);
 
         if !is_sync_subsurface(surface) {
@@ -81,18 +81,18 @@ impl CompositorHandler for State {
             }
             self.toplevel_commit(&root);
             if let Some(output) = self
-                .irin
+                .rini
                 .output_for_root(&root)
-                .or_else(|| self.irin.media_window_output(&root))
-                .or_else(|| self.irin.captured_window_output(&root))
-                .or_else(|| self.irin.window_for_surface(&root).and_then(|id| self.irin.overlay_output_for(id)))
+                .or_else(|| self.rini.media_window_output(&root))
+                .or_else(|| self.rini.captured_window_output(&root))
+                .or_else(|| self.rini.window_for_surface(&root).and_then(|id| self.rini.overlay_output_for(id)))
             {
-                self.irin.queue_redraw(&output);
+                self.rini.queue_redraw(&output);
             }
         }
 
-        self.irin.popups.commit(surface);
-        if let Some(popup) = self.irin.popups.find_popup(surface) {
+        self.rini.popups.commit(surface);
+        if let Some(popup) = self.rini.popups.find_popup(surface) {
             if let PopupKind::Xdg(xdg) = &popup
                 && !xdg.is_initial_configure_sent()
                 && let Err(err) = xdg.send_configure()
@@ -100,15 +100,15 @@ impl CompositorHandler for State {
                 tracing::warn!("initial popup configure failed: {err}");
             }
             if let Ok(root) = find_popup_root_surface(&popup)
-                && let Some(output) = self.irin.output_for_root(&root)
+                && let Some(output) = self.rini.output_for_root(&root)
             {
-                self.irin.queue_redraw(&output);
+                self.rini.queue_redraw(&output);
             }
         }
 
         self.layer_commit(surface);
 
-        if matches!(&self.irin.cursor_status, CursorImageStatus::Surface(s) if s == surface) {
+        if matches!(&self.rini.cursor_status, CursorImageStatus::Surface(s) if s == surface) {
             with_states(surface, |states| {
                 let delta = states.cached_state.get::<SurfaceAttributes>().current().buffer_delta.take();
                 if let Some(delta) = delta
@@ -117,10 +117,10 @@ impl CompositorHandler for State {
                     attrs.lock().unwrap().hotspot -= delta;
                 }
             });
-            self.irin.queue_redraw_pointer_output();
+            self.rini.queue_redraw_pointer_output();
         }
-        if self.irin.dnd_icon.as_ref() == Some(surface) {
-            self.irin.queue_redraw_pointer_output();
+        if self.rini.dnd_icon.as_ref() == Some(surface) {
+            self.rini.queue_redraw_pointer_output();
         }
     }
 }
@@ -131,7 +131,7 @@ fn has_buffer(surface: &WlSurface) -> bool {
 
 impl State {
     fn toplevel_commit(&mut self, root: &WlSurface) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         if let Some(id) = lb.window_for_surface(root) {
             if !has_buffer(root) {
                 // The client unmapped the window; it may map it again later.
@@ -171,7 +171,7 @@ impl State {
     }
 
     fn layer_commit(&mut self, surface: &WlSurface) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let Some(output) = lb
             .outputs
             .iter()

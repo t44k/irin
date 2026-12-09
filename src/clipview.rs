@@ -503,10 +503,10 @@ mod tests {
         assert!(shown.peek.iter().any(|l| l == "  </o:PixelsPerInch>"), "{:?}", shown.peek);
         assert_eq!(shown.peek[1], "<o:OfficeDocumentSettings>");
         assert_eq!(shown.peek[2], "  <o:AllowPNG/>");
-        let shown = describe(r#"{"name":"irin","tags":["wm","rust"],"v":3}"#, 80);
+        let shown = describe(r#"{"name":"rini","tags":["wm","rust"],"v":3}"#, 80);
         assert_eq!(shown.kind, Kind::Json);
         assert_eq!(shown.peek[0], "{");
-        assert_eq!(shown.peek[1], "  \"name\": \"irin\",");
+        assert_eq!(shown.peek[1], "  \"name\": \"rini\",");
         assert_eq!(describe("[not json", 80).kind, Kind::Text);
     }
 

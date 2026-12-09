@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=rini (uwsm-managed)
+Comment=A Wayland compositor built around a Stage Manager-style layout
+Exec=uwsm start -e -D rini rini
+TryExec=uwsm
+Icon=rini
+DesktopNames=rini
+Type=Application

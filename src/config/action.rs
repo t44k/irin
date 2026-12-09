@@ -1,4 +1,4 @@
-//! The action grammar shared by binds, gestures and `irin msg`.
+//! The action grammar shared by binds, gestures and `rini msg`.
 
 use anyhow::{Context, bail};
 
@@ -188,7 +188,7 @@ pub enum OverviewCmd {
     Cancel,
 }
 
-/// The share picker (`irin share-pick`): the screens and windows a screencast can show.
+/// The share picker (`rini share-pick`): the screens and windows a screencast can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareCmd {
     /// The next or previous one, going round.
@@ -204,7 +204,7 @@ pub enum ShareCmd {
     Cancel,
 }
 
-/// `quit [ask|now|cancel]`: leaving irin, after a yes to "Quit irin?" (`now`: at once).
+/// `quit [ask|now|cancel]`: leaving rini, after a yes to "Quit rini?" (`now`: at once).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuitCmd {
     Ask,
@@ -398,7 +398,7 @@ pub enum Action {
     /// `screenshot thaw`: the screens held still for a screenshot move again (the screenshot
     /// command sends it once grim is done).
     ScreenshotThaw,
-    /// The focused window, or the one with this id (as `irin msg windows` lists them).
+    /// The focused window, or the one with this id (as `rini msg windows` lists them).
     Close(Option<u64>),
     Quit(QuitCmd),
     Reload,
@@ -445,10 +445,10 @@ pub enum Action {
     /// Locks the session with the built-in lock screen.
     Lock,
     Media(MediaAction),
-    /// irinlaunch: `launcher [toggle|open|close|type <text>]`.
+    /// rinilaunch: `launcher [toggle|open|close|type <text>]`.
     Launcher(crate::ui::launcher::LauncherCmd),
     /// The control center: `menu [toggle|open|close] [page]`, `menu press <region>`, `menu type <text>`.
-    Menu(crate::irinmenu::panel::MenuCmd),
+    Menu(crate::rinimenu::panel::MenuCmd),
     /// `keep-awake off|monitors|machine|lid|cycle` (`None` cycles).
     KeepAwake(Option<crate::power::KeepAwake>),
     /// `session lock|logout|suspend|reboot|poweroff`.
@@ -762,7 +762,7 @@ impl Action {
             }
             // The hub (`menu` is the old name).
             "hub" | "menu" => {
-                use crate::irinmenu::panel::MenuCmd;
+                use crate::rinimenu::panel::MenuCmd;
                 let page = || arg(1).map(str::to_string);
                 Action::Menu(match arg(0) {
                     None => MenuCmd::Toggle(None),
@@ -772,7 +772,7 @@ impl Action {
                         None => MenuCmd::Open(page()),
                     },
                     Some("close") => MenuCmd::Close,
-                    Some("press") => MenuCmd::Press(arg(1).with_context(|| format!("`{verb} press` needs a region, see `irin msg panel`"))?.to_string()),
+                    Some("press") => MenuCmd::Press(arg(1).with_context(|| format!("`{verb} press` needs a region, see `rini msg panel`"))?.to_string()),
                     Some("type") => MenuCmd::Type(rest["type".len()..].trim_start().to_string()),
                     // `menu wifi` opens that page.
                     Some(page) => MenuCmd::Toggle(Some(page.to_string())),
@@ -1048,7 +1048,7 @@ mod tests {
         assert!(Action::parse("notifications mode slack loud").is_err());
         assert!(matches!(
             Action::parse("menu open notifications rules:firefox").unwrap(),
-            Action::Menu(crate::irinmenu::panel::MenuCmd::OpenAt(page, at)) if page == "notifications" && at == "rules:firefox"
+            Action::Menu(crate::rinimenu::panel::MenuCmd::OpenAt(page, at)) if page == "notifications" && at == "rules:firefox"
         ));
         assert!(Action::parse("notifications bogus").is_err());
     }
@@ -1171,7 +1171,7 @@ mod tests {
     fn parses_night_and_touch() {
         assert_eq!(Action::parse("night on").unwrap(), Action::Night(NightCmd::Set(Some(true))));
         assert_eq!(Action::parse("night toggle").unwrap(), Action::Night(NightCmd::Set(None)));
-        // Alone it's the `irin msg night` query.
+        // Alone it's the `rini msg night` query.
         assert!(Action::parse("night").is_err());
         assert_eq!(Action::parse("night auto").unwrap(), Action::Night(NightCmd::Auto));
         assert_eq!(Action::parse("night preview 3200K").unwrap(), Action::Night(NightCmd::Preview(Some(3200))));
@@ -1225,7 +1225,7 @@ mod tests {
 
     #[test]
     fn parses_menu_actions() {
-        use crate::irinmenu::panel::MenuCmd;
+        use crate::rinimenu::panel::MenuCmd;
         assert_eq!(Action::parse("menu").unwrap(), Action::Menu(MenuCmd::Toggle(None)));
         assert_eq!(Action::parse("menu open settings").unwrap(), Action::Menu(MenuCmd::Open(Some("settings".into()))));
         assert_eq!(Action::parse("menu wifi").unwrap(), Action::Menu(MenuCmd::Toggle(Some("wifi".into()))));

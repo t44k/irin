@@ -11,7 +11,7 @@ use crate::config::keys::Mods;
 use crate::layout::expand::{carve, press};
 use crate::layout::set::SetId;
 use crate::layout::tiling::{Cell, Rect, TileId, arrange_cells};
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// A round of expanding: from the first arrow until the keys are let go.
 #[derive(Debug, Clone)]
@@ -29,7 +29,7 @@ pub struct Expanding {
     pub cover: Rect,
 }
 
-impl Irin {
+impl Rini {
     /// The tile expanding works on: the focused window's, when it's tiled on its board (not
     /// floating, pinned, maximized or fullscreen). Its workspace, board, tile and tiling area.
     fn expand_target(&self) -> Option<(WorkspaceId, SetId, TileId, Rect)> {

@@ -1,7 +1,7 @@
 //! What apps ask for to stay awake, over the session bus: `org.freedesktop.ScreenSaver` (a
 //! video playing: the screen stays on) and `org.freedesktop.PowerManagement.Inhibit` (audio, a
 //! call: the machine stays up). Chromium, Electron apps and Firefox ask these; nothing else
-//! serves them in an irin session. An inhibition lasts until `UnInhibit`, or until its app's
+//! serves them in an rini session. An inhibition lasts until `UnInhibit`, or until its app's
 //! connection goes away.
 
 use std::collections::HashMap;
@@ -112,7 +112,7 @@ impl ScreenSaver {
         let _ = self.0.events.send(ServiceEvent::SessionLock);
     }
 
-    /// Whether the screensaver shows: irin has none (its lock screen is the session's).
+    /// Whether the screensaver shows: rini has none (its lock screen is the session's).
     fn get_active(&self) -> bool {
         false
     }
@@ -166,7 +166,7 @@ pub async fn run(session: zbus::Connection, events: channel::Sender<ServiceEvent
     for name in [SCREENSAVER, POWER] {
         match dbus.request_name(WellKnownName::try_from(name)?, RequestNameFlags::DoNotQueue.into()).await? {
             RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner => tracing::info!("serving {name}"),
-            _ => tracing::info!("{name} is someone else's; its apps' inhibitions don't reach irin"),
+            _ => tracing::info!("{name} is someone else's; its apps' inhibitions don't reach rini"),
         }
     }
     // A request goes with the connection that made it.

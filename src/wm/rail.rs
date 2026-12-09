@@ -17,9 +17,9 @@ use crate::config::{RailMode, RailSide};
 use crate::layout::SlotView;
 use crate::layout::stage::{BandParams, Slot, StageParams, StripLayout, pinned_band, strip_layout};
 use crate::layout::tiling::Rect;
-use crate::irinmenu::popups::Height;
+use crate::rinimenu::popups::Height;
 use crate::render::anim::VisualFrame;
-use crate::state::Irin;
+use crate::state::Rini;
 
 /// The icons-only island's width (its board icons are as wide), the space between it and the
 /// canvas, and between the icons (logical px).
@@ -189,7 +189,7 @@ pub fn edge_strip_layout(geo: Rect, work: Rect, side: RailSide, top: f64, clock_
     EdgeStrip { side, clock, boards: island, tiles }
 }
 
-impl Irin {
+impl Rini {
     /// How the island and rail show on `output`: as chosen at runtime, else its `[[output]]
     /// rail`, else `[layout.rail] mode`.
     pub fn rail_mode(&self, output: &Output) -> RailMode {
@@ -497,7 +497,7 @@ impl Irin {
         }
     }
 
-    /// What `irin msg outputs` says of the island: the card, what the rail keeps clear, the
+    /// What `rini msg outputs` says of the island: the card, what the rail keeps clear, the
     /// pinned band and the room for one item.
     pub fn island_snapshot(&self, output: &Output) -> serde_json::Value {
         let card = self.menu_card_rect(output);
@@ -685,7 +685,7 @@ impl Irin {
         }
         if let Some(name) = before.filter(|b| hover.as_ref() != Some(b)) {
             let _ = self.loop_handle.insert_source(Timer::from_duration(LEAVE), move |_, _, state| {
-                let lb = &mut state.irin;
+                let lb = &mut state.rini;
                 if lb.rail.hover.as_deref() != Some(&name) {
                     lb.peek(&name, false);
                 }
@@ -723,7 +723,7 @@ impl Irin {
         let state = &self.services_state.notifications;
         let bell = state.dnd || state.unread() > 0;
         let stationary = state.list.iter().filter(|n| n.mode == crate::services::state::NotifyMode::Stationary).count();
-        crate::irinmenu::menubar::compact_base(self.config.menu.height) + crate::irinmenu::menubar::compact_extra(bell, stationary)
+        crate::rinimenu::menubar::compact_base(self.config.menu.height) + crate::rinimenu::menubar::compact_extra(bell, stationary)
     }
 
     /// The peek is opening or closing on `output` (keep drawing frames).

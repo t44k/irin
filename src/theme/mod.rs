@@ -1,5 +1,5 @@
 //! Colors. A Material 3 palette (from the wallpaper, the system accent or built in) is resolved
-//! into the handful of colors irin draws with; config keys can override any of them with a
+//! into the handful of colors rini draws with; config keys can override any of them with a
 //! hex color or a role name.
 
 pub mod extract;
@@ -94,8 +94,8 @@ impl Palette {
         Palette { dark, colors }
     }
 
-    /// irin's own dark palette, used with `[theme] source = "config"` and until a generated
-    /// one is ready. Its roles match the colors irin always had.
+    /// rini's own dark palette, used with `[theme] source = "config"` and until a generated
+    /// one is ready. Its roles match the colors rini always had.
     pub fn builtin() -> Palette {
         Palette::from_fn(true, |role| {
             let hex = match role {
@@ -268,7 +268,7 @@ pub enum ThemeSource {
     System,
     /// Generated from `[theme] seed`.
     Seed,
-    /// irin's built-in palette; colors set in the config still override it.
+    /// rini's built-in palette; colors set in the config still override it.
     Config,
 }
 
@@ -296,7 +296,7 @@ pub enum SchemeKind {
     FruitSalad,
 }
 
-/// The colors irin draws with.
+/// The colors rini draws with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colors {
     /// Active border, selections, bars.

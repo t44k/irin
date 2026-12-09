@@ -1,5 +1,5 @@
 //! Touchscreens. A finger on an app's window or layer surface goes to it as touch (wl_touch).
-//! On irin's own things (the rail, the menu island, the hub, the launcher, tab bars), and
+//! On rini's own things (the rail, the menu island, the hub, the launcher, tab bars), and
 //! while the pointer is grabbed (an app's popup menu), the first finger acts as the mouse: a tap
 //! clicks, a drag moves the pointer (hub sliders follow it), and over the hub's or the
 //! launcher's lists it scrolls them instead.
@@ -24,7 +24,7 @@ use smithay::utils::{Logical, Point, SERIAL_COUNTER};
 
 use super::{HitOwner, PointerHit};
 use crate::config::output_matches;
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 use crate::wm::output_geometry;
 
 const BTN_LEFT: u32 = 0x110;
@@ -134,7 +134,7 @@ fn touch_position<B: InputBackend>(event: &impl AbsolutePositionEvent<B>, output
     transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + geo.loc.to_f64()
 }
 
-impl Irin {
+impl Rini {
     /// The monitor the touchscreen named `device` is on.
     pub fn touch_output(&self, device: &str) -> Option<Output> {
         let outputs: Vec<(String, String)> = self
@@ -167,26 +167,26 @@ impl State {
             if !device.has_capability(DeviceCapability::Touch) {
                 return;
             }
-            self.irin.touch.devices.insert(device.id(), device.name());
+            self.rini.touch.devices.insert(device.id(), device.name());
             self.ensure_touch();
         } else {
-            if self.irin.touch.devices.remove(&device.id()).is_none() {
+            if self.rini.touch.devices.remove(&device.id()).is_none() {
                 return;
             }
-            if self.irin.touch.devices.is_empty() {
+            if self.rini.touch.devices.is_empty() {
                 self.touch_cancel();
-                let mut seat = self.irin.seat.clone();
+                let mut seat = self.rini.seat.clone();
                 seat.remove_touch();
             }
         }
         // The Monitors page lists them.
-        self.irin.rearm_night_timer();
+        self.rini.rearm_night_timer();
     }
 
     /// Gives the seat touch, if it hasn't got it yet.
     pub(super) fn ensure_touch(&mut self) {
-        if self.irin.seat.get_touch().is_none() {
-            let mut seat = self.irin.seat.clone();
+        if self.rini.seat.get_touch().is_none() {
+            let mut seat = self.rini.seat.clone();
             seat.add_touch();
         }
     }
@@ -196,15 +196,15 @@ impl State {
     pub(super) fn touch_filtered<B: InputBackend>(&mut self, event: &InputEvent<B>) -> bool {
         match event {
             InputEvent::TouchDown { event } => {
-                let output = self.irin.touch_output(&event.device().name());
-                if output.as_ref().is_some_and(|o| self.irin.touch_enabled(o)) {
+                let output = self.rini.touch_output(&event.device().name());
+                if output.as_ref().is_some_and(|o| self.rini.touch_enabled(o)) {
                     return false;
                 }
-                self.irin.touch.ignored.insert(event.slot());
+                self.rini.touch.ignored.insert(event.slot());
                 true
             }
-            InputEvent::TouchMotion { event } => self.irin.touch.ignored.contains(&event.slot()),
-            InputEvent::TouchUp { event } => self.irin.touch.ignored.remove(&event.slot()),
+            InputEvent::TouchMotion { event } => self.rini.touch.ignored.contains(&event.slot()),
+            InputEvent::TouchUp { event } => self.rini.touch.ignored.remove(&event.slot()),
             _ => false,
         }
     }
@@ -213,24 +213,24 @@ impl State {
         let slot = event.slot();
         // You can't see what you'd tap on a dark screen.
         if screens_were_off {
-            self.irin.touch.ignored.insert(slot);
+            self.rini.touch.ignored.insert(slot);
             return;
         }
-        let Some(output) = self.irin.touch_output(&event.device().name()) else { return };
+        let Some(output) = self.rini.touch_output(&event.device().name()) else { return };
         let pos = touch_position::<B>(&event, &output);
         self.touch_down(slot, pos, event.time());
     }
 
     pub(super) fn on_touch_motion<B: InputBackend>(&mut self, event: B::TouchMotionEvent) {
         let slot = event.slot();
-        let Some(output) = self.irin.touch.slots.get(&slot).cloned() else { return };
+        let Some(output) = self.rini.touch.slots.get(&slot).cloned() else { return };
         let pos = touch_position::<B>(&event, &output);
         self.touch_motion(slot, pos, event.time());
     }
 
     /// A finger down at `pos` (global logical coordinates).
     pub fn touch_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let Some(output) = lb.output_under(pos) else { return };
         // Its moves are read on this monitor, whatever happens to it.
         lb.touch.slots.insert(slot, output.clone());
@@ -241,7 +241,7 @@ impl State {
         if self.swipe_finger_down(slot, pos, time) {
             return;
         }
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         // While a finger acts as the mouse, the others are left out.
         if lb.touch.emulated.is_some() {
             lb.touch.ignored.insert(slot);
@@ -251,7 +251,7 @@ impl State {
         // The hub, a tray menu and the launcher are modal (an overlay surface, slurp, is above
         // them); an app's popup menu grabs the pointer: the mouse handles them.
         let modal = !lb.overlay_at(pos)
-            && (lb.irinmenu.panel.is_open() || lb.tray_menu_open() || lb.launcher.output.is_some() || lb.overlay_open());
+            && (lb.rinimenu.panel.is_open() || lb.tray_menu_open() || lb.launcher.output.is_some() || lb.overlay_open());
         let hit = lb.hit_test(pos);
         let touch = lb.seat.get_touch();
         // Once a finger is on a client, the others go there too.
@@ -287,7 +287,7 @@ impl State {
 
     /// A finger moved to `pos`.
     pub fn touch_motion(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         if let Some(point) = lb.touch.points.get_mut(&slot) {
             *point = pos;
         }
@@ -312,7 +312,7 @@ impl State {
         let moved = pos - emulated.start;
         let (start, mut scroll) = (emulated.start, emulated.scroll);
         // Far enough from where it came down, over a list (and not dragging a slider): a scroll.
-        if scroll.is_none() && !lb.irinmenu.panel.dragging() && moved.x.hypot(moved.y) > SCROLL_SLOP {
+        if scroll.is_none() && !lb.rinimenu.panel.dragging() && moved.x.hypot(moved.y) > SCROLL_SLOP {
             let sideways = moved.x.abs() > moved.y.abs();
             scroll = if lb.panel_hit(start) && lb.panel_can_drag_scroll(start, sideways) {
                 Some(Scroll::Panel { sideways })
@@ -341,7 +341,7 @@ impl State {
 
     /// A finger lifted.
     pub fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         lb.touch.slots.remove(&slot);
         lb.touch.points.remove(&slot);
         if lb.touch.points.is_empty() {
@@ -351,7 +351,7 @@ impl State {
             self.swipe_finger_up(slot, time);
             return;
         }
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         if lb.touch.ignored.remove(&slot) {
             return;
         }
@@ -370,8 +370,8 @@ impl State {
 
     /// The end of a group of touch events.
     pub fn touch_frame(&mut self) {
-        if std::mem::take(&mut self.irin.touch.pending_frame)
-            && let Some(touch) = self.irin.seat.get_touch()
+        if std::mem::take(&mut self.rini.touch.pending_frame)
+            && let Some(touch) = self.rini.seat.get_touch()
         {
             touch.frame(self);
         }
@@ -379,7 +379,7 @@ impl State {
 
     /// Calls off the touches clients have (`wl_touch.cancel`).
     fn cancel_client_touches(&mut self, time: InputTime) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let real: Vec<(TouchSlot, Point<f64, Logical>)> =
             lb.touch.real.drain().filter_map(|slot| Some((slot, *lb.touch.points.get(&slot)?))).collect();
         lb.touch.pending_frame = false;
@@ -397,7 +397,7 @@ impl State {
     /// The touchscreen gave up on the touches under way.
     pub fn touch_cancel(&mut self) {
         self.cancel_client_touches(InputTime::now());
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         lb.touch.ignored.clear();
         lb.touch.slots.clear();
         lb.touch.points.clear();
@@ -405,15 +405,15 @@ impl State {
         if lb.touch.swipe.take().is_some_and(|s| matches!(s.moving, Some((true, _)))) {
             lb.swipe_end(true);
         }
-        if self.irin.touch.emulated.take().is_some() {
-            self.irin.panel_cancel_press();
+        if self.rini.touch.emulated.take().is_some() {
+            self.rini.panel_cancel_press();
             self.pointer_button(BTN_LEFT, ButtonState::Released, InputTime::now());
         }
     }
 
     /// Notes a finger coming down, for swipes: true when it's part of one now (and so used up).
     fn swipe_finger_down(&mut self, slot: TouchSlot, pos: Point<f64, Logical>, time: InputTime) -> bool {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let now = Instant::now();
         if lb.touch.points.is_empty() {
             lb.touch.first_down = Some(now);
@@ -421,7 +421,7 @@ impl State {
         lb.touch.points.insert(slot, pos);
         let fingers = lb.touch.points.len() as u32;
         let gathering = lb.touch.first_down.is_some_and(|first| now - first <= SWIPE_GATHER);
-        let configured = |lb: &Irin, n: u32| n >= 3 && lb.config.compiled.gestures.iter().any(|g| g.fingers == n);
+        let configured = |lb: &Rini, n: u32| n >= 3 && lb.config.compiled.gestures.iter().any(|g| g.fingers == n);
         if let Some(swipe) = &mut lb.touch.swipe {
             // A swipe under way takes the fingers that join it; enough of them soon enough make
             // it a swipe with more fingers.
@@ -440,7 +440,7 @@ impl State {
         // The fingers came down together: whatever they started is called off.
         let slots: Vec<TouchSlot> = lb.touch.points.keys().copied().collect();
         self.cancel_client_touches(time);
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         for slot in &slots {
             lb.touch.ignored.remove(slot);
         }
@@ -463,7 +463,7 @@ impl State {
     /// A swipe's fingers moved: once it's clear which way, the workspaces or boards follow them,
     /// a screen's width (or height) to one (when that's what its gesture does).
     fn touch_swipe_moved(&mut self) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let Some(swipe) = &lb.touch.swipe else { return };
         let moved = middle(swipe.last.values().copied()) - swipe.start;
         let (moving, fed, fingers, start) = (swipe.moving, swipe.fed, swipe.fingers, swipe.start);
@@ -501,7 +501,7 @@ impl State {
 
     /// A finger of a swipe lifted; with the last of them, the swipe runs its gesture.
     fn swipe_finger_up(&mut self, slot: TouchSlot, time: InputTime) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let Some(swipe) = lb.touch.swipe.as_mut() else { return };
         swipe.down.remove(&slot);
         if !swipe.down.is_empty() {
@@ -533,7 +533,7 @@ impl State {
         let time = InputTime::now();
         let slot = |id: u32| TouchSlot::from(Some(id));
         let allowed = |state: &State, x: f64, y: f64| {
-            state.irin.output_under((x, y).into()).is_some_and(|o| state.irin.touch_enabled(&o))
+            state.rini.output_under((x, y).into()).is_some_and(|o| state.rini.touch_enabled(&o))
         };
         match kind {
             TouchCmd::Tap(x, y) => {
@@ -548,7 +548,7 @@ impl State {
                 if allowed(self, x, y) {
                     self.touch_down(slot(id), (x, y).into(), time);
                 } else {
-                    self.irin.touch.ignored.insert(slot(id));
+                    self.rini.touch.ignored.insert(slot(id));
                 }
                 self.touch_frame();
             }

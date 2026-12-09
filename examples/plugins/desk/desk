@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""irin plugin: the IKEA IDÅSEN / Linak desk over Bluetooth, ported from the noctalia one.
+"""rini plugin: the IKEA IDÅSEN / Linak desk over Bluetooth, ported from the noctalia one.
 
 Sit and stand from the menu island, the toolbar or the hub, the height, and switching
 automatically while you're at the desk (by its Bluetooth signal): after `sitMin` minutes
@@ -11,7 +11,7 @@ The Bluetooth work is desk-helper.py, run one job at a time under the python of 
 mise-installed `idasen` tool (`mise use -g pypi:idasen`), sharing its config
 (~/.config/idasen/idasen.yaml: the MAC address and the sit/stand heights).
 
-    irin msg plugin desk sit|stand|toggle|stop|cancel|now|refresh
+    rini msg plugin desk sit|stand|toggle|stop|cancel|now|refresh
 """
 
 import json
@@ -81,7 +81,7 @@ def helper_path():
 
 def settings_path():
     state = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
-    return os.path.join(state, "irin", "plugins", "desk", "settings.json")
+    return os.path.join(state, "rini", "plugins", "desk", "settings.json")
 
 
 class Desk:
@@ -453,7 +453,7 @@ class Desk:
             self.error = None
             self.move(self.failed)
 
-    # ------------------------------------------------------------------ what irin shows
+    # ------------------------------------------------------------------ what rini shows
 
     def send_changed(self, key, message):
         if self.sent.get(key) != message:
@@ -493,7 +493,7 @@ class Desk:
         else:
             status = "Looking for the desk…"
         busy = self.job is not None
-        # irin heads the page with its title already.
+        # rini heads the page with its title already.
         children = [{
             "type": "row", "gap": 10, "children": [
                 {"type": "label", "text": status, "style": "dim", "color": None if near else "error"},
@@ -591,7 +591,7 @@ class Desk:
             self.toggle()
         elif node in ("tile", "tool:switch"):
             # The tile, or another button on the toolbar's: the page.
-            subprocess.Popen(["irin", "msg", "hub", "open", os.environ.get("IRIN_PLUGIN", "desk")],
+            subprocess.Popen(["rini", "msg", "hub", "open", os.environ.get("RINI_PLUGIN", "desk")],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif node == "stop":
             self.stop()
@@ -689,7 +689,7 @@ def main():
         if sys.stdin in ready:
             line = sys.stdin.readline()
             if not line:
-                break  # irin went away
+                break  # rini went away
             message = json.loads(line)
             kind = message.get("type")
             if kind == "init":

@@ -1,8 +1,8 @@
 //! The desktop notification server (`org.freedesktop.Notifications`, spec 1.2) on the session
-//! bus. Notifications go to irin whole; irin says when one was clicked or went away, and
+//! bus. Notifications go to rini whole; rini says when one was clicked or went away, and
 //! the server signals the app.
 //!
-//! The name is never taken from another server (noctalia, mako, …) holding it: irin queues
+//! The name is never taken from another server (noctalia, mako, …) holding it: rini queues
 //! for it and gets it when that one exits, or on `TakeOver` if that one allows replacement.
 
 use std::collections::{HashMap, HashSet};
@@ -288,7 +288,7 @@ impl Server {
     }
 
     fn get_server_information(&self) -> (String, String, String, String) {
-        ("irin".into(), "irin".into(), env!("CARGO_PKG_VERSION").into(), "1.2".into())
+        ("rini".into(), "rini".into(), env!("CARGO_PKG_VERSION").into(), "1.2".into())
     }
 
     #[zbus(signal)]

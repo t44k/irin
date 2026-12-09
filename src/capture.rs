@@ -39,7 +39,7 @@ use tracing::{debug, warn};
 
 use crate::input::{HitOwner, PointerHit};
 use crate::render::OutputElements;
-use crate::state::{Irin, State};
+use crate::state::{Rini, State};
 use crate::wm::WindowId;
 
 /// How long a captured window's new size has to hold before the stream is renegotiated (a
@@ -135,7 +135,7 @@ enum Target {
     Window(WindowId),
 }
 
-fn target_of(lb: &Irin, source: &ImageCaptureSource) -> Option<Target> {
+fn target_of(lb: &Rini, source: &ImageCaptureSource) -> Option<Target> {
     if let Some(output) = source.user_data().get::<WeakOutput>().and_then(|o| o.upgrade()) {
         return Some(Target::Output(output));
     }
@@ -182,7 +182,7 @@ fn buffer_size(buffer: &WlBuffer) -> Option<Size<i32, Physical>> {
     with_buffer_contents(buffer, |_, _, data| Size::from((data.width, data.height))).ok()
 }
 
-impl Irin {
+impl Rini {
     /// The output whose renders fulfill captures of `target`: an output itself (even while
     /// it's off: frames wait for it to light up again); a window's workspace's output when that
     /// one's lit, else any lit one.
@@ -383,13 +383,13 @@ impl Irin {
             self.capture.resize_timer = true;
             // Just a wake-up: the next loop's refresh looks again.
             let _ = self.loop_handle.insert_source(Timer::from_duration(RESIZE_SETTLE), |_, _, state| {
-                state.irin.capture.resize_timer = false;
+                state.rini.capture.resize_timer = false;
                 TimeoutAction::Drop
             });
         }
     }
 
-    /// The capture sessions, for `irin msg captures`.
+    /// The capture sessions, for `rini msg captures`.
     pub fn capture_snapshot(&self) -> Value {
         let locked = self.is_locked();
         Value::Array(
@@ -596,7 +596,7 @@ impl ImageCaptureSourceHandler for State {
 
 impl OutputCaptureSourceHandler for State {
     fn output_capture_source_state(&mut self) -> &mut OutputCaptureSourceState {
-        &mut self.irin.output_capture_source_state
+        &mut self.rini.output_capture_source_state
     }
 
     fn output_source_created(&mut self, source: ImageCaptureSource, output: &Output) {
@@ -606,7 +606,7 @@ impl OutputCaptureSourceHandler for State {
 
 impl ToplevelCaptureSourceHandler for State {
     fn toplevel_capture_source_state(&mut self) -> &mut ToplevelCaptureSourceState {
-        &mut self.irin.toplevel_capture_source_state
+        &mut self.rini.toplevel_capture_source_state
     }
 
     fn toplevel_source_created(&mut self, source: ImageCaptureSource, toplevel: ForeignToplevelHandle) {
@@ -616,17 +616,17 @@ impl ToplevelCaptureSourceHandler for State {
 
 impl ImageCopyCaptureHandler for State {
     fn image_copy_capture_state(&mut self) -> &mut ImageCopyCaptureState {
-        &mut self.irin.image_copy_capture_state
+        &mut self.rini.image_copy_capture_state
     }
 
     fn capture_constraints(&mut self, source: &ImageCaptureSource) -> Option<BufferConstraints> {
-        let lb = &self.irin;
+        let lb = &self.rini;
         let (size, _) = lb.capture_geometry(&target_of(lb, source)?)?;
         Some(constraints(size, lb.capture.dmabuf.clone()))
     }
 
     fn new_session(&mut self, session: Session) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let geometry = target_of(lb, &session.source()).and_then(|t| lb.capture_geometry(&t));
         match geometry {
             Some((size, scale)) => lb.capture.sessions.push(CaptureSession::new(session, size, scale)),
@@ -635,7 +635,7 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
-        let lb = &mut self.irin;
+        let lb = &mut self.rini;
         let Some(index) = lb.capture.sessions.iter().position(|s| s.session == *session) else {
             frame.fail(CaptureFailureReason::Unknown);
             return;
@@ -667,7 +667,7 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn frame_aborted(&mut self, frame: FrameRef) {
-        for s in &mut self.irin.capture.sessions {
+        for s in &mut self.rini.capture.sessions {
             if s.pending.as_ref().is_some_and(|p| *p == frame) {
                 s.pending = None;
             }
@@ -675,7 +675,7 @@ impl ImageCopyCaptureHandler for State {
     }
 
     fn session_destroyed(&mut self, session: SessionRef) {
-        self.irin.capture.sessions.retain(|s| s.session != session);
+        self.rini.capture.sessions.retain(|s| s.session != session);
     }
 }
 
